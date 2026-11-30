@@ -170,12 +170,57 @@ with patch('combat_actuator.window_details', return_value=('PokeAlliance - Other
     else: raise AssertionError('wrong player accepted')
 assert user.PostMessageW.call_count == 0
 
+for direcao in range(4, 8):
+    user.PostMessageW.reset_mock()
+    with patch.object(sys,'argv',['walker_input.py','--pid','42','--release-direction',str(direcao)]), patch('walker_input.ctypes.WinDLL', side_effect=[user,kernel]), patch('walker_input.validate_process'), patch('walker_input.find_window',return_value=77), patch('walker_input.window_details',return_value=('PokeAlliance - Ash',800,600)):
+        outcome = walker.main()
+    assert outcome['success'] and outcome['eventsSent'] == 2
+    assert [call.args[1] for call in user.PostMessageW.call_args_list] == [0x101, 0x101]
+
 for operation in ['--focus','--probe']:
     user.PostMessageW.reset_mock()
     with patch.object(sys,'argv',['walker_input.py','--pid','42',operation]), patch('walker_input.ctypes.WinDLL', side_effect=[user,kernel]), patch('walker_input.validate_process'), patch('walker_input.find_window',return_value=77), patch('walker_input.window_details',return_value=('PokeAlliance - Ash',800,600)):
         outcome = walker.main()
     assert outcome['success'] and outcome['eventsSent'] == 0 and outcome['foreground'] is False
     assert user.PostMessageW.call_count == 0
+
+# O daemon reutiliza a sessão Win32 e mantém as duas setas da diagonal.
+import json
+from contextlib import redirect_stdout
+from io import StringIO
+user.PostMessageW.reset_mock()
+saida = StringIO()
+entrada = StringIO('{"id":1,"direction":1}\n{"id":2,"direction":5}\n')
+with redirect_stdout(saida), patch.object(sys, 'stdin', entrada), patch('walker_input.load_windows', return_value=(user,kernel,None)) as load, patch('walker_input.validate_process'), patch('walker_input.find_window',return_value=77), patch('walker_input.window_details',return_value=('PokeAlliance - Ash',800,600)), patch('walker_input.time.sleep'):
+    walker.serve(42)
+assert load.call_count == 1
+respostas = [json.loads(linha) for linha in saida.getvalue().splitlines()]
+assert respostas[0] == {'ready': True}
+assert [(r['id'], r['success'], r['eventsSent']) for r in respostas[1:]] == [(1,True,2),(2,True,4)]
+assert [call.args[1:3] for call in user.PostMessageW.call_args_list] == [
+    (0x100,0x27),(0x101,0x27),(0x100,0x27),(0x100,0x28),(0x101,0x28),(0x101,0x27)]
+user.PostMessageW.reset_mock()
+with patch('walker_input.validate_process'), patch('walker_input.find_window', return_value=77), patch('walker_input.window_details', return_value=('PokeAlliance - Ash',800,600)), patch('walker_input.threading.Timer') as fake_timer:
+    arrow = walker.HeldArrow(42, (user,kernel,None))
+    assert arrow.repeat_ms == walker.DEFAULT_REPEAT_MS
+    assert arrow.press(1, 470)['success']
+    assert arrow.repeat_timer is not None
+    assert arrow.press(1, 470, 0)['success']
+    assert arrow.repeat_ms == walker.DEFAULT_REPEAT_MS
+    user.PostMessageW.reset_mock()
+    arrow.release()
+    user.PostMessageW.reset_mock()
+    assert arrow.press(1, 470)['success']
+    timer_antigo = arrow.timer
+    fake_timer.return_value = Mock() # A renovação registra um prazo diferente.
+    assert arrow.press(1, 470)['success']
+    arrow.expire(timer_antigo)
+    assert arrow.held is not None
+    arrow.expire(arrow.timer)
+    assert arrow.held is None
+calls = [call.args for call in user.PostMessageW.call_args_list]
+assert [call[1] for call in calls] == [0x100,0x100,0x101]
+assert (calls[0][3] & 0x40000000) == 0 and (calls[1][3] & 0x40000000) != 0
 user.PostMessageW.reset_mock()
 user.PostMessageW.side_effect = None
 user.GetWindowThreadProcessId.side_effect = lambda hwnd, pointer: 0

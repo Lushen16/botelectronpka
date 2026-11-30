@@ -4,8 +4,11 @@ import argparse
 import ctypes
 import json
 import os
+import sys
+import threading
 import time
 from ctypes import wintypes
+from types import SimpleNamespace
 
 
 class DispatchError(ValueError):
@@ -20,9 +23,11 @@ def configure_user(user):
         'EnumWindows': ([callback_type, wintypes.LPARAM], wintypes.BOOL),
         'GetWindowThreadProcessId': ([wintypes.HWND, ctypes.POINTER(wintypes.DWORD)], wintypes.DWORD),
         'IsWindowVisible': ([wintypes.HWND], wintypes.BOOL),
+        'IsIconic': ([wintypes.HWND], wintypes.BOOL),
         'GetWindow': ([wintypes.HWND, wintypes.UINT], wintypes.HWND),
         'GetForegroundWindow': ([], wintypes.HWND),
         'GetClientRect': ([wintypes.HWND, ctypes.POINTER(wintypes.RECT)], wintypes.BOOL),
+        'GetWindowRect': ([wintypes.HWND, ctypes.POINTER(wintypes.RECT)], wintypes.BOOL),
         'GetWindowTextW': ([wintypes.HWND, wintypes.LPWSTR, ctypes.c_int], ctypes.c_int),
         'MapVirtualKeyW': ([wintypes.UINT, wintypes.UINT], wintypes.UINT),
         'PostMessageW': ([wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM], wintypes.BOOL),
@@ -111,9 +116,27 @@ def window_details(user, hwnd, pid):
     if not user.GetClientRect(hwnd, ctypes.byref(rect)):
         raise ValueError('Dimensoes do cliente indisponiveis.')
     width, height = rect.right - rect.left, rect.bottom - rect.top
-    if width <= 0 or height <= 0 or width > 32767 or height > 32767:
-        raise ValueError('Dimensoes do cliente invalidas.')
-    return title.value, width, height
+    if 0 < width <= 32767 and 0 < height <= 32767:
+        return title.value, width, height
+    if hasattr(user, 'IsIconic') and user.IsIconic(hwnd):
+        # Janela minimizada: o Win32 devolve 0x0 no client rect mesmo com o
+        # cliente vivo. Foco e visibilidade nunca foram pre-requisito para
+        # `PostMessageW` (ver AGENTS.md); minimizar tambem nao e'. Aceita 0x0
+        # e deixa a checagem de dimensao para o caminho que realmente precisa
+        # (clique em coordenada de cliente).
+        return title.value, max(0, width), max(0, height)
+    raise ValueError('Dimensoes do cliente invalidas.')
+
+
+def raw_window_title(user, hwnd, pid):
+    """Titulo e dono, sem exigir tamanho de cliente (janela pode estar 0x0)."""
+    owner = wintypes.DWORD()
+    if not user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner)) or owner.value != pid:
+        raise ValueError('Identidade HWND/PID mudou antes do envio.')
+    title = ctypes.create_unicode_buffer(1024)
+    if not user.GetWindowTextW(hwnd, title, len(title)):
+        raise ValueError('Titulo da janela indisponivel.')
+    return title.value, 0, 0
 
 
 def find_window(user, pid, callback_type):
@@ -161,6 +184,31 @@ def find_window(user, pid, callback_type):
             pass
 
     if not windows:
+        # MINIMIZADA: `IsWindowVisible` pode voltar falso (janela oculta pelo
+        # minimizar) e o client rect vira 0x0 — a enumeracao "visible" perde o
+        # cliente e todo passo falha. Medido 2026-11-30 com o jogo minimizado:
+        # nem o fallback `loose` achava. Ja' era regra (AGENTS.md) que foco nao
+        # e' pre-requisito; minimizar tambem nao pode ser. Aqui aceitamos a
+        # janela do PID pelo titulo, minimizada ou nao.
+        @callback_type
+        def minimizada(hwnd, _parameter):
+            owner = wintypes.DWORD()
+            user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+            if owner.value != pid:
+                return True
+            title = ctypes.create_unicode_buffer(1024)
+            if not user.GetWindowTextW(hwnd, title, len(title)) or 'pokealliance' not in title.value.lower():
+                return True
+            if user.GetWindow(hwnd, 4):   # janela filha/popup, nao o cliente
+                return True
+            windows.append((1, hwnd, title.value))
+            return True
+        try:
+            user.EnumWindows(minimizada, 0)
+        except OSError:
+            pass
+
+    if not windows:
         issues = vars(user).get('_pka_desktop_issues', [])
         detail = f' Desktop: {issues}.' if issues else ''
         raise ValueError('Falha ao enumerar janelas do cliente.' + detail)
@@ -178,6 +226,13 @@ DIRECTION_KEYS = {
     6: ((0x28, 0x50), (0x25, 0x4B)),
     7: ((0x25, 0x4B), (0x26, 0x48)),
 }
+
+# Teto do hold contínuo. Cobre a janela de 5 s inteira com folga: a seta
+# atravessa várias tiles por auto-repeat e só é solta quando a rota parar,
+# quando o combate mandar parar ou quando a janela de telemetria virar.
+HOLD_MAX_MS = 6500
+# Repetição do `WM_KEYDOWN`, como um teclado físico (~22 Hz).
+DEFAULT_REPEAT_MS = 45
 
 
 def movement_scan(direction):
@@ -263,19 +318,50 @@ def click_client(user, hwnd, x, y, result, validate=None):
     return result
 
 
+def right_click_client(user, hwnd, x, y, result, validate=None):
+    """Clique direito em coordenada de CLIENTE (WM_RBUTTONDOWN/UP) para atacar no OTClient."""
+    rect = wintypes.RECT()
+    if not user.GetClientRect(hwnd, ctypes.byref(rect)):
+        raise ValueError('GetClientRect falhou.')
+    largura = rect.right - rect.left
+    altura = rect.bottom - rect.top
+    if not (0 <= x < largura and 0 <= y < altura):
+        raise ValueError('Coordenada de cliente fora da janela (%dx%d).' % (largura, altura))
+    lparam = (int(y) << 16) | (int(x) & 0xFFFF)
+    try:
+        if validate is not None:
+            validate()
+        post_checked(user, hwnd, (0x0200, 0, lparam), result, 'pointerEventsSent')
+        time.sleep(0.02)
+        post_checked(user, hwnd, (0x0204, 0x0002, lparam), result, 'pointerEventsSent')
+        time.sleep(0.04)
+        post_checked(user, hwnd, (0x0205, 0, lparam), result, 'pointerEventsSent')
+    except Exception as error:
+        result.update(success=False, error=str(error), errorCode='INPUT_DISPATCH_FAILED', retrySafe=False)
+        raise DispatchError(str(error), result) from error
+    result['queuedAtMs'] = time.time_ns() // 1000000
+    return result
+
+
 def type_text(user, hwnd, text, result, validate=None):
-    """Abre o chat com Tab, digita por WM_CHAR e confirma com Enter."""
+    """Abre o chat com Enter, digita por WM_CHAR e confirma com Enter (igual pka_native.c)."""
     if not isinstance(text, str) or not text or len(text) > 200:
         raise ValueError('texto invalido (1..200 caracteres).')
     try:
         if validate is not None:
             validate()
-        post_checked(user, hwnd, key_messages(0x09, 0x0F)[0], result, 'eventsSent')     # Tab
-        time.sleep(0.15)
+        enter_down, enter_up = key_messages(0x0D, 0x1C)
+        post_checked(user, hwnd, enter_down, result, 'eventsSent')
+        time.sleep(0.03)
+        post_checked(user, hwnd, enter_up, result, 'eventsSent')
+        time.sleep(0.12)
         for ch in text:
             post_checked(user, hwnd, (0x0102, ord(ch), 1), result, 'eventsSent')       # WM_CHAR
             time.sleep(0.008)
-        post_checked(user, hwnd, key_messages(0x0D, 0x1C)[0], result, 'eventsSent')   # Enter
+        time.sleep(0.06)
+        post_checked(user, hwnd, enter_down, result, 'eventsSent')
+        time.sleep(0.03)
+        post_checked(user, hwnd, enter_up, result, 'eventsSent')
     except Exception as error:
         result.update(success=False, error=str(error), errorCode='INPUT_DISPATCH_FAILED', retrySafe=False)
         raise DispatchError(str(error), result) from error
@@ -329,25 +415,13 @@ def press_hotkey(user, hwnd, spec, result, validate=None):
     return result
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--pid', type=int, required=True)
-    operation = parser.add_mutually_exclusive_group(required=True)
-    operation.add_argument('--direction', type=int, choices=range(8))
-    operation.add_argument('--probe', action='store_true')
-    operation.add_argument('--focus', action='store_true')
-    operation.add_argument('--click', nargs=2, type=int, metavar=('X', 'Y'))
-    operation.add_argument('--talk')
-    operation.add_argument('--potion')
-    args = parser.parse_args()
+def dispatch(args, windows=None):
     result = {'success': False, 'pid': args.pid, 'eventsSent': 0, 'pointerEventsSent': 0,
               'transport': 'PostMessageW', 'effectVerified': False, 'retrySafe': False}
     try:
         if args.pid <= 0 or os.name != 'nt':
             raise ValueError('Windows e PID positivo sao obrigatorios.')
-        user = ctypes.WinDLL('user32', use_last_error=True)
-        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
-        callback_type = configure_user(user)
+        user, kernel, callback_type = windows if windows else load_windows()
         validate_process(kernel, args.pid)
         hwnd = find_window(user, args.pid, callback_type)
         title, width, height = window_details(user, hwnd, args.pid)
@@ -361,6 +435,10 @@ def main():
                     raise ValueError('Janela mudou antes do envio.')
             result['startedAtMs'] = time.time_ns() // 1000000
             send_tap(user, hwnd, messages, result, validate=validate)
+        elif args.release_direction is not None:
+            pairs, extended = movement_keys(args.release_direction)
+            for vk, scan in reversed(pairs):
+                post_checked(user, hwnd, key_messages(vk, scan, extended)[1], result, 'eventsSent')
         elif args.click is not None:
             def validate():
                 if window_details(user, hwnd, args.pid) != (title, width, height):
@@ -368,6 +446,24 @@ def main():
             result['startedAtMs'] = time.time_ns() // 1000000
             result['click'] = {'x': args.click[0], 'y': args.click[1]}
             click_client(user, hwnd, args.click[0], args.click[1], result, validate=validate)
+        elif args.click_tile is not None:
+            tx = (width // 2) + args.click_tile[0] * 32
+            ty = (height // 2) + args.click_tile[1] * 32
+            def validate():
+                if window_details(user, hwnd, args.pid) != (title, width, height):
+                    raise ValueError('Janela mudou antes do envio.')
+            result['startedAtMs'] = time.time_ns() // 1000000
+            result['click'] = {'x': tx, 'y': ty, 'dx': args.click_tile[0], 'dy': args.click_tile[1]}
+            click_client(user, hwnd, tx, ty, result, validate=validate)
+        elif args.attack_tile is not None:
+            tx = (width // 2) + args.attack_tile[0] * 32
+            ty = (height // 2) + args.attack_tile[1] * 32
+            def validate():
+                if window_details(user, hwnd, args.pid) != (title, width, height):
+                    raise ValueError('Janela mudou antes do envio.')
+            result['startedAtMs'] = time.time_ns() // 1000000
+            result['click'] = {'x': tx, 'y': ty, 'dx': args.attack_tile[0], 'dy': args.attack_tile[1]}
+            right_click_client(user, hwnd, tx, ty, result, validate=validate)
         elif args.talk is not None:
             def validate():
                 if window_details(user, hwnd, args.pid) != (title, width, height):
@@ -388,9 +484,207 @@ def main():
     return result
 
 
+def load_windows():
+    user = ctypes.WinDLL('user32', use_last_error=True)
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    return user, kernel, configure_user(user)
+
+
+class HeldArrow:
+    """Seta(s) mantida(s) com auto-repeat, como um teclado físico.
+
+    POR QUE AUTO-REPEAT: um teclado real envia `WM_KEYDOWN` repetido a cada
+    ~30 ms enquanto a tecla fica afundada. Mandar um único `WM_KEYDOWN` e
+    esperar centenas de milissegundos faz o cliente encerrar o passo e ficar
+    parado entre SQMs. Repetir a mensagem em ~45 ms reproduz o teclado: o
+    cliente recebe o passo seguinte enquanto ainda está no atual e não há
+    micro-parada na troca de tile.
+
+    Diagonais usam DUAS setas afundadas ao mesmo tempo (o cliente deriva a
+    direção da combinação de teclas). Uma troca de direção solta só as teclas
+    que não continuam e afunda as novas — exatamente o que um jogador faz numa
+    curva, sem soltar a tecla que segue valendo.
+    """
+
+    def __init__(self, pid, windows, repeat_ms=None):
+        self.pid = pid
+        self.user, self.kernel, self.callback = windows
+        self.lock = threading.RLock()
+        self.held = None          # (hwnd, direction, [(vk, down, up), ...])
+        self.timer = None         # vencimento do hold
+        self.repeat_timer = None  # auto-repeat do teclado
+        self.repeat_ms = repeat_ms or DEFAULT_REPEAT_MS
+
+    def _specs(self, direction):
+        specs = []
+        for vk, scan in DIRECTION_KEYS[direction]:
+            down, up = key_messages(vk, scan, True)
+            specs.append((vk, down, up))
+        return specs
+
+    def _release_keys(self, hwnd, specs, result):
+        for _vk, _down, up in reversed(specs):
+            post_checked(self.user, hwnd, up, result, 'eventsSent')
+
+    def release(self, result=None, timer=None):
+        with self.lock:
+            if timer is not None and timer is not self.timer:
+                return
+            if self.timer is not None:
+                self.timer.cancel()
+                self.timer = None
+            if self.repeat_timer is not None:
+                self.repeat_timer.cancel()
+                self.repeat_timer = None
+            if self.held is None:
+                return
+            hwnd, _direction, specs = self.held
+            self.held = None
+            self._release_keys(hwnd, specs, result if result is not None
+                               else {'pid': self.pid, 'eventsSent': 0})
+
+    def _repeat(self, timer):
+        with self.lock:
+            if timer is not self.repeat_timer or self.held is None:
+                return
+            hwnd, _direction, specs = self.held
+            result = {'pid': self.pid, 'eventsSent': 0}
+            try:
+                for _vk, down, _up in specs:
+                    post_checked(self.user, hwnd, (down[0], down[1], down[2] | 0x40000000),
+                                 result, 'eventsSent')
+            except ValueError:
+                # Se a janela sumiu, o vencimento do hold fará a soltura.
+                return
+            timer_novo = threading.Timer(self.repeat_ms / 1000, lambda: self._repeat(timer_novo))
+            timer_novo.daemon = True
+            self.repeat_timer = timer_novo
+            timer_novo.start()
+
+    def press(self, direction, hold_ms, repeat_ms=None):
+        result = {'pid': self.pid, 'eventsSent': 0, 'success': False, 'transport': 'PostMessageW'}
+        with self.lock:
+            try:
+                validate_process(self.kernel, self.pid)
+                hwnd = find_window(self.user, self.pid, self.callback)
+                window_details(self.user, hwnd, self.pid)
+                specs = self._specs(direction)
+                manter = set()
+                if self.held is not None and self.held[0] == hwnd:
+                    # Numa curva (leste -> sul) ou diagonal -> cardinal, solta
+                    # SÓ a tecla que não continua: a comum fica afundada e o
+                    # corpo não para no meio da troca.
+                    manter = {spec[0] for spec in specs} & {spec[0] for spec in self.held[2]}
+                    soltar = [spec for spec in self.held[2] if spec[0] not in manter]
+                    if soltar:
+                        self._release_keys(hwnd, soltar, result)
+                elif self.held is not None:
+                    self.release(result)
+                result['startedAtMs'] = time.time_ns() // 1000000
+                for spec in specs:
+                    if spec[0] in manter:
+                        # Já afundada: só o auto-repeat, com o flag de repetição.
+                        down = spec[1]
+                        post_checked(self.user, hwnd, (down[0], down[1], down[2] | 0x40000000),
+                                     result, 'eventsSent')
+                        continue
+                    post_checked(self.user, hwnd, spec[1], result, 'eventsSent')
+                self.held = (hwnd, direction, specs)
+                self.repeat_ms = (repeat_ms or DEFAULT_REPEAT_MS) if repeat_ms is not None else self.repeat_ms
+                for attr in ('timer', 'repeat_timer'):
+                    timer = getattr(self, attr)
+                    if timer is not None:
+                        timer.cancel()
+                        setattr(self, attr, None)
+                timer = threading.Timer(hold_ms / 1000, lambda: self.expire(timer))
+                timer.daemon = True
+                self.timer = timer
+                timer.start()
+                if self.repeat_ms:
+                    repeat = threading.Timer(self.repeat_ms / 1000, lambda: self._repeat(repeat))
+                    repeat.daemon = True
+                    self.repeat_timer = repeat
+                    repeat.start()
+                result.update(success=True, heldDirection=direction, queuedAtMs=time.time_ns() // 1000000)
+            except Exception as error:
+                try:
+                    self.release(result)
+                except ValueError:
+                    pass
+                result.update(error=str(error), heldDirection=self.held[1] if self.held else None)
+        return result
+
+    def expire(self, timer):
+        try:
+            self.release(timer=timer)
+        except ValueError:
+            # A sessão ainda tentará a soltura explícita ou no EOF.
+            pass
+
+
+def serve(pid):
+    if pid <= 0 or os.name != 'nt':
+        raise ValueError('Windows e PID positivo sao obrigatorios.')
+    windows = load_windows()
+    arrow = HeldArrow(pid, windows)
+    print(json.dumps({'ready': True}), flush=True)
+    try:
+        for line in sys.stdin:
+            request_id = None
+            try:
+                request = json.loads(line)
+                request_id = request['id']
+                if type(request_id) is not int:
+                    raise ValueError('Identificador de movimento invalido.')
+                if request.get('release') is True:
+                    result = {'success': True, 'heldDirection': None, 'pid': pid, 'eventsSent': 0}
+                    arrow.release(result)
+                else:
+                    direction = request['direction']
+                    hold_ms = request.get('holdMs', 0)
+                    repeat_ms = request.get('repeatMs', 0)
+                    if (type(direction) is not int or direction not in range(8) or type(hold_ms) is not int
+                            or not 0 <= hold_ms <= HOLD_MAX_MS or type(repeat_ms) is not int
+                            or not 0 <= repeat_ms <= 200):
+                        raise ValueError('Pedido de movimento invalido.')
+                    if hold_ms:
+                        result = arrow.press(direction, hold_ms, repeat_ms)
+                    else:
+                        arrow.release()
+                        result = dispatch(SimpleNamespace(pid=pid, direction=direction), windows)
+                        result['heldDirection'] = None
+            except (ValueError, KeyError, TypeError) as error:
+                result = {'success': False, 'error': str(error), 'eventsSent': 0}
+            print(json.dumps({'id': request_id, **result}), flush=True)
+    finally:
+        arrow.release()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--pid', type=int, required=True)
+    operation = parser.add_mutually_exclusive_group(required=True)
+    operation.add_argument('--direction', type=int, choices=range(8))
+    operation.add_argument('--release-direction', type=int, choices=range(8))
+    operation.add_argument('--probe', action='store_true')
+    operation.add_argument('--focus', action='store_true')
+    operation.add_argument('--click', nargs=2, type=int, metavar=('X', 'Y'))
+    operation.add_argument('--click-tile', nargs=2, type=int, metavar=('DX', 'DY'))
+    operation.add_argument('--attack-tile', nargs=2, type=int, metavar=('DX', 'DY'))
+    operation.add_argument('--talk')
+    operation.add_argument('--potion')
+    operation.add_argument('--daemon', action='store_true')
+    args = parser.parse_args()
+    if args.daemon:
+        serve(args.pid)
+        return None
+    return dispatch(args)
+
+
 if __name__ == '__main__':
     outcome = main()
-    print(json.dumps(outcome))
-    raise SystemExit(0 if outcome['success'] else 1)
+    if outcome is not None:
+        print(json.dumps(outcome))
+        raise SystemExit(0 if outcome['success'] else 1)
 
 
