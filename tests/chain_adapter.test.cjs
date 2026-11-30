@@ -4,6 +4,9 @@ const assert = require('node:assert');
 const { openChainAdapter } = require('../reconstruction/telemetry/chain-adapter.cjs');
 const { createChainProvider } = require('../reconstruction/telemetry/chain-provider.cjs');
 const { createSeededRandom } = require('../reconstruction/engines/seeded-random.cjs');
+const { createLiveSink } = require('../reconstruction/telemetry/input-sink.cjs');
+const { EventEmitter } = require('node:events');
+const { PassThrough, Writable } = require('node:stream');
 
 function fakeProvider() {
   let cb = null;
@@ -18,6 +21,143 @@ function fakeProvider() {
 function fakeSink(outcome = true) {
   return { calls: [], step(direction) { this.calls.push(direction); return { accepted: outcome, queuedAtMs: 1 }; } };
 }
+
+function processOfInput({ ready = true, readyDelay = 0, onStep }) {
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.stdin = new Writable({
+    write(chunk, _encoding, done) {
+      onStep(JSON.parse(chunk.toString()), child);
+      done();
+    },
+  });
+  child.kill = () => { child.emit('close', 1); return true; };
+  child.stdin.on('finish', () => child.emit('close', 0));
+  if (ready && readyDelay) setTimeout(() => child.stdout.write('{"ready":true}\n'), readyDelay);
+  else if (ready) queueMicrotask(() => child.stdout.write('{"ready":true}\n'));
+  else queueMicrotask(() => child.emit('close', 2));
+  return child;
+}
+
+test('pausa e combate pedem a soltura da seta mantida antes da próxima ação', async () => {
+  const ordem = [];
+  const sink = createLiveSink({
+    pid: 7, persistent: true,
+    spawnImpl: () => processOfInput({ onStep(request, worker) {
+      ordem.push(request.release ? 'soltar' : 'pressionar');
+      worker.stdout.write(JSON.stringify({ id: request.id, success: true,
+        heldDirection: request.release ? null : request.direction }) + '\n');
+    } }),
+    spawnSyncImpl() {
+      ordem.push('ação');
+      return { status: 0, stdout: '{"success":true}' };
+    },
+  });
+  const adapter = await openChainAdapter({ pid: 7, provider: fakeProvider(), sink });
+  try {
+    assert.equal((await adapter.command('walk', 1, { extra: { holdMs: 470 } })).delivered, true);
+    assert.equal(await adapter.pauseWalker(true), true);
+    await adapter.command('walk', 1, { extra: { holdMs: 470 } });
+    assert.equal((await adapter.command('talk', 'm1')).delivered, true);
+    assert.deepEqual(ordem, ['pressionar', 'soltar', 'pressionar', 'soltar', 'ação']);
+  } finally { await adapter.close(); }
+});
+
+test('queda do worker durante uma seta mantida dispara só key-up de emergência', async () => {
+  const enviado = [];
+  const sink = createLiveSink({
+    pid: 7, persistent: true,
+    spawnImpl: () => processOfInput({ onStep(_request, worker) { worker.kill(); } }),
+    execFileImpl(_cmd, args, _options, done) {
+      enviado.push(args.slice(-2));
+      done(null, '{"success":true}', '');
+    },
+  });
+  try {
+    assert.equal((await sink.stepAsync(1, () => true, 470)).transient, true);
+    assert.deepEqual(enviado, [['--release-direction', '1']]);
+  } finally { await sink.close(); }
+});
+
+test('worker aceita boot frio de 500 ms, valida cancelamento antes do envio e volta após fallback', async () => {
+  let lancamentos = 0, mensagens = 0, fallback = 0, now = 10000;
+  const sink = createLiveSink({
+    pid: 7, persistent: true, now: () => now,
+    spawnImpl() {
+      lancamentos++;
+      return processOfInput({ ready: lancamentos !== 1, readyDelay: 500, onStep(request, worker) {
+        mensagens++;
+        worker.stdout.write(JSON.stringify({ id: request.id, success: true }) + '\n');
+      } });
+    },
+    execFileImpl(_cmd, _args, _options, done) { fallback++; done(null, '{"success":true}', ''); },
+  });
+  try {
+    assert.equal((await sink.stepAsync(1)).accepted, true);
+    now += 2100;
+    assert.equal((await sink.stepAsync(1, () => false)).cancelled, true);
+    assert.equal(mensagens, 0);
+    assert.equal((await sink.stepAsync(1)).accepted, true);
+    assert.deepEqual({ lancamentos, mensagens, fallback }, { lancamentos: 2, mensagens: 1, fallback: 1 });
+  } finally {
+    await sink.close();
+  }
+});
+
+test('adapter reaproveita um worker de setas, mantém IDs e solicita EOF no fechamento', async () => {
+  let launches = 0;
+  const requests = [];
+  let child;
+  const sink = createLiveSink({
+    pid: 7, persistent: true,
+    spawnImpl(_command, args) {
+      launches++;
+      assert.deepEqual(args.slice(-3), ['--pid', '7', '--daemon']);
+      return child = processOfInput({ onStep(request, worker) {
+        requests.push(request);
+        worker.stdout.write(JSON.stringify({ id: request.id, success: true, eventsSent: 2,
+          startedAtMs: Date.now(), queuedAtMs: Date.now() }) + '\n');
+      } });
+    },
+    execFileImpl() { assert.fail('Worker disponível deve processar o passo'); },
+  });
+  const adapter = await openChainAdapter({ pid: 7, provider: fakeProvider(), sink });
+  try {
+    const first = adapter.command('walk', 1);
+    const busy = await adapter.command('walk', 1);
+    assert.equal(busy.transient, true);
+    assert.ok(Number.isFinite((await first).startedAtMs));
+    assert.equal((await adapter.command('walk', 5)).delivered, true);
+    assert.equal(launches, 1);
+    assert.deepEqual(requests, [{ id: 1, direction: 1 }, { id: 2, direction: 5 }]);
+  } finally {
+    await adapter.close();
+  }
+  assert.equal(child.stdin.writableEnded, true);
+});
+
+test('worker indisponível antes do envio usa fallback e queda após envio evita repetir comando incerto', async () => {
+  for (const ready of [false, true]) {
+    let comandos = 0, fallback = 0;
+    const sink = createLiveSink({ pid: 7, persistent: true,
+      spawnImpl: () => processOfInput({ ready, onStep(_request, worker) { comandos++; worker.kill(); } }),
+      execFileImpl(_cmd, _args, _options, done) { fallback++; done(null, '{"success":true}', ''); },
+    });
+    const adapter = await openChainAdapter({ pid: 7, provider: fakeProvider(), sink });
+    const faults = [];
+    adapter.on('fault', error => faults.push(error));
+    try {
+      const first = await adapter.command('walk', 1);
+      assert.equal(first.delivered, !ready);
+      assert.equal(fallback, ready ? 0 : 1);
+      assert.equal((await adapter.command('walk', 1)).delivered, true);
+      assert.equal(comandos, ready ? 1 : 0);
+      assert.deepEqual(faults, []);
+    } finally {
+      await adapter.close();
+    }
+  }
+});
 
 test('adapter publica jogador do frame e caminha pelo sink', async () => {
   const provider = fakeProvider();
@@ -116,7 +256,7 @@ test('createChainProvider propaga --items e --tile-blocks-rva quando configurado
   provider.stop();
 });
 
-test('adapter tolera intervalo de 5000 ms sem marcar stale antes de 2*intervalMs+1000', async () => {
+test('adapter tolera intervalo de 5000 ms sem aceitar amostra de 10 s como fresca', async () => {
   let nowMs = 10_000;
   const provider = fakeProvider();
   const sink = fakeSink();
@@ -134,7 +274,7 @@ test('adapter tolera intervalo de 5000 ms sem marcar stale antes de 2*intervalMs
   assert.equal(fresh.ageMs, 5000);
   assert.equal(fresh.telemetry.mode, 'chain');
   assert.equal(fresh.telemetry.intervalMs, 5000);
-  nowMs = 22_000;
+  nowMs = 20_000;
   const expired = adapter.getSnapshot();
   assert.equal(expired.stale, true);
   await adapter.close();
@@ -226,4 +366,142 @@ test('T3: mode replay usa replayAdapter com zero spawns e adapterFor padrao e ch
   assert.equal(snap.telemetry.mode, 'replay');
   assert.equal(snap.telemetry.nativeVerified, false);
   await replay.close();
+});
+
+test('chain-adapter aceita hotkey, combo, potion numerico, attackTile e useWith antecipado em looting', async () => {
+  const provider = fakeProvider();
+  const sink = {
+    calls: [],
+    step(direction) { this.calls.push(['step', direction]); return { accepted: true, queuedAtMs: 1 }; },
+    attackTile(dx, dy) { this.calls.push(['attackTile', dx, dy]); return { accepted: true, queuedAtMs: 2 }; },
+    clickTile(dx, dy) { this.calls.push(['clickTile', dx, dy]); return { accepted: true, queuedAtMs: 3 }; },
+    clickClient(x, y) { this.calls.push(['clickClient', x, y]); return { accepted: true, queuedAtMs: 4 }; },
+    talk(text) { this.calls.push(['talk', text]); return { accepted: true, queuedAtMs: 5 }; },
+    potion(hotkey) { this.calls.push(['potion', hotkey]); return { accepted: true, queuedAtMs: 6 }; },
+  };
+  const adapter = await openChainAdapter({
+    pid: 7,
+    config: { telemetry: { mode: 'chain', intervalMs: 5000 }, looting: { captureEnabled: true } },
+    provider,
+    sink,
+  });
+  assert.ok(adapter.capabilities().commands.includes('hotkey'));
+  assert.ok(adapter.capabilities().commands.includes('combo'));
+  assert.ok(adapter.capabilities().commands.includes('useWith'));
+
+  provider.emit({ seq: 1, sampledAtMs: 10, player: { id: 1, name: 'Ash', hp: 100, pos: { x: 100, y: 200, z: 7 } }, itemsAvailable: true, items: [] });
+  assert.equal((await adapter.command('hotkey', 'F5')).delivered, true);
+  assert.equal((await adapter.command('potion', 3)).delivered, true);
+  assert.equal((await adapter.command('combo', '!autocombo')).delivered, true);
+  assert.equal((await adapter.command('attack', { pos: { x: 102, y: 199, z: 7 } })).delivered, true);
+  assert.equal((await adapter.command('useWith', { x: 101, y: 201, key: 'F9' })).delivered, true);
+
+  assert.deepEqual(sink.calls, [
+    ['potion', 'F5'],
+    ['potion', '3'],
+    ['talk', '!autocombo'],
+    ['attackTile', 2, -1],
+    ['potion', 'F9'],
+    ['clickTile', 1, 1],
+  ]);
+  await adapter.close();
+});
+
+test('EngineRuntime em chain ativa target/healer/looting/walker, reabre para items e despacha capture via useWith', async () => {
+  const { EngineRuntime } = require('../reconstruction/engine-runtime.cjs');
+  let nowMs = 1_000;
+  let opens = 0;
+  const provider = fakeProvider();
+  const sink = {
+    calls: [],
+    step(direction) { this.calls.push(['step', direction]); return { accepted: true, queuedAtMs: nowMs }; },
+    attackTile(dx, dy) { this.calls.push(['attackTile', dx, dy]); return { accepted: true, queuedAtMs: nowMs }; },
+    clickTile(dx, dy) { this.calls.push(['clickTile', dx, dy]); return { accepted: true, queuedAtMs: nowMs }; },
+    clickClient(x, y) { this.calls.push(['clickClient', x, y]); return { accepted: true, queuedAtMs: nowMs }; },
+    talk(text) { this.calls.push(['talk', text]); return { accepted: true, queuedAtMs: nowMs }; },
+    potion(hotkey) { this.calls.push(['potion', hotkey]); return { accepted: true, queuedAtMs: nowMs }; },
+  };
+  const runtime = new EngineRuntime({
+    now: () => nowMs,
+    automatic: false,
+    openAdapter: async options => {
+      opens += 1;
+      return openChainAdapter({ ...options, provider, sink, now: () => nowMs });
+    },
+  });
+  const baseCfg = {
+    telemetry: { mode: 'chain', intervalMs: 5000 },
+    walker: { stepIntervalMs: 0, waypoints: [{ action: 'walk', pos: { x: 105, y: 200, z: 7 } }] },
+    target: { monsters: ['*'], combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'F1', useMedicine: true, medicineHotkey: 'F3' }, autoRevive: { enabled: true, hotkey: 'F4' } },
+    hoenn: { potionHpPercent: 30, potionHotkey: 'F2', useMedicine: true, medicineHotkey: 'F3' },
+    looting: { captureEnabled: true, maxCaptureDist: 3, captureEntries: [{ corpseId: 4007, ballKey: 'F9' }] },
+  };
+
+  await runtime.setModules('walker', true, 7, baseCfg);
+  assert.equal(opens, 1);
+  provider.emit({
+    seq: 1,
+    sampledAtMs: nowMs,
+    player: { id: 1, name: 'Ash', hp: 100, pos: { x: 100, y: 200, z: 7 } },
+    creaturesAvailable: true,
+    creatures: [],
+    itemsAvailable: true,
+    items: [{ id: 4007, pos: { x: 101, y: 200, z: 7 }, stack: 0 }],
+  });
+  const walkTick = await runtime.tick();
+  assert.equal(walkTick.status, 'walker');
+  assert.equal(sink.calls.some(c => c[0] === 'clickTile'), false);
+
+  await runtime.setModules('target', true, 7, baseCfg);
+  await runtime.setModules('healer', true, 7, baseCfg);
+  await runtime.setModules('looting', true, 7, baseCfg);
+  assert.deepEqual(runtime.state.modules.sort(), ['healer', 'looting', 'target', 'walker']);
+  assert.equal(runtime.state.capabilityBlock, undefined);
+
+  nowMs = 2_000;
+  provider.emit({
+    seq: 2,
+    sampledAtMs: nowMs,
+    player: { id: 1, name: 'Ash', hp: 100, pos: { x: 100, y: 200, z: 7 } },
+    creaturesAvailable: true,
+    creatures: [],
+    itemsAvailable: true,
+    items: [{ id: 4007, pos: { x: 101, y: 200, z: 7 }, stack: 0 }],
+  });
+  const capTick = await runtime.tick();
+  assert.equal(capTick.status, 'capture');
+  assert.deepEqual(capTick.faults, []);
+  assert.ok(sink.calls.some(c => c[0] === 'potion' && c[1] === 'F9'));
+  assert.ok(sink.calls.some(c => c[0] === 'clickTile' && c[1] === 1 && c[2] === 0));
+
+  await runtime.close();
+});
+
+test('EngineRuntime em chain avanca waypoint e despacha proximo passo no mesmo tick sem perder 5s', async () => {
+  const { EngineRuntime } = require('../reconstruction/engine-runtime.cjs');
+  let nowMs = 1_000;
+  const provider = fakeProvider();
+  const sink = fakeSink();
+  const runtime = new EngineRuntime({
+    now: () => nowMs,
+    automatic: false,
+    openAdapter: async options => openChainAdapter({ ...options, provider, sink, now: () => nowMs }),
+  });
+  const config = {
+    telemetry: { mode: 'chain', intervalMs: 5000 },
+    walker: {
+      stepIntervalMs: 0,
+      waypoints: [
+        { action: 'walk', pos: { x: 100, y: 200, z: 7 } },
+        { action: 'walk', pos: { x: 105, y: 200, z: 7 } },
+      ],
+    },
+  };
+  await runtime.setModules('walker', true, 7, config);
+  provider.emit({ seq: 1, sampledAtMs: nowMs, player: { name: 'Ash', id: 42, hp: 100, pos: { x: 100, y: 200, z: 7 } }, creaturesAvailable: true, creatures: [] });
+  const tick1 = await runtime.tick();
+  assert.equal(tick1.status, 'walker');
+  assert.deepEqual(tick1.emitted, [['walk', 1]]);
+  assert.deepEqual(sink.calls, [1]);
+  await runtime.close();
 });

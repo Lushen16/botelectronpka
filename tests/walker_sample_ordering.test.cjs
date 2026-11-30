@@ -22,6 +22,7 @@ const test = require('node:test');
 const { createWalkerEngine, STUCK_LIMIT, PROGRESS_TIMEOUT_MS, TICK_RESET_MIN }
   = require('../reconstruction/engines/walker-engine.cjs');
 const { DIRECTIONS } = require('../reconstruction/engines/shared.cjs');
+const { createPathPlanner } = require('../reconstruction/pathfinder.cjs');
 
 /* `stepIntervalMs: 0`: aqui interessa a ordenacao das amostras, nao a
  * cadencia. Os passos sao forcados a sair no mesmo tick logico em varios
@@ -44,6 +45,26 @@ function dispatched() {
   assert.equal(engine.step(at(100, { tick: 10, playerId: 1 }), sink, 0).action, 'move');
   return { engine, sink };
 }
+
+test('calibração chain ignora amostras repetidas e atrasadas até um seq mais novo', () => {
+  const map = { tile: () => ({ seen: true, walkable: true, speed: 10 }) };
+  const engine = createWalkerEngine({ walker: { loop: false, waypoints: [
+    { action: 'walk', pos: at(140).position },
+  ] } }, { stepPlanner: createPathPlanner({ getMap: () => map }) });
+  const sink = recorder();
+  const original = at(100, { tick: 10, playerId: 1, sampledAtMs: 10000 });
+  assert.equal(engine.openChainWindow(original, 10000, 5000), true);
+  for (let now = 10000; now < 15000; now += 400) {
+    if (engine.stepChain(original, sink, now).action === 'move') engine.settleChainStep(true);
+  }
+  for (const tick of [10, 9, 8]) {
+    assert.equal(engine.reconcileChain(at(102, { tick, playerId: 1, sampledAtMs: 15000 })), null);
+    assert.equal(engine.chainDiagnostics.trace.length, 0);
+  }
+  assert.equal(engine.reconcileChain(at(107, { tick: 11, playerId: 1, sampledAtMs: 15000 })).result, 'lagged');
+  assert.ok(engine.chainDiagnostics.timing.cardinalStepMs > 400);
+  assert.equal(engine.chainDiagnostics.trace.at(-1).bloqueio, null);
+});
 
 test('amostra repetida nao gera segundo passo', () => {
   const { engine, sink } = dispatched();
@@ -173,4 +194,53 @@ test('a guarda de ordem nao trava a rota quando a posicao avanca', () => {
   assert.equal(next.action, 'move');
   assert.equal(next.emitted.length, 1);
   assert.equal(sink.events.length, 2);
+});
+
+test('pendente nao expira por relogio aguardando amostra de 5000 ms e confirma passo sem misstep', () => {
+  const engine = engineAt(100, { x: 103, y: 100, z: 7 });
+  const sink = recorder();
+  assert.equal(engine.step(at(100, { tick: 1, playerId: 1 }), sink, 0).action, 'move');
+  for (const t of [1000, 2600, 4900]) {
+    const held = engine.step(at(100, { tick: 1, playerId: 1 }), sink, t);
+    assert.equal(held.action, 'hold');
+    assert.equal(held.reason, 'await-position-sample');
+  }
+  assert.ok(engine.state.pendingStep, 'pendente sobreviveu a 4900 ms sem amostra nova');
+  const next = engine.step(at(101, { tick: 2, playerId: 1 }), sink, 5000);
+  assert.equal(next.action, 'move');
+  assert.equal(next.reconciled, undefined);
+  assert.equal(sink.events.length, 2);
+});
+
+test('pendente so expira quando amostra mais nova confirma a posicao antiga', () => {
+  const { engine, sink } = dispatched();
+  const stillRepeated = engine.step(at(100, { tick: 10, playerId: 1 }), sink, PROGRESS_TIMEOUT_MS + 1000);
+  assert.equal(stillRepeated.action, 'hold');
+  assert.ok(engine.state.pendingStep, 'amostra repetida nao expira pendente por relogio');
+  const confirmedOld = engine.step(at(100, { tick: 11, playerId: 1 }), sink, PROGRESS_TIMEOUT_MS + 2000);
+  assert.equal(confirmedOld.action, 'move');
+  assert.equal(confirmedOld.reconciled, 'no-progress');
+});
+
+test('stairs-timeout nao avanca indice em rota multi-waypoint quando z nao mudou', () => {
+  const engine = createWalkerEngine({
+    walker: {
+      loop: true,
+      stepIntervalMs: 0,
+      waypoints: [
+        { action: 'stairs', pos: { x: 100, y: 100, z: 7 } },
+        { action: 'walk', pos: { x: 105, y: 100, z: 8 } },
+      ],
+    },
+  });
+  const sink = recorder();
+  assert.equal(engine.step({ position: { x: 100, y: 100, z: 7 }, tick: 1, playerId: 1 }, sink, 0).reason, 'stairs');
+  const held = engine.step({ position: { x: 100, y: 100, z: 7 }, tick: 1, playerId: 1 }, sink, 5500);
+  assert.equal(held.action, 'hold');
+  assert.equal(held.reason, 'stairs');
+  const timedOut = engine.step({ position: { x: 100, y: 100, z: 7 }, tick: 2, playerId: 1 }, sink, 6000);
+  assert.equal(timedOut.action, 'done');
+  assert.equal(timedOut.reason, 'stairs-timeout');
+  assert.equal(engine.state.index, 0);
+  assert.equal(engine.state.finished, true);
 });

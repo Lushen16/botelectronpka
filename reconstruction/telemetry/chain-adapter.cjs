@@ -1,19 +1,20 @@
 ﻿'use strict';
 const { EventEmitter } = require('node:events');
-const { createLiveProvider } = require('./chain-provider.cjs');
+const { createLiveProvider, PROD_MIN_INTERVAL_MS } = require('./chain-provider.cjs');
 const { createLiveSink } = require('./input-sink.cjs');
 const profile = require('../executable-profile.cjs');
 
-const CHAIN_RVA = '0x39F8E08';
+const CHAIN_RVA = '0x3A03598';
 function chainRvaFor(wanted = {}) {
   return wanted.executableSha256 ? profile.chainRvaFor(wanted.executableSha256) : null;
 }
 
-const SUPPORTED_SHA256 = '0ec61b0e401396660988943701c0417e7fce87d46a32f0dd641e7c0cf9b1f29e';
+const SUPPORTED_SHA256 = 'ed2560a00801b26796d8d666cf46d503a0c25c56075338e9102baef0d2f9c986';
 
 async function openChainAdapter({ pid, config, signal, provider: givenProvider, sink: givenSink, now = Date.now, pidFile = null } = {}) {
   const wanted = config?.telemetry || {};
-  const intervalMs = Math.max(2000, Number(wanted.intervalMs) || 5000);
+  const intervalMs = givenProvider
+    ? Math.max(2000, Number(wanted.intervalMs) || PROD_MIN_INTERVAL_MS) : PROD_MIN_INTERVAL_MS;
   const maxSessionMin = Number.isFinite(Number(wanted.maxSessionMin)) && Number(wanted.maxSessionMin) > 0
     ? Number(wanted.maxSessionMin) : 20;
   const name = wanted.playerName || config?.playerName || null;
@@ -36,9 +37,9 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
   const sink = givenSink || createLiveSink({ pid });
   const events = new EventEmitter();
   let latest = null;
-  const BASE_COMMANDS = ['walk', 'attack', 'talk', 'potion', 'stop'];
+  const BASE_COMMANDS = ['walk', 'attack', 'talk', 'combo', 'potion', 'hotkey', 'stop'];
   const itemsAvailable = () => latest?.itemsAvailable === true && Array.isArray(latest.items);
-  const currentCommands = () => (itemsAvailable() ? [...BASE_COMMANDS, 'useWith'] : [...BASE_COMMANDS]);
+  const currentCommands = () => ((wantItems || itemsAvailable()) ? [...BASE_COMMANDS, 'useWith'] : [...BASE_COMMANDS]);
 
   provider.start((frame) => {
     latest = frame;
@@ -55,22 +56,23 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
       const creaturesAvailable = latest?.creaturesAvailable === true
         && Array.isArray(latest.creatures);
       const creatures = creaturesAvailable ? latest.creatures.map((c) => {
-        const own = c.ownPokemon === true || ((c.id & 0xF0000000) === 0x80000000);
+        const own = c.ownPokemon === true || (c.id >>> 28) === 8;
         return own ? { ...structuredClone(c), ownPokemon: true } : structuredClone(c);
       }) : [];
       const hasItems = itemsAvailable();
       const items = hasItems ? structuredClone(latest.items) : [];
       const ageMs = latest?.sampledAtMs ? Math.max(0, now() - latest.sampledAtMs) : 100000;
-      const maxAgeMs = Math.max(2000, intervalMs * 2 + 1000);
+      const maxAgeMs = Math.max(2000, intervalMs + Math.min(1500, Math.max(500, Math.round(intervalMs * 0.2))));
       const stale = !latest?.sampledAtMs || ageMs > maxAgeMs;
       const pos = player ? player.pos : null;
       return {
         pid,
-        online: !!player,
+        online: !!player && !latest?.error,
+        error: latest?.error ?? null,
         stale,
-        paused: false,
+        paused: latest?.paused === true,
         ageMs,
-        runtimeReady: !!player,
+        runtimeReady: !!player && latest?.runtimeReady !== false,
         telemetry: {
           nativeVerified: true,
           pulseVersion: 3,
@@ -87,25 +89,55 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
           itemsAvailable: hasItems,
           items,
           source: 'chain',
+          mapId: latest?.mapId,
           sampledAtMs: latest?.sampledAtMs ?? null,
           seq: latest?.seq ?? 0,
         },
       };
     },
-    async command(name, parameter) {
+    walkTimeoutMs: 3500,
+    async command(name, parameter, { canDispatch, extra } = {}) {
+      if (name !== 'walk' && extra?.keepWalk !== true && !await adapter.releaseWalk()) {
+        return { status: 0, delivered: false, error: 'Soltura da seta pendente' };
+      }
       if (name === 'stop') return { status: 0, delivered: true };
       if (name === 'walk') {
-        const result = sink.step(Number(parameter));
+        const result = await (typeof sink.stepAsync === 'function'
+          ? sink.stepAsync(Number(parameter), canDispatch, extra?.holdMs, extra?.holdUntil, extra?.repeatMs)
+          : sink.step(Number(parameter)));
+        if (result.cancelled) return { status: 0, delivered: false, cancelled: true };
+        if (result.busy || result.transient) {
+          return { status: 0, delivered: false, transient: true, error: result.error };
+        }
         if (!result.accepted) {
           const error = Error(result.error || 'walk rejeitado');
           if (events.listenerCount('fault')) events.emit('fault', error);
           throw error;
         }
-        return { status: 0, delivered: true, transport: 'PostMessageW' };
+        return { status: 0, delivered: true, transport: 'PostMessageW', queuedAtMs: result.queuedAtMs,
+          ...(Number.isInteger(result.heldDirection) ? { heldDirection: result.heldDirection } : {}),
+          ...(Number.isFinite(result.startedAtMs) ? { startedAtMs: result.startedAtMs, requestedAtMs: result.requestedAtMs } : {}) };
       }
       if (name === 'attack') {
-        let x, y;
         const tile = parameter && typeof parameter === 'object' && (parameter.pos || parameter.tile);
+        if (tile) {
+          const player = latest?.player;
+          if (!player?.pos) return { status: 0, delivered: false, error: 'sem posicao do player' };
+          const dx = Number(tile.x) - player.pos.x;
+          const dy = Number(tile.y) - player.pos.y;
+          if (!Number.isInteger(dx) || !Number.isInteger(dy)) {
+            return { status: 0, delivered: false, error: 'coordenada de tile invalida' };
+          }
+          if (typeof sink.attackTile === 'function') {
+            const result = sink.attackTile(dx, dy);
+            if (!result.accepted) {
+              if (events.listenerCount('fault')) events.emit('fault', Error(result.error || 'attack rejeitado'));
+              return { status: 0, delivered: false, error: result.error || 'click rejeitado' };
+            }
+            return { status: 0, delivered: true, transport: 'PostMessageW', queuedAtMs: result.queuedAtMs };
+          }
+        }
+        let x, y;
         if (tile) {
           const player = latest?.player;
           if (!player) return { status: 0, delivered: false, error: 'sem posicao do player' };
@@ -127,28 +159,29 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
         }
         return { status: 0, delivered: true, transport: 'PostMessageW', queuedAtMs: result.queuedAtMs };
       }
-      if (name === 'talk') {
+      if (name === 'talk' || name === 'combo') {
         const text = typeof parameter === 'string' ? parameter : (parameter && parameter.text);
         if (typeof text !== 'string' || !text) {
-          return { status: 0, delivered: false, error: 'talk exige texto' };
+          return { status: 0, delivered: false, error: name + ' exige texto' };
         }
         const result = sink.talk(text);
         if (!result.accepted) {
-          if (events.listenerCount('fault')) events.emit('fault', Error(result.error || 'talk rejeitado'));
-          return { status: 0, delivered: false, error: result.error || 'talk rejeitado' };
+          if (events.listenerCount('fault')) events.emit('fault', Error(result.error || name + ' rejeitado'));
+          return { status: 0, delivered: false, error: result.error || name + ' rejeitado' };
         }
         return { status: 0, delivered: true, transport: 'PostMessageW+WM_CHAR', queuedAtMs: result.queuedAtMs };
       }
-      if (name === 'potion') {
+      if (name === 'potion' || name === 'hotkey') {
         const hotkey = typeof parameter === 'string' ? parameter
+          : (Number.isInteger(parameter) && parameter > 0) ? String(parameter)
           : (parameter && (parameter.hotkey || parameter.slot));
         if (hotkey === undefined || hotkey === null || hotkey === '') {
-          return { status: 0, delivered: false, error: 'potion exige hotkey' };
+          return { status: 0, delivered: false, error: name + ' exige hotkey' };
         }
         const result = sink.potion(String(hotkey));
         if (!result.accepted) {
-          if (events.listenerCount('fault')) events.emit('fault', Error(result.error || 'potion rejeitado'));
-          return { status: 0, delivered: false, error: result.error || 'potion rejeitado' };
+          if (events.listenerCount('fault')) events.emit('fault', Error(result.error || name + ' rejeitado'));
+          return { status: 0, delivered: false, error: result.error || name + ' rejeitado' };
         }
         return { status: 0, delivered: true, transport: 'PostMessageW', queuedAtMs: result.queuedAtMs };
       }
@@ -177,9 +210,11 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
           if (events.listenerCount('fault')) events.emit('fault', Error(keyResult.error || 'useWith hotkey rejeitada'));
           return { status: 0, delivered: false, error: keyResult.error || 'useWith hotkey rejeitada' };
         }
-        const cx = 960 + (wx - player.pos.x) * 32;
-        const cy = 504 + (wy - player.pos.y) * 32;
-        const clickResult = sink.clickClient(cx, cy);
+        const dx = wx - player.pos.x;
+        const dy = wy - player.pos.y;
+        const clickResult = typeof sink.clickTile === 'function'
+          ? sink.clickTile(dx, dy)
+          : sink.clickClient(960 + dx * 32, 504 + dy * 32);
         if (!clickResult.accepted) {
           if (events.listenerCount('fault')) events.emit('fault', Error(clickResult.error || 'useWith click rejeitado'));
           return { status: 0, delivered: false, error: clickResult.error || 'useWith click rejeitado' };
@@ -188,8 +223,13 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
       }
       return { status: 0, delivered: false, unsupported: true };
     },
-    async pauseWalker(paused) { return paused ? true : true; },
-    async close() { provider.stop(); events.removeAllListeners(); },
+    async releaseWalk() { return typeof sink.releaseWalk !== 'function' || await sink.releaseWalk(); },
+    async pauseWalker(paused) { return !paused || await adapter.releaseWalk(); },
+    async close() {
+      provider.stop();
+      events.removeAllListeners();
+      await sink.close?.();
+    },
     get intervalMs() { return intervalMs; },
     get providerRunning() { return typeof provider.isRunning === 'function' ? provider.isRunning() : true; },
   };

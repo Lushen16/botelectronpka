@@ -219,3 +219,28 @@ test('verifyExecutableForPid computes disk sha256 and classifies supported vs un
   const realHash = crypto.createHash('sha256').update(supportedBytes).digest('hex');
   assert.notEqual(realHash, knownSha);
 });
+
+test('validateConfig preserves all 8 3.3.1 editor fields across save/reload', async context => {
+  const uiSchema = require('../reconstruction/app/ui/schema.js');
+  const store = new settings.SettingsStore(await ownedRoot(context));
+  const cfg = uiSchema.createConfig();
+  cfg.target.humanize = false;
+  cfg.walker.humanize = false;
+  cfg.walker.timerEnabled = true;
+  cfg.walker.timerMinutes = 90;
+  cfg.walker.guildDailyRenewEnabled = true;
+  cfg.walker.guildDailyRenewLimit = 3;
+  cfg.looting.ballSlot = 2;
+  cfg.looting.ballKey = 'F6';
+  await store.save('FullUI', cfg);
+  const reloaded = (await new settings.SettingsStore(store.directory).load())
+    .profiles.find(p => p.name === 'FullUI').config;
+  assert.equal(reloaded.target.humanize, false);
+  assert.equal(reloaded.walker.humanize, false);
+  assert.equal(reloaded.walker.timerEnabled, true);
+  assert.equal(reloaded.walker.timerMinutes, 90);
+  assert.equal(reloaded.walker.guildDailyRenewEnabled, true);
+  assert.equal(reloaded.walker.guildDailyRenewLimit, 3);
+  assert.equal(reloaded.looting.ballSlot, 2);
+  assert.equal(reloaded.looting.ballKey, 'F6');
+});

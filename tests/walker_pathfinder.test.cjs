@@ -89,6 +89,30 @@ function plannerFor(map) {
   return createPathPlanner({ getMap: () => map, now: () => 0, cacheMs: 0 });
 }
 
+test('A* temporal devolve o trecho e distingue parede, mapa desconhecido e rota confirmada', () => {
+  const livre = { seen: true, walkable: true };
+  const parede = { seen: true, walkable: false };
+  const plano = plannerFor({ tile: ({ x, y }) => y !== 10 ? parede : x === 13 ? parede : x === 8 ? null : livre });
+  const t = { cardinalStepMs: 400, diagonalStepMs: 900 };
+  assert.deepEqual(plano.planTimed(pos(9, 10), pos(12, 10), t).directions, [1, 1, 1]);
+  assert.equal(plano.connectivity(pos(9, 10), pos(12, 10)), 'reachable');
+  assert.equal(plano.connectivity(pos(9, 10), pos(14, 10)), 'blocked');
+  assert.equal(plano.connectivity(pos(7, 10), pos(12, 10)), 'unknown');
+});
+
+test('A* temporal evita piso lento no OTMM e prefere cardinal quando a diagonal empata', () => {
+  const comum = { seen: true, walkable: true, speed: 10 };
+  const lento = plannerFor({ tile: ({ x, y }) => x === 11 && y === 10
+    ? { ...comum, speed: 20 } : comum });
+  const timing = { cardinalStepMs: 400, diagonalStepMs: 700 };
+  assert.notEqual(lento.planTimed(pos(10, 10), pos(13, 10), { ...timing, diagonalStepMs: 520 }).direction, 1);
+  const plano = plannerFor({ tile: () => comum });
+  assert.equal(plano.planTimed(pos(10, 10), pos(11, 11), timing).direction, 5);
+  assert.ok(plano.planTimed(pos(10, 10), pos(11, 11), { ...timing, diagonalStepMs: 800 }).direction < 4);
+  const quina = plannerFor({ tile: ({ x, y }) => x === 11 && y === 10 ? null : comum });
+  assert.notEqual(quina.planTimed(pos(10, 10), pos(11, 11), timing).direction, 5);
+});
+
 test('only distinct stalled samples trigger a detour, with and without a map', () => {
   for (const mapped of [true, false]) {
     const planner = mapped ? plannerFor({ tile: () => ({ seen: true, walkable: true }) }) : null;
@@ -244,4 +268,16 @@ test('o passo pendente aponta o tile da direcao planejada', () => {
     const pending = engine.state.pendingStep;
     assert.deepEqual(pending.target, pos(11, 11));
   } finally { map.cleanup(); }
+});
+
+test('A* temporal em modo cardinal evita escadinha zigue-zague e minimiza trocas de direcao', () => {
+  const livre = { seen: true, walkable: true, speed: 10 };
+  const planner = plannerFor({ tile: () => livre });
+  const plano = planner.planTimed(pos(10, 10), pos(14, 17), { cardinalStepMs: 330, diagonalStepMs: 898 });
+  assert.ok(plano?.directions?.length === 11);
+  let trocas = 0;
+  for (let i = 1; i < plano.directions.length; i += 1) {
+    if (plano.directions[i] !== plano.directions[i - 1]) trocas += 1;
+  }
+  assert.equal(trocas, 1, 'caminho cardinal em area livre deve ter 1 troca de direcao, nao escadinha: ' + plano.directions);
 });

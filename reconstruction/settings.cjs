@@ -3,6 +3,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const schema = require('../readable/shared/schema.js');
+const schemaDaTela = require('./app/ui/schema.js');
 const walker = require('../readable/shared/walker.js');
 const MAX_BYTES = 2097152;
 const TELEMETRY_DEFAULTS = Object.freeze({ mode: 'chain', intervalMs: 5000, maxSessionMin: 20, cooldownMin: 5, executableSha256: '', playerName: '' });
@@ -132,6 +133,32 @@ function validateConfig(config) {
   if (object(candidate.target)) candidate.target = { ...candidate.target, luring: walker.normalizeLuring(candidate.target.luring) };
   for (const tab of schema.tabs) candidate[tab.key] = fillDefaults(tab.fields, candidate[tab.key]);
   const result = Object.fromEntries(schema.tabs.map(tab => [tab.key, validateFields(tab.fields, candidate[tab.key], tab.label)]));
+  // Extensões do editor instalado. Perfis antigos podem omitir esses campos.
+  for (const grupo of ['target', 'walker', 'looting']) {
+    const entrada = candidate[grupo];
+    const campos = schemaDaTela.tabs.find(tab => tab.key === grupo).fields.filter(campo =>
+      Object.hasOwn(entrada, campo.key) && !Object.hasOwn(result[grupo], campo.key));
+    Object.assign(result[grupo], validateFields(campos, entrada, grupo));
+  }
+  const stepInterval = { key: 'stepIntervalMs', type: 'number', min: 0, max: 2000 };
+  if (candidate.walker.stepIntervalMs !== undefined) {
+    Object.assign(result.walker, validateFields([stepInterval], candidate.walker, 'walker'));
+  }
+  if (candidate.walker.chainMinStepMs !== undefined) {
+    Object.assign(result.walker, validateFields([{ key: 'chainMinStepMs', type: 'number', min: 220, max: 450 }],
+      candidate.walker, 'walker'));
+  }
+  if (candidate.walker.continuousInput !== undefined) {
+    Object.assign(result.walker, validateFields([{ key: 'continuousInput', type: 'boolean' }], candidate.walker, 'walker'));
+  }
+  /* Intervalo do auto-repeat do `WM_KEYDOWN` enquanto a seta fica afundada.
+   * 0/ausente = padrão interno (~45 ms, como um teclado físico). Existe para
+   * ajustar ao cliente real sem editar código: repetir devagar demais deixa o
+   * corpo parar entre SQMs; rápido demais enche a fila do cliente. */
+  if (candidate.walker.keyRepeatMs !== undefined) {
+    Object.assign(result.walker, validateFields([{ key: 'keyRepeatMs', type: 'number', min: 0, max: 200 }],
+      candidate.walker, 'walker'));
+  }
   if (rawTelemetry !== undefined) {
     const telemetry = validateTelemetry(rawTelemetry);
     result.tools.telemetry = telemetry;

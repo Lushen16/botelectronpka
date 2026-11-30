@@ -32,6 +32,9 @@ const SUPPORTED_EXECUTABLE_SHA256 = Object.freeze([
   // build 2026-11-23 (exe 35.041.840 bytes). Cadeia em .data no PID 33920,
   // verificada no jogo (pos + passo real de 1 tile). Mesmo RVA do 22/11.
   'ed2560a00801b26796d8d666cf46d503a0c25c56075338e9102baef0d2f9c986',
+  // build 2026-11-29 (exe 34.002.480 bytes). Cadeias em .data verificadas no PID 22248
+  // (Peganapicaa em 2966,2299,7; layout de offsets mantido em +0x20/+0x4C/+0x70/+0xB0/+0x176).
+  'd38da24c620fe4887d10a72bae69942900f7754197e7bf7f7d2a005bf645b917',
 ]);
 
 const SUPPORTED = new Set(SUPPORTED_EXECUTABLE_SHA256);
@@ -71,6 +74,18 @@ const LAYOUTS = Object.freeze({
     tileThingsOffset: '0x58',
     tilePosOffset: '0x70',
     itemVtableRva: '0x1fe00c0',
+    itemPosOffset: '0x20',
+    itemIdOffset: '0xD4',
+  }),
+  'd38da24c620fe4887d10a72bae69942900f7754197e7bf7f7d2a005bf645b917': Object.freeze({
+    typeOffset: '0x176', label: 'build-2026-11-29', chainRva: '0x3A18BD8',
+    creatureChainRva: '0x3a10a50',
+    creatureListKind: 'vector',
+    mapTileBlocksRva: '0x3a1a080',
+    tileVtableRva: '0x1fec640',
+    tileThingsOffset: '0x58',
+    tilePosOffset: '0x70',
+    itemVtableRva: '0x1ff04a8',
     itemPosOffset: '0x20',
     itemIdOffset: '0xD4',
   }),

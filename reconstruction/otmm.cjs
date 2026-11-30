@@ -11,7 +11,7 @@ const BLOCK_SIZE = 64;
 const TILE_BYTES = 3;
 const BLOCK_BYTES = BLOCK_SIZE * BLOCK_SIZE * TILE_BYTES;
 const BACKGROUND = Object.freeze([26, 32, 40, 255]);
-const WALKABLE_MASK = 0x6;
+const { canStand } = require('./walker-flags.js');
 const SEEN_FLAG = 0x1;
 const CACHE_LIMIT = 1024;
 
@@ -145,7 +145,7 @@ class OtmmReader {
       color: block[index + 1],
       speed: block[index + 2],
       seen: (flags & 1) === 1,
-      walkable: (flags & 1) === 1 && (flags & WALKABLE_MASK) === 0,
+      walkable: canStand(flags),
     };
   }
 

@@ -132,6 +132,64 @@ executa (handler rc=11) e `combo` entrega o texto (status 0). O gate de foco
 para `walk` e para o fallback de chat foi removido — foco deixou de ser
 pré-requisito. `PKA_EXECUTOR_MODE=background` continua recusando por desenho.
 
+### Minimizar o jogo quebrava o envio — corrigido 2026-11-30
+
+Sintoma relatado: "se eu minimizar o jogo o bot para; antes funcionava sem a
+janela em foco".
+
+Causa raiz: `tools/walker_input.py::find_window` filtrava por
+`IsWindowVisible(hwnd)`, e `window_details` exigia `GetClientRect` > 0. Numa
+janela **minimizada** o Win32 deixa `IsIconic = true`, `IsWindowVisible = false`
+e o client rect em `0x0`. Resultado medido com o jogo minimizado: nem o
+`find_window` nem o fallback `loose` achavam o cliente — todo `--direction`
+falhava antes de postar. Não era regressão do gate de foco; era a **busca de
+janela**.
+
+Correção:
+- `window_details` aceita `0x0` quando `IsIconic` é verdadeiro (mantém a
+  checagem de dimensão quando a janela está restaurada).
+- `find_window` ganha um terceiro passe que localiza a janela do PID pelo
+  título (`pokealliance`) mesmo oculta/minimizada, ignorando janelas filhas.
+
+Medido no cliente real com o jogo minimizado (PID 8052, build `d38da24c`):
+**4 de 4 direções moveram** (`2969,2310 → 2970,2310` etc.), telemetria por
+cadeia confirmando o passo. Testes: `tests/background_input_transport.test.cjs`.
+
+### Guarda de direção anti-zigzag (2026-11-30)
+
+Portada de `mCodex/nExBot` (`utils/path_strategy.lua::smoothDirection`), que
+roda **dentro** do OTClient. O algoritmo é puro e porta direto:
+`reconstruction/engines/direction-guard.cjs`.
+
+Regra (adaptada ao nosso regime): ring das 3 últimas direções aceitas,
+direção **oposta** rejeitada dentro de `1,5 × passo`, amortecimento após 3
+trocas duras. Os limiares do nExBot (150/200 ms) valem para um passo de
+`~180 ms`; no chain o passo é `stepIntervalMs` (400 ms no perfil default,
+650–1100 no cliente lento), então 150 ms nunca disparava — medido: **0
+rejeições em 333 comandos**. Escalado para `1,5 × pisoCadencia`, a guarda
+passa a atuar.
+
+**Limite importante:** no cenário ideal do `walk-audit` a guarda **não tem o
+que corrigir** — 1 inversão de 180° em 320 comandos, porque o mundo obedece a
+projeção. Ela atua no cliente real (mundo desacoplado, amostra a 0,2 Hz):
+medido em simulação latente, **3 opostas rejeitadas, 28 trocas rápidas
+detectadas**.
+
+Reset por waypoint: uma volta em U (`ida e volta`) é rota legítima, não
+oscilação. A guarda reseta quando `state.index` muda; sem isso ela segurava a
+direção antiga e quebrava `rota de ida e volta` em `chain_locomotion`.
+
+**Segurança:** a guarda nunca pode devolver direção que o mapa rejeita ou que
+passe por tile ocupada — `stepChain` valida com `canStepKnown` e, se a direção
+retida não serve, segue o plano. Teste: `tests/direction_guard.test.cjs`
+(inclui o caso de mapa que remove a direção retida).
+
+**Não medido no cliente:** se a guarda melhora a fluidez visual. O defeito
+dominante medido no monitor (`confirmedAbs` congelado, `plausibleRange`
+resetando a cada amostra, 0 passos de 1 SQM entre amostras) é de
+**reconciliação**, não de direção — a guarda é higiene, não a cura.
+
+
 ### Perfect lure — os campos são de `target`, não de `hoenn`
 
 `botfinal/engines/dynamic-lure.cjs` lia `config.luring` (topo), mas a config
@@ -213,6 +271,45 @@ node tools/smoke_app.cjs
 node tools/ui_audit.cjs
 ```
 
+### Auditoria da rota no mapa real (`tools/walk-audit.cjs`)
+
+Roda o Walker de produção (`EngineRuntime` + `chain-adapter`, `--interval-ms
+5000`, `--no-scan`) sobre o mapa real
+(`%APPDATA%\PokeAlliance\PokeAllianceV3\minimap854.otmm`) e as rotas reais
+`%LOCALAPPDATA%\OTPbot\wk_*.lua`, conferindo **cada comando emitido**:
+
+```
+node tools/walk-audit.cjs                    # todas as rotas
+node tools/walk-audit.cjs --rota wk_teste.lua
+node tools/walk-audit.cjs --rota wk_xatu.lua --json
+node tools/walk-audit.cjs --mapa outro.otmm --rotas C:\caminho
+```
+
+O cliente é **ideal** neste ensaio (o mundo anda exatamente o que o walker
+projetou) — ele julga a DECISÃO, não a física. Critérios, todos verificados no
+resultado:
+
+| critério | o que significa |
+| :--- | :--- |
+| `cobertura` | todo waypoint `walk` visitado (tile ou vizinho de 1 SQM) |
+| `saltos` | origem do comando N+1 == destino do N (sem teleporte) |
+| `ilegais` | destino walkable no OTMM e diagonal não corta quina bloqueada |
+| `buracos` | comando seguinte chega antes de o `holdMs` anterior vencer |
+| `waypoint` | ponto da ROTA cai em tile walkable conhecida |
+
+Medido em 2026-11-28 com 27 rotas reais (1718 waypoints, 6453 comandos):
+**0 saltos, 0 comandos ilegais, cobertura 100% em todas**. Achado real de
+rota: 10 waypoints em 5 rotas estão sobre tile **não-walkable** do mapa
+(`wk_magmar` #35 `(416,1362)` flags 3 prende o motor 10 s em
+`map-unconfirmed`; também `wk_girafarig` #0, `wk_manectric PRIMAL` ×6,
+`wk_ELECTABUZZ *`). Isso é defeito da ROTA, não do walker.
+
+Buracos de hold em simulação: ~3,4% dos comandos (220/6453), mediana ~150 ms
+e pior caso ~350 ms fora a virada de janela — o maior caso isolado foi
+atraso de percurso em `map-unconfirmed`, não tap. **Não medido no cliente**:
+a taxa de auto-repeat que o OTClient aceita e a fluidez visual.
+
+
 ## ✅ Resolvido — amostras atrasadas e fora de ordem
 
 A guarda antiga comparava `telemetry.tick === state.lastMoveTick` (IGUALDADE) e
@@ -242,6 +339,76 @@ cobertos por `tests/walker_sample_ordering.test.cjs`:
 
 Tudo acima é simulação. O intervalo entre passos e a fluidez no jogo com
 telemetria real continuam sem medição — ver "Fronteiras de evidência".
+
+### Walker chain auto-calibrado
+
+O clone inicia o sampler de produção com `--interval-ms 5000 --no-scan`.
+O Walker ajusta a duração cardinal e diagonal a partir do prefixo confirmado
+pelas amostras. Progresso parcial ajusta o tempo. Um bloqueio temporário exige
+imobilidade após tentativas com tempo para efetivar ou uma parada repetida
+antes da mesma tile. O A* temporal usa o byte de velocidade do OTMM, com 10
+como referência observada no mapa da rota local.
+
+Os testes de replay com passos de 650 ms e diagonais de 1.100 ms verificam
+o ajuste em até duas amostras e intervalos de envio de até 1.200 ms em percurso
+contínuo. No replay dos dez pontos do perfil local com o OTMM instalado e
+essas duas durações simuladas, o maior intervalo de envio foi de 1.100 ms.
+O estado do runtime expõe as últimas oito janelas em `walker.trace`.
+O transporte mantém um processo Python por sessão para as setas e usa
+`execFile` se o worker ficar indisponível. A resposta do worker confirma a
+postagem das teclas. A posição da próxima amostra confirma o movimento.
+
+### Seta contínua entre SQMs — não soltar a tecla na troca (medido 2026-11-27)
+
+Sintoma: o personagem hesitava ou dava micro-paradas entre SQMs em vez de
+deslizar, mesmo com `continuousInput` ligado.
+
+**Causa raiz (medida em simulação, motor anterior):** o `holdMs` só era
+enviado quando a MESMA direção seguia por várias tiles. Bastava curva,
+diagonal, desvio de criatura, `passosObservados` ou proximidade da borda da
+janela de 5 s para cair no `send_tap` (`WM_KEYDOWN` + `sleep` + `WM_KEYUP`).
+Num replay da rota real de 10 pontos, **41 de 58 comandos saíram sem hold** e
+só 15 tiles foram percorridos em 30 s, com intervalos de **800 a 4800 ms**.
+O `input-sink` ainda encurtava o hold para `0` na borda da janela
+(`now + holdMs + 25 > holdUntil`), gerando outro tap.
+
+**Regra nova:**
+- `walker_input.py::HeldArrow` mantém as setas afundadas com auto-repeat de
+  `WM_KEYDOWN` a cada `~45 ms` (flag `0x40000000`, como teclado físico) e
+  suporta diagonal (duas setas). Numa troca de direção solta **só** a tecla que
+  não continua. `hold_ms` aceita até `6500 ms`.
+- `walker-engine.cjs::stepChain` emite hold sempre que a rota CONTINUA
+  (`walk` no mesmo andar), inclusive diagonais. O teto é a tile onde a direção
+  muda / a rota acaba / há obstáculo; reta longa estende até a virada de janela
+  com `CHAIN_WINDOW_GRACE_MS` (900 ms). `CHAIN_HOLD_OVERLAP_MS` (400 ms) garante
+  que o próximo comando chegue antes de a seta subir.
+- Parada REAL (`box`/`safespot`/`stairs`/`wait`/`say`/fim de rota) usa o tempo
+  de chegada **sem** sobrepaso, para não andar um SQM além. Combate/lure
+  continuam chamando `releaseWalk()` antes da ação.
+- `walker.keyRepeatMs` (0..200) ajusta o auto-repeat sem editar código.
+
+**Medido depois (mesma simulação):** 0 comandos sem hold, 0 buracos entre
+comandos, gaps entre movimentos fixos no tempo real do cliente (650 ms ou
+1100 ms) em reta, curva em L, diagonal, rota real de 10 pontos em loop e
+virada de janela de 5 s. Testes: `tests/chain_locomotion.test.cjs`
+("caminhada contínua: ...").
+
+**Não medido no cliente real:** a taxa de auto-repeat que o OTClient aceita
+sem enfileirar (o padrão de 45 ms é a do teclado Windows, não uma medida do
+jogo) e a fluidez visual. Validar ao vivo antes de afirmar equivalência ao
+Shiba.
+A latência do worker e a fluidez no jogo seguem sem medição direta.
+
+### Retomada do cursor de rota no modo chain
+
+Em replay de integração, uma observação em x=116 após uma reta com cinco
+waypoints intermediários fazia o motor mandar oeste. O mesmo acontecia em
+x=110 depois de uma amostra expirada, com o waypoint x=104 já atravessado.
+Os dois cenários agora mandam leste. A expiração suspende o despacho e
+preserva o histórico para confrontá-lo com a próxima posição da mesma sessão.
+Uma terceira regressão cobre a curva em que o personagem alcança a transversal
+do waypoint e avança dois tiles no sentido do próximo trecho. Testes em
+`tests/chain_locomotion.test.cjs`. Estas observações são de replay.
 
 ---
 

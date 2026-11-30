@@ -46,21 +46,29 @@ const NEIGHBORS = [
   [-1, -1, 7, DIAGONAL],
 ];
 const CARDINAL_NEIGHBORS = NEIGHBORS.slice(0, 4);
+const OTMM_BASE_SPEED = 10;
+const MIN_TERRAIN_FACTOR = 0.65;
+const terrainFactor = tile => tile?.seen && tile.speed > 0
+  ? Math.max(MIN_TERRAIN_FACTOR, Math.min(2, tile.speed / OTMM_BASE_SPEED)) : 1;
 
 const keyOf = (x, y, z) => x + ',' + y + ',' + z;
 
 /* Fila de prioridade minima simples: o pior caso e' mapa pequeno e limite de
  * nos, entao o custo de um heap binario aqui e' irrelevante. */
+const heapLessDefault = (a, b) => a.f < b.f;
+const heapLessTurns = (a, b) => a.f < b.f - 1e-6 || (Math.abs(a.f - b.f) <= 1e-6 && (a.turns ?? 0) < (b.turns ?? 0));
+
 class Heap {
-  constructor() { this.items = []; }
+  constructor(less = heapLessDefault) { this.items = []; this.less = less; }
   get size() { return this.items.length; }
   push(node) {
     const items = this.items;
+    const less = this.less;
     items.push(node);
     let i = items.length - 1;
     while (i > 0) {
       const parent = (i - 1) >> 1;
-      if (items[parent].f <= node.f) break;
+      if (!less(node, items[parent])) break;
       items[i] = items[parent];
       i = parent;
     }
@@ -68,6 +76,7 @@ class Heap {
   }
   pop() {
     const items = this.items;
+    const less = this.less;
     const first = items[0];
     const last = items.pop();
     if (items.length && last) {
@@ -76,8 +85,8 @@ class Heap {
         const left = i * 2 + 1;
         const right = left + 1;
         if (left >= items.length) break;
-        const child = right < items.length && items[right].f < items[left].f ? right : left;
-        if (items[child].f >= last.f) break;
+        const child = right < items.length && less(items[right], items[left]) ? right : left;
+        if (!less(items[child], last)) break;
         items[i] = items[child];
         i = child;
       }
@@ -119,27 +128,43 @@ function createPathPlanner(options = {}) {
     return tile.walkable ? 0 : -1;       // -1 = parede
   }
 
-  function search(map, from, goal) {
-    if (classify(map, goal.x, goal.y, goal.z) < 0) return null;
-    if (samePosition(from, goal)) return { direction: null, remaining: 0 };
+  function search(map, from, goal, timing, exhausted) {
+    const goalKind = classify(map, goal.x, goal.y, goal.z);
+    if (goalKind < 0 || (timing?.knownOnly && goalKind !== 0)) return null;
+    if (samePosition(from, goal)) return { direction: null, remaining: 0, ...(timing ? { directions: [] } : {}) };
+    const heuristic = (x, y) => {
+      if (!timing) return octile(x, y, goal.x, goal.y);
+      const dx = Math.abs(x - goal.x), dy = Math.abs(y - goal.y);
+      const cardinal = timing.cardinalStepMs;
+      const diagonal = Math.min(2 * cardinal, timing.diagonalStepMs);
+      // O piso comum do OTMM é a referência do tempo restante. O custo
+      // acumulado de cada vizinho ainda usa a velocidade real do piso.
+      if (diagonal < cardinal) return diagonal * Math.max(dx, dy);
+      return cardinal * Math.abs(dx - dy) + diagonal * Math.min(dx, dy);
+    };
 
-    const startKey = keyOf(from.x, from.y, from.z);
-    const goalKey = keyOf(goal.x, goal.y, goal.z);
-    const open = new Heap();
+    const useTurnTie = Boolean(timing && timing.diagonalStepMs >= timing.cardinalStepMs * 2);
+    const stateKey = (x, y, dir) => useTurnTie ? keyOf(x, y, from.z) + ',' + dir : keyOf(x, y, from.z);
+    const startKey = stateKey(from.x, from.y, null);
+    const open = new Heap(useTurnTie ? heapLessTurns : heapLessDefault);
     const gScore = new Map([[startKey, 0]]);
+    const bestTurns = new Map([[startKey, 0]]);
     const came = new Map();
     const closed = new Set();
-    open.push({ x: from.x, y: from.y, f: octile(from.x, from.y, goal.x, goal.y), g: 0 });
+    open.push({ x: from.x, y: from.y, f: heuristic(from.x, from.y), g: 0, dir: null, turns: 0 });
     let nodes = 0;
-    let found = false;
+    let goalKey = null;
 
     while (open.size) {
       const current = open.pop();
-      const currentKey = keyOf(current.x, current.y, from.z);
+      const currentKey = stateKey(current.x, current.y, current.dir);
       if (closed.has(currentKey)) continue;
       closed.add(currentKey);
-      if (currentKey === goalKey) { found = true; break; }
-      if (++nodes > maxNodes) return null;
+      if (current.x === goal.x && current.y === goal.y) { goalKey = currentKey; break; }
+      if (++nodes > maxNodes) {
+        exhausted?.();
+        return null;
+      }
 
       for (const [dx, dy, dir, stepCost] of neighbors) {
         const x = current.x + dx;
@@ -147,21 +172,35 @@ function createPathPlanner(options = {}) {
         const diagonal = dx !== 0 && dy !== 0;
         if (diagonal) {
           /* Nao cortar quina: os dois ortogonais precisam passar. */
-          if (classify(map, current.x + dx, current.y, from.z) < 0) continue;
-          if (classify(map, current.x, current.y + dy, from.z) < 0) continue;
+          const permitted = kind => timing ? kind === 0 : kind >= 0;
+          if (!permitted(classify(map, current.x + dx, current.y, from.z))) continue;
+          if (!permitted(classify(map, current.x, current.y + dy, from.z))) continue;
         }
         const kind = classify(map, x, y, from.z);
-        if (kind < 0) continue;
-        const neighborKey = keyOf(x, y, from.z);
+        if (kind < 0 || (timing?.knownOnly && kind !== 0)) continue;
+        const neighborKey = stateKey(x, y, dir);
         if (closed.has(neighborKey)) continue;
-        const cost = current.g + stepCost + (kind === 1 ? UNKNOWN_PENALTY : 0);
-        if (cost >= (gScore.get(neighborKey) ?? Infinity)) continue;
+        const duration = timing
+          ? (diagonal ? timing.diagonalStepMs + 1 : timing.cardinalStepMs) * terrainFactor(map.tile({ x, y, z: from.z }))
+          : stepCost;
+        const weight = duration + (kind === 1 ? (timing?.cardinalStepMs ?? UNKNOWN_PENALTY) : 0);
+        const cost = current.g + weight;
+        const turns = useTurnTie && current.dir !== null && current.dir !== dir ? current.turns + 1 : current.turns;
+        const prevCost = gScore.get(neighborKey) ?? Infinity;
+        const prevTurns = bestTurns.get(neighborKey) ?? Infinity;
+        if (useTurnTie) {
+          if (cost > prevCost + 1e-6) continue;
+          if (Math.abs(cost - prevCost) <= 1e-6 && turns >= prevTurns) continue;
+        } else if (cost >= prevCost) {
+          continue;
+        }
         gScore.set(neighborKey, cost);
-        came.set(neighborKey, { key: currentKey, dir, cost: stepCost + (kind === 1 ? UNKNOWN_PENALTY : 0) });
-        open.push({ x, y, f: cost + octile(x, y, goal.x, goal.y), g: cost });
+        bestTurns.set(neighborKey, turns);
+        came.set(neighborKey, { key: currentKey, dir, cost: weight });
+        open.push({ x, y, f: cost + heuristic(x, y), g: cost, dir, turns });
       }
     }
-    if (!found) return null;
+    if (goalKey === null) return null;
 
     /* Reconstroi a lista start -> goal e devolve so' o primeiro passo.
      * `remaining` e' a soma dos custos DEPOIS do primeiro passo, para a guarda
@@ -178,7 +217,7 @@ function createPathPlanner(options = {}) {
     }
     dirs.reverse();
     costs.reverse();
-    if (neighbors === NEIGHBORS && dirs.length > 1) {
+    if (!timing && neighbors === NEIGHBORS && dirs.length > 1) {
       const anchors = [];
       let anchorX = from.x, anchorY = from.y;
       for (const direction of dirs.slice(0, 16)) {
@@ -204,7 +243,23 @@ function createPathPlanner(options = {}) {
         }
       }
     }
-    return { direction: dirs[0], remaining: costs.slice(1).reduce((total, cost) => total + cost, 0) };
+    return { direction: dirs[0], remaining: costs.slice(1).reduce((total, cost) => total + cost, 0),
+      ...(timing ? { directions: dirs } : {}) };
+  }
+
+  function planTimed(from, to, timing, blockedTiles = []) {
+    if (!isPosition(from) || !isPosition(to) || from.z !== to.z) return null;
+    const map = getMap();
+    if (!map || typeof map.tile !== 'function') return null;
+    const blocked = new Set(blockedTiles.map(p => keyOf(p.x, p.y, p.z)));
+    const accessible = { tile: p => blocked.has(keyOf(p.x, p.y, p.z))
+      ? { seen: true, walkable: false } : map.tile(p) };
+    try {
+      // Prioriza um caminho confirmado e conserva a exploração de uma tile
+      // por amostra quando só existe uma rota pelo desconhecido.
+      return search(accessible, from, to, { ...timing, knownOnly: true })
+        ?? search(accessible, from, to, timing);
+    } catch { return null; }
   }
 
   function plan(from, to, blockedTile) {
@@ -213,7 +268,9 @@ function createPathPlanner(options = {}) {
     const map = getMap();
     if (!map || typeof map.tile !== 'function') return null;
     if (blockedTile) {
-      return search({ tile: position => samePosition(position, blockedTile)
+      const tiles = Array.isArray(blockedTile) ? blockedTile : [blockedTile];
+      const ocupadas = new Set(tiles.map(p => keyOf(p.x, p.y, p.z)));
+      return search({ tile: position => ocupadas.has(keyOf(position.x, position.y, position.z))
         ? { seen: true, walkable: false } : map.tile(position) }, from, to);
     }
     const key = keyOf(from.x, from.y, from.z) + '>' + keyOf(to.x, to.y, to.z);
@@ -226,19 +283,44 @@ function createPathPlanner(options = {}) {
     return result;
   }
 
-  function canStep(from, direction) {
+  function canStep(from, direction, knownOnly = false) {
     const map = getMap();
     const offset = NEIGHBORS[direction];
-    if (!map || !offset) return true;
+    if (!map || !offset) return !knownOnly;
     const [dx, dy] = offset;
+    const allowed = kind => knownOnly ? kind === 0 : kind >= 0;
     try {
-      return classify(map, from.x + dx, from.y + dy, from.z) >= 0
-        && (!dx || !dy || (classify(map, from.x + dx, from.y, from.z) >= 0
-          && classify(map, from.x, from.y + dy, from.z) >= 0));
-    } catch { return true; }
+      return allowed(classify(map, from.x + dx, from.y + dy, from.z))
+        && (!dx || !dy || (allowed(classify(map, from.x + dx, from.y, from.z))
+          && allowed(classify(map, from.x, from.y + dy, from.z))));
+    } catch { return !knownOnly; }
   }
 
-  return { plan, canStep, hasMap: () => typeof getMap()?.tile === 'function' };
+  function connectivity(from, to) {
+    const map = getMap();
+    if (!map || !isPosition(from) || !isPosition(to) || from.z !== to.z) return 'unknown';
+    const ends = [from, to].map(p => classify(map, p.x, p.y, p.z));
+    if (ends.includes(-1)) return 'blocked';
+    if (ends.includes(1)) return 'unknown';
+    const timing = { cardinalStepMs: 10, diagonalStepMs: 14, knownOnly: true };
+    if (search(map, from, to, timing)) return 'reachable';
+    let limited = false;
+    const optimistic = search(map, from, to, undefined, () => { limited = true; });
+    return optimistic || limited ? 'unknown' : 'blocked';
+  }
+
+  return { plan, planTimed, terrainFactor: position => terrainFactor(getMap()?.tile(position)),
+    connectivity,
+    canStep, canStepKnown: (from, direction) => canStep(from, direction, true),
+    isTileUnknown: position => {
+      const map = getMap();
+      return Boolean(map && isPosition(position) && classify(map, position.x, position.y, position.z) > 0);
+    },
+    isTileBlocked: position => {
+      const map = getMap();
+      return Boolean(map && isPosition(position) && classify(map, position.x, position.y, position.z) < 0);
+    },
+    hasMap: () => typeof getMap()?.tile === 'function' };
 }
 
 function samePosition(a, b) { return a.x === b.x && a.y === b.y && a.z === b.z; }
