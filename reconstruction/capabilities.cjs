@@ -279,6 +279,10 @@ function requirementsFor(modules = [], config = {}) {
     }
   }
 
+  if (active.has('looting')) {
+    push('looting', 'looting', ['useWith']);
+  }
+
   const commands = [...new Set(requirements.flatMap(entry => entry.commands))];
   return { requirements, commands };
 }

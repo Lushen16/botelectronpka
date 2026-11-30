@@ -92,11 +92,10 @@ class Controller extends EventEmitter {
         if (profileName && profileName !== current.activeProfile) {
           throw Error('O perfil ativo mudou. Abra a importação novamente.');
         }
-        const imported = await this.ports.importSharedProfile?.(text, profileName);
-        if (imported?.config) {
-          await this.store.save(current.activeProfile, imported.config);
-        }
-        return imported?.config || imported;
+        return this.change(context, async () => {
+          const config = await this.ports.importSharedProfile(text, current.activeProfile);
+          await this.store.save(current.activeProfile, config);
+        });
       }],
       ['clearAlertHistory', (context) => {
         this.requireContext(context);

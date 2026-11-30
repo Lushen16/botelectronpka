@@ -33,6 +33,44 @@ function selectPid(pids, requested) {
   return pids[0];
 }
 
+function parseVerboseProcesses(output) {
+  const loggedIn = new Set();
+  for (const line of String(output || '').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('"')) continue;
+    const fields = [...trimmed.matchAll(/"((?:""|[^"])*)"/gu)].map(match => match[1].replace(/""/g, '"'));
+    const image = fields[0] || '';
+    const pid = Number(fields[1]);
+    const title = (fields[8] ?? fields[fields.length - 1] ?? '').trim();
+    if (/^PokeAlliance(?![^"]*Launcher)[^"]*\.exe$/iu.test(image)
+        && Number.isSafeInteger(pid) && pid > 0
+        && /^PokeAlliance\s*-\s*\S/u.test(title)) {
+      loggedIn.add(pid);
+    }
+  }
+  return [...loggedIn].sort((left, right) => left - right);
+}
+
+/**
+ * When idle login clients coexist with one active character window, pick the
+ * logged-in PID automatically; keep selectPid's ambiguity failure otherwise.
+ */
+function selectLoggedInPid(pids, requested, run = spawnSync) {
+  if ((requested !== undefined && requested !== '') || !Array.isArray(pids) || pids.length <= 1) {
+    return selectPid(pids, requested);
+  }
+  try {
+    const result = run('tasklist.exe', ['/V', '/FO', 'CSV', '/NH', '/FI', 'IMAGENAME eq PokeAlliance_dx.exe'],
+      { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+    if (!result.error && result.status === 0) {
+      const allowed = new Set(pids);
+      const loggedIn = parseVerboseProcesses(result.stdout).filter(pid => allowed.has(pid));
+      if (loggedIn.length === 1) return loggedIn[0];
+    }
+  } catch { /* fall through to explicit selectPid error */ }
+  return selectPid(pids, requested);
+}
+
 function providerOptions(root, environment, pids) {
   const pid = selectPid(pids, environment.PKA_PID);
   const snapshotFile = path.resolve(root, environment.PKA_SESSION_FILE || 'live-snapshot.json');
@@ -57,4 +95,4 @@ function useKeyboardWalker(environment, diagnostics = false, simulation = false)
   return !environment.PKA_CHANNEL_KEY && !environment.PKA_CHANNEL_KEY_FILE;
 }
 
-module.exports = { parseProcesses, discoverProcesses, selectPid, providerOptions, assessReadiness, useKeyboardWalker };
+module.exports = { parseProcesses, parseVerboseProcesses, discoverProcesses, selectPid, selectLoggedInPid, providerOptions, assessReadiness, useKeyboardWalker };

@@ -7,17 +7,33 @@ const capabilities = require('./capabilities.cjs');
 const { mergeCreatureSnapshot } = require('../tools/creature_bridge.cjs');
 const nativeAdapter = require('./native-adapter.cjs');
 const chainAdapter = require('./telemetry/chain-adapter.cjs');
+const { PROD_MIN_INTERVAL_MS } = require('./telemetry/chain-provider.cjs');
 const replayAdapter = require('./telemetry/replay-adapter.cjs');
 const { createSeededRandom } = require('./engines/seeded-random.cjs');
 const { createFrameAutomation } = require('./engines/frame-automation.cjs');
 const { CaptureRuntime } = require('./capture-runtime.cjs');
 const { createTargetEngine } = require('./engines/target-engine.cjs');
 const { createPathPlanner } = require('./pathfinder.cjs');
+const { realPosition } = require('./engines/shared.cjs');
 
-const MODULES = Object.freeze(['target', 'walker', 'healer']);
+const CORE_MODULES = Object.freeze(['target', 'walker', 'healer']);
+const MODULES = Object.freeze(['target', 'walker', 'healer', 'looting']);
+const SUPERSEDED_WALK = Symbol('passo cancelado antes do envio');
 
 function isPositiveAck(ack) {
   return ack === true || (Boolean(ack) && typeof ack === 'object' && ack.delivered === true && ack.status === 0);
+}
+
+function chainFrameValido(snapshot) {
+  const { telemetry } = snapshot;
+  return snapshot.online === true && !snapshot.paused && !snapshot.error
+    && !snapshot.authExpired && snapshot.runtimeReady !== false
+    && Number.isInteger(telemetry?.seq) && Number.isInteger(telemetry.player?.id)
+    && realPosition(telemetry.player.pos) && telemetry.healthPercent !== 0;
+}
+
+function chainFrameReady(snapshot) {
+  return !snapshot.stale && chainFrameValido(snapshot);
 }
 
 function frameConfigFor(config, modules) {
@@ -29,6 +45,9 @@ function frameConfigFor(config, modules) {
   if (!active.has('healer')) {
     next.healer = {};
     next.hoenn = { ...(next.hoenn || {}), potionHpPercent: 0 };
+  }
+  if (!active.has('looting')) {
+    next.looting = { ...(next.looting || {}), captureEnabled: false };
   }
   return next;
 }
@@ -91,6 +110,7 @@ class EngineRuntime extends EventEmitter {
     this.automation = null;
     this.configSignature = null;
     this.timer = null;
+    this.chainTimer = null;
     this.inFlight = null;
     this.epoch = 0;
     this.lastHotkeyAt = null;
@@ -173,14 +193,18 @@ class EngineRuntime extends EventEmitter {
       /* Registro separado do motivo original: pausa local, ACK do stop e
        * efeito observado sao coisas diferentes. */
       interruption: this.interruption || null,
+      ...(this.frameAutomation && this.modules.includes('walker') ? {
+        walkerIndex: this.automation.walker.state.index,
+        walker: this.automation.walker.chainDiagnostics,
+      } : {}),
       capture: { ...this.capture.last } };
   }
 
-  async bounded(operation, label) {
+  async bounded(operation, label, timeoutMs = this.timeoutMs) {
     let timer;
     try {
       return await Promise.race([Promise.resolve().then(operation), new Promise((resolve, reject) => {
-        timer = setTimeout(() => reject(Error('Timeout em ' + label + '; resultado incerto, execucao interrompida.')), this.timeoutMs);
+        timer = setTimeout(() => reject(Error('Timeout em ' + label + '; resultado incerto, execucao interrompida.')), timeoutMs);
       })]);
     } finally {
       clearTimeout(timer);
@@ -188,6 +212,7 @@ class EngineRuntime extends EventEmitter {
   }
 
   fault(error) {
+    if (this.frameAutomation) this.automation?.walker?.notifySkipped();
     this.paused = true;
     this.epoch++;
     this.stopTimer();
@@ -203,7 +228,7 @@ class EngineRuntime extends EventEmitter {
   async setModules(module, enabled, pid, config) {
     if (!MODULES.includes(module) && module !== 'all') throw Error('Modulo sem motor implementado: ' + module);
     if (typeof enabled !== 'boolean') throw Error('Estado do modulo invalido.');
-    const next = module === 'all' ? (enabled ? [...MODULES] : []) : enabled
+    const next = module === 'all' ? (enabled ? [...CORE_MODULES] : []) : enabled
       ? [...new Set([...this.modules, module])] : this.modules.filter(value => value !== module);
     if (!next.length) {
       await this.pause();
@@ -215,8 +240,12 @@ class EngineRuntime extends EventEmitter {
     const changed = signature !== this.configSignature || pid !== this.pid;
     const telemetryChanged = JSON.stringify(this.config?.telemetry || null)
       !== JSON.stringify(config?.telemetry || null);
+    const itemsWanted = cfg => cfg?.telemetry?.items === true
+      || (cfg?.telemetry?.items !== false && cfg?.looting?.captureEnabled === true);
+    const itemsChanged = config?.telemetry?.mode === 'chain'
+      && itemsWanted(this.config) !== itemsWanted(config);
     await this.pause();
-    if (this.adapter && (pid !== this.pid || telemetryChanged)) {
+    if (this.adapter && (pid !== this.pid || telemetryChanged || itemsChanged)) {
       await this.adapter.close();
       this.adapter = null;
     }
@@ -231,9 +260,9 @@ class EngineRuntime extends EventEmitter {
         random: config?.walker?.seed != null ? createSeededRandom(config.walker.seed) : undefined });
       this.configSignature = signature;
       this.frameAutomation = config?.telemetry?.mode === 'chain'
-        ? createFrameAutomation(frameConfigFor(this.config, next)) : null;
+        ? createFrameAutomation(frameConfigFor(this.config, next), next) : null;
     } else if (config?.telemetry?.mode === 'chain') {
-      this.frameAutomation = createFrameAutomation(frameConfigFor(this.config, next));
+      this.frameAutomation = createFrameAutomation(frameConfigFor(this.config, next), next);
     }
     if (!this.adapter) {
       this.connection = new AbortController();
@@ -289,6 +318,19 @@ class EngineRuntime extends EventEmitter {
   stopTimer() {
     clearInterval(this.timer);
     this.timer = null;
+    clearTimeout(this.chainTimer);
+    this.chainTimer = null;
+  }
+
+  scheduleChainStep() {
+    clearTimeout(this.chainTimer);
+    this.chainTimer = null;
+    if (!this.automatic || this.paused || !this.frameAutomation) return;
+    const due = this.automation?.walker?.nextChainWakeAt();
+    const now = this.now();
+    if (!Number.isFinite(due) || due <= now) return;
+    this.chainTimer = setTimeout(() => { void this.tick(); }, due - now);
+    this.chainTimer.unref?.();
   }
 
   /* Ha `stop` declarado? Sem ele, nao podemos afirmar parada confirmada. */
@@ -389,7 +431,7 @@ class EngineRuntime extends EventEmitter {
     try {
       /* Uma unica tentativa, com prazo limitado por `bounded`. */
       const ack = await this.bounded(
-        () => this.adapter.pauseWalker(true, { pid: this.pid }), 'stop');
+        () => this.adapter.pauseWalker(true, { pid: this.pid }), 'stop', this.adapter.walkTimeoutMs);
       if (ack !== true) throw Error('stop sem ACK positivo.');
       record.stop = 'acked';
       record.stopAckAt = this.now();
@@ -404,6 +446,7 @@ class EngineRuntime extends EventEmitter {
    * em curso (epoch++ faz o laco de despacho do `runTick` parar na proxima
    * verificacao), tenta a parada e PRESERVA o motivo original. */
   async handleCapabilityLoss(missing) {
+    if (this.frameAutomation) this.automation?.walker?.notifySkipped();
     this.paused = true;
     this.epoch++;
     this.stopTimer();
@@ -427,6 +470,7 @@ class EngineRuntime extends EventEmitter {
      * havia movimento/combate entregue, ainda precisamos interromper. */
     const wasActive = !this.paused;
     const pending = this.moving || this.engaged;
+    if (this.frameAutomation) this.automation?.walker?.notifySkipped();
     this.paused = true;
     this.epoch++;
     this.stopTimer();
@@ -489,7 +533,8 @@ class EngineRuntime extends EventEmitter {
     let snapshot = this.adapter?.getSnapshot();
     if (!snapshot) return null;
     if (snapshot.pid !== this.pid) throw Error('PID da sessao divergente.');
-    snapshot = { ...snapshot, paused: false, runtime: { pid: this.pid, paused: false, modules: [...this.modules] } };
+    const paused = this.config?.telemetry?.mode === 'chain' && snapshot.paused === true;
+    snapshot = { ...snapshot, paused, runtime: { pid: this.pid, paused, modules: [...this.modules] } };
     if (this.creatureSource && this.modules.some(name => name === 'target' || name === 'walker')) {
       snapshot = mergeCreatureSnapshot(snapshot, this.creatureSource(), this.now());
     }
@@ -509,7 +554,10 @@ class EngineRuntime extends EventEmitter {
     }
     const epoch = this.epoch;
     this.inFlight = this.runTick(epoch);
-    try { return await this.inFlight; } finally { this.inFlight = null; }
+    try { return await this.inFlight; } finally {
+      this.inFlight = null;
+      this.scheduleChainStep();
+    }
   }
 
   async manualCommand(pid, name, parameter, extra) {
@@ -517,7 +565,12 @@ class EngineRuntime extends EventEmitter {
     if (Number.isInteger(pid) && this.pid && pid !== this.pid) throw Error('PID da sessao divergente.');
     if (!this.adapter.supportedCommands.includes(name)) throw Error('Comando sem suporte: ' + name);
     encodeCommand(1, name, parameter, extra);
-    const command = this.bounded(() => this.adapter.command(name, parameter, { pid: this.pid, extra }), name);
+    if (this.frameAutomation) {
+      this.automation?.walker?.notifySkipped();
+      if (name === 'walk' && this.inFlight) throw Error('Aguarde o envio do passo em curso.');
+    }
+    const command = this.bounded(() => this.adapter.command(name, parameter, { pid: this.pid, extra }), name,
+      name === 'walk' ? this.adapter.walkTimeoutMs : undefined);
     if (!isPositiveAck(await command)) throw Error('Comando sem ACK positivo: ' + name);
     return true;
   }
@@ -578,45 +631,122 @@ class EngineRuntime extends EventEmitter {
     const telemetry = snapshot.telemetry || {};
     const frame = { ...snapshot, telemetry: { ...telemetry,
       seq: telemetry.seq ?? snapshot.seq ?? Math.round(this.now()),
-      player: telemetry.player ?? (telemetry.position
+      player: telemetry.player !== undefined ? telemetry.player : (telemetry.position
         ? { id: telemetry.playerId, pos: telemetry.position, name: telemetry.playerName } : null) } };
-    const decision = this.frameAutomation.tick(frame, this.now());
+    const now = this.now();
+    const decision = this.frameAutomation.tick(frame, now);
     const orders = normalizeOrders(decision.orders);
-    if (decision.pauseWalker) {
-      if (decision.phase !== 'await-frame') this.automation.walker?.notifySkipped?.();
-    } else if (this.modules.includes('walker') && this.automation?.walker) {
+    const walker = this.automation?.walker;
+    let chainStep = false;
+    if (this.modules.includes('walker') && walker) {
       const walkerOrders = [];
       const walkerRecorder = {
         command(name, parameter, extra) { walkerOrders.push({ name, parameter, extra }); },
       };
-      decision.walk = this.automation.walker.step({
+      const sample = {
         ...telemetry,
-        position: telemetry.player?.pos ?? telemetry.position,
-        playerId: telemetry.player?.id ?? telemetry.playerId,
+        position: frame.telemetry.player?.pos,
+        playerId: frame.telemetry.player?.id,
         tick: telemetry.seq,
-      }, walkerRecorder, this.now());
+      };
+      const repeated = decision.phase === 'await-frame';
+      const limitedChain = this.mapProvider && telemetry.mode === 'chain' && telemetry.intervalMs >= PROD_MIN_INTERVAL_MS
+        && Number.isInteger(telemetry.seq);
+      const ready = limitedChain && chainFrameReady(snapshot);
+      const reconciliation = ready && !repeated ? walker.reconcileChain(sample) : null;
+      const walkInterruptingOrder = orders.some(o => ['attack', 'capture', 'useWith'].includes(o.name))
+        || (decision.pauseWalker && orders.length > 0);
+      const mayProject = ready && !decision.pauseWalker && !walkInterruptingOrder;
+
+      if (limitedChain && snapshot.stale && !walkInterruptingOrder && chainFrameValido(snapshot)) {
+        walker.suspenderPorAmostraAtrasada();
+      } else if ((limitedChain && (!ready || walkInterruptingOrder)) || (decision.pauseWalker && !repeated)) {
+        walker.notifySkipped();
+      } else if (repeated && ready && !walkInterruptingOrder) {
+        decision.walk = walker.stepChain(sample, walkerRecorder, now);
+        if (walkerOrders.length) {
+          decision.phase = 'walker';
+          decision.pauseWalker = false;
+          decision.allowMovement = true;
+        }
+      } else if (!decision.pauseWalker) {
+        const ageMs = Math.max(0, snapshot.ageMs ?? now - (telemetry.sampledAtMs ?? now));
+        if (mayProject && walker.openChainWindow(sample, now, PROD_MIN_INTERVAL_MS - ageMs, reconciliation)) {
+          decision.walk = walker.stepChain(sample, walkerRecorder, now);
+        } else if (walker.canWalkObserved(now)) {
+          decision.walk = walker.step(sample, walkerRecorder, now);
+          if (decision.walk.action === 'advance' && !walker.state.finished) {
+            decision.walk = walker.step(sample, walkerRecorder, now);
+          }
+        }
+      }
+      if (reconciliation && decision.walk) decision.walk.reconciled = reconciliation.result;
+      chainStep = walker.chainStepPending;
+      const keepWalk = !decision.pauseWalker && !walkInterruptingOrder;
+      for (const order of orders) {
+        if (keepWalk && order.name !== 'walk') order.extra = { ...(order.extra || {}), keepWalk: true };
+      }
       orders.push(...walkerOrders);
     }
     const faults = [];
+    if (this.config?.walker?.continuousInput !== false && !orders.some(o => o.name === 'walk')
+        && !['cadence', 'chain-budget'].includes(decision.walk?.reason)
+        && (decision.pauseWalker || !orders.length || orders.some(o => !o.extra?.keepWalk))
+        && this.adapter?.releaseWalk) {
+      if (!await this.bounded(() => this.adapter.releaseWalk(), 'soltar seta', this.adapter.walkTimeoutMs)) {
+        faults.push({ name: 'stop', error: 'Soltura da seta pendente' });
+      }
+    }
+    let superseded = false;
     for (const order of orders) {
       if (this.paused || epoch !== this.epoch) break;
-      if (!this.adapter.supportedCommands.includes(order.name)) {
+      let commandName = order.name;
+      let commandParam = order.parameter;
+      if (commandName === 'capture' && !this.adapter.supportedCommands.includes('capture')
+          && this.adapter.supportedCommands.includes('useWith')) {
+        commandName = 'useWith';
+        commandParam = {
+          x: order.parameter?.x,
+          y: order.parameter?.y,
+          key: order.parameter?.ball !== undefined ? String(order.parameter.ball) : undefined,
+        };
+      }
+      if (!this.adapter.supportedCommands.includes(commandName)) {
+        if (chainStep) walker.settleChainStep(false);
         faults.push({ name: order.name, error: 'Comando sem suporte: ' + order.name });
         continue;
       }
       try {
-        const ack = await this.bounded(() => this.adapter.command(order.name, order.parameter,
-          { pid: this.pid, extra: order.extra }), order.name);
-        if (!isPositiveAck(ack)) faults.push({ name: order.name, error: 'Comando sem ACK positivo' });
+        const adapter = this.adapter;
+        const canDispatch = () => {
+          if (this.paused || epoch !== this.epoch || this.adapter !== adapter) return false;
+          if (!chainStep) return true;
+          const current = adapter.getSnapshot();
+          return walker.canSendChainStep(this.now()) && !!current && chainFrameReady(current) && current.telemetry.seq === telemetry.seq;
+        };
+        const ack = await this.bounded(() => canDispatch()
+          ? adapter.command(commandName, commandParam, { pid: this.pid, extra: order.extra, canDispatch })
+          : SUPERSEDED_WALK, commandName, commandName === 'walk' ? adapter.walkTimeoutMs : undefined);
+        if (ack === SUPERSEDED_WALK || ack?.cancelled) {
+          walker.settleChainStep(null);
+          superseded = true;
+          decision.walk = { action: 'hold', emitted: [], reason: 'superseded-walk' };
+          continue;
+        }
+        if (chainStep) walker.settleChainStep(isPositiveAck(ack), ack);
+        if (!isPositiveAck(ack) && ack?.transient !== true) faults.push({ name: order.name, error: 'Comando sem ACK positivo' });
       } catch (error) {
+        if (chainStep) walker.settleChainStep(false);
         faults.push({ name: order.name, error: error.message });
       }
     }
-    const result = { status: decision.phase, emitted: orders.map(o => [o.name, o.parameter]),
+    const result = { status: decision.phase, emitted: superseded ? [] : orders.map(o => [o.name, o.parameter]),
       allowMovement: decision.allowMovement, monitor: decision.monitor, targetId: decision.targetId,
       effectVerified: decision.effectVerified, wildCount: decision.wildCount, walk: decision.walk || null, faults };
-    if (faults.length) this.emit('change', this.state);
-    this.last = result;
+    if (faults.length || (!superseded && (orders.length || decision.walk?.action === 'move' || decision.walk?.action === 'advance'))) {
+      this.emit('change', this.state);
+    }
+    if (epoch === this.epoch) this.last = result;
     return result;
   }
 
@@ -624,6 +754,10 @@ class EngineRuntime extends EventEmitter {
     try {
       const snapshot = this.snapshot();
       if (!snapshot) {
+        if (this.frameAutomation) this.automation?.walker?.notifySkipped();
+        if (this.config?.walker?.continuousInput !== false && this.adapter?.releaseWalk) {
+          await this.bounded(() => this.adapter.releaseWalk(), 'soltar seta', this.adapter.walkTimeoutMs);
+        }
         this.last = { status: 'blocked', reason: 'no-telemetry', emitted: [] };
         return this.last;
       }

@@ -32,6 +32,9 @@ function normalizeRules(config) {
     huntPokemonNames: String(rule.huntPokemonNames ?? '').split(/[,;\n]/u).map(value => value.trim()).filter(Boolean),
     teleportIntervalMs: Math.max(50, Number.isInteger(rule.teleportIntervalMs) ? rule.teleportIntervalMs : 1000),
     repeat: rule.soundRepeatEnabled === true,
+    soundEnabled: rule.soundEnabled !== false,
+    soundMode: rule.soundMode === 'beep' ? 'beep' : 'voice',
+    soundKind: typeof rule.soundKind === 'string' && rule.soundKind ? rule.soundKind : 'default',
     cooldownMs: Number.isFinite(rule.cooldownMs) ? Math.max(0, rule.cooldownMs) : 0,
     repeatSeconds: Math.max(1, Number.isInteger(rule.soundRepeatSeconds) ? rule.soundRepeatSeconds : 30),
     pause: {

@@ -404,7 +404,8 @@ function createTargetEngine(config, options = {}) {
     const shinyFound = pool.some(isShiny);
     const isShinyPriority = target.shinyPriorityEnabled === true && shinyFound;
     const minCountSatisfied = checkMinCountMet(pool, rules, minWilds);
-    const lureReady = minWilds > 0 && detected >= minWilds;
+    const hasExplicitMinCount = rules.some(r => Number.isInteger(r?.minCount) && r.minCount > 1);
+    const lureReady = (perfectLure || !hasExplicitMinCount) && minWilds > 0 && detected >= minWilds;
     const inCombat = context.inCombat === true;
 
     if (!inCombat && !isHpEmergency && !isShinyPriority && !minCountSatisfied && !lureReady) {
@@ -568,7 +569,7 @@ function createTargetEngine(config, options = {}) {
     if (combo.useNativeSequence === true) {
       const nativeHotkey = (typeof combo.nativeHotkey === 'string' && combo.nativeHotkey.trim())
         || (typeof combo.hotkey === 'string' && combo.hotkey.trim());
-      if (nativeHotkey && !context.frameCommands) {
+      if (nativeHotkey) {
         if (context.hotkeysBlocked) return { action: 'combat', emitted, targetId: creature.id, native: true };
         if (state.comboIndex === 0) {
           if (comboReady(now, settings.globalCooldownMs)) {

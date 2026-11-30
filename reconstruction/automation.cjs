@@ -19,8 +19,9 @@ function gateReason(snapshot) {
   if (session.stale) return 'stale';
   if (session.error) return 'error';
   if (session.authExpired) return 'auth-expired';
+  const chainIntervalMs = Math.max(2000, Number(session.telemetry?.intervalMs || 5000));
   const maxAgeMs = session.telemetry?.source === 'chain'
-    ? Math.max(1000, Number(session.telemetry.intervalMs || 5000) * 2 + 1000)
+    ? chainIntervalMs + Math.min(1500, Math.max(500, Math.round(chainIntervalMs * 0.2)))
     : 1000;
   if (Number(session.ageMs) > maxAgeMs) return 'stale-snapshot';
   const telemetry = session.telemetry;
@@ -81,7 +82,7 @@ function createAutomation(config, options = {}) {
     hoenn: { ...config.hoenn, perfectLure: false, minWildsToEngage: 0 },
   } : config;
   const clock = typeof options.now === 'function' ? options.now : () => Date.now();
-  const walker = createWalkerEngine(config, { stepPlanner: options.stepPlanner });
+  const walker = createWalkerEngine(config, { stepPlanner: options.stepPlanner, random: options.random });
   const target = createTargetEngine(engineSettings);
   const healer = createHealerEngine(hunt ? { ...config,
     hoenn: { ...config.hoenn, potionHpPercent: Number(config.hoenn?.potionHpPercent) > 0 ? resumeAbove : 0 },

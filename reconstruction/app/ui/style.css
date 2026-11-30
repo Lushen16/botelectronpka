@@ -272,6 +272,8 @@ button.recording { background: #8c2030; color: #fff; }
 .walker-list { min-height: 96px; max-height: 190px; overflow: auto; background: #16181b; padding: 3px; }
 .walker-waypoint { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 22px; padding: 3px 4px; border: 0; background: transparent; font-size: 10px; text-align: left; }
 .walker-waypoint.selected { background: #4a2535; }
+.walker-waypoint.waypoint-map-warning { border-color: #f87171; }
+.wp-warning { color: #fca5a5; margin-left: auto; }
 .walker-waypoint[draggable=true] { cursor: grab; }
 .walker-waypoint.drop-before { box-shadow: inset 0 2px #dc94ac; }
 .walker-waypoint.drop-after { box-shadow: inset 0 -2px #dc94ac; }
@@ -311,6 +313,8 @@ button.recording { background: #8c2030; color: #fff; }
 .minimap-toolbar .minimap-tool.selected { background: #1a5c30; border-color: #398052; }
 .minimap-toolbar .minimap-load { flex: 2; padding: 0 5px; white-space: nowrap; font-size: 10px; }
 .minimap-source { margin: 0; padding: 3px 8px; color: #929ba8; font-size: 9px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.minimap-route-warning { margin: 0; padding: 4px 8px; color: #fca5a5; font-size: 11px; }
+.minimap-hint.map-warning { color: #fecaca; background: #451a24; }
 .walker-workspace.map-expanded { grid-template-columns: minmax(0, 1fr); }
 .walker-workspace.map-expanded .walker-sidebar { display: none; }
 .look-box { padding: 10px; background: #16181b; border: 1px solid #3a3f47; border-radius: 4px; }

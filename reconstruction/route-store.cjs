@@ -268,7 +268,8 @@ function createRouteStore(directory) {
       if (!fs.existsSync(file(id))) throw Error('O perfil precisa ser um arquivo da pasta OTPbot.');
       const bytes = fs.readFileSync(file(id));
       if (bytes.length > MAX_BYTES) throw Error('O perfil do Walker excedeu 2 MB.');
-      return { table: parseLuaData(bytes.toString('utf8')), revision: digest(bytes) };
+      const raw = bytes.toString('utf8');
+      return { table: parseLuaData(raw), raw, revision: digest(bytes) };
     },
     // Writes atomically (temp + rename) keeping a .bak, like the original.
     save(id, config, options = {}) {

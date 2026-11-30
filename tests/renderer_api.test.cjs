@@ -17,10 +17,15 @@ function pair(namespace) {
   return { original, rebuilt: { api: createRendererApis(transport)[namespace], events, calls } };
 }
 
-test('independent API exposes exactly the recovered 34 members', () => {
+const SHARED_331_MEMBERS = ['exportSharedProfile', 'importSharedProfile', 'inspectSharedProfile'];
+
+test('independent API exposes exactly the recovered 34 members plus 3.3.1 config sharing', () => {
   for (const namespace of ['pka', 'pkaLook']) {
     const { original, rebuilt } = pair(namespace);
-    assert.deepEqual(Object.keys(rebuilt.api).sort(), Object.keys(original.exposed[namespace]).sort());
+    const expected = namespace === 'pka'
+      ? [...Object.keys(original.exposed[namespace]), ...SHARED_331_MEMBERS].sort()
+      : Object.keys(original.exposed[namespace]).sort();
+    assert.deepEqual(Object.keys(rebuilt.api).sort(), expected);
   }
 });
 

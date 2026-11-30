@@ -4,7 +4,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
-const { discoverProcesses, selectPid, providerOptions, useKeyboardWalker } = require('../live-client.cjs');
+const { discoverProcesses, selectPid, selectLoggedInPid, providerOptions, useKeyboardWalker } = require('../live-client.cjs');
 const { Controller, nativeUnavailable } = require('../controller.cjs');
 const { EngineRuntime } = require('../engine-runtime.cjs');
 const { RpmCombatRuntime } = require('../rpm-combat-runtime.cjs');
@@ -34,9 +34,11 @@ const {
 } = require('./provider-guard.cjs');
 const os = require('node:os');
 const { OtmmReader } = require('../otmm.cjs');
+const { createPathPlanner } = require('../pathfinder.cjs');
 const root = path.resolve(__dirname, '../..');
 require(path.join(root, 'extracted_v3.3.1/bytecode-runtime.cjs'));
 const configSharing = require(path.join(root, 'extracted_v3.3.1/lib/config-sharing.jsc'));
+const legado = require(path.join(root, 'extracted_v3.3.1/lib/legacy.jsc'));
 const smoke = process.argv.includes('--smoke');
 const audit = process.argv.includes('--audit');
 const hasSingleInstanceLock = (smoke || audit || process.env.PKA_ALLOW_MULTI_INSTANCE === '1')
@@ -44,6 +46,16 @@ const hasSingleInstanceLock = (smoke || audit || process.env.PKA_ALLOW_MULTI_INS
   : app.requestSingleInstanceLock();
 if (!hasSingleInstanceLock) {
   app.quit();
+} else if (!smoke && !audit) {
+  app.on('second-instance', () => {
+    if (window && !window.isDestroyed()) {
+      if (window.isMinimized()) window.restore();
+      if (!window.isVisible()) window.show();
+      window.moveTop?.();
+      app.focus({ steal: true });
+      window.focus();
+    }
+  });
 }
 // Diagnostics mode enables the separate `pkaDiag` surface (local simulation).
 // It is off in a normal launch; use --dev, --audit/--smoke or PKA_DIAGNOSTICS=1.
@@ -370,6 +382,7 @@ function mapInfo(controller) {
     blocks: map ? map.index.size : 0,
     floors: map ? [...map.floors].sort((a, b) => a - b) : [],
     atlas: false,
+    mtime: activeMapSource === 'custom' ? 0 : activeMapMtime,
     error: map ? null : mapError,
   };
 }
@@ -408,7 +421,7 @@ function getLiveSessions() {
   }
 }
 
-const ready = app.whenReady().then(async () => {
+const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(async () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'asset-manifest.json')));
   const resources = new Map(manifest.files.map(file => ['/' + file.path, path.join(__dirname, 'ui', file.path)]));
   protocol.handle('pka', request => {
@@ -429,9 +442,9 @@ const ready = app.whenReady().then(async () => {
     }));
   }
   activeStore = store;
-  const reaped = reapStale({ pidFile: PIDFILE, rootDir: root, reconcileLive: true });
-  if (reaped.length) console.warn('[reaper] encerrou processos orfaos:', reaped.join(', '));
   if (!smoke && !audit) {
+    const reaped = reapStale({ pidFile: PIDFILE, rootDir: root, reconcileLive: true });
+    if (reaped.length) console.warn('[reaper] encerrou processos orfaos:', reaped.join(', '));
     const preBoot = inspectReaderDescendants(process.pid);
     if (preBoot.readers.length || preBoot.python.length) {
       console.error('[guard] leitores residuais antes do boot:', preBoot.readers.map(p => p.ProcessId));
@@ -503,6 +516,22 @@ const ready = app.whenReady().then(async () => {
     }
     return res;
   };
+  const runtimeConfig = (config, pid = engineRuntime?.pid) => {
+    if (!config) return config;
+    const normalized = normalizeTelemetry(config);
+    if (simEnabled) {
+      const { telemetry: _ignored, ...rest } = normalized;
+      return rest;
+    }
+    if (Number.isInteger(pid) && pid > 0) {
+      const build = ensurePidBuildVerified(pid);
+      if (build?.supported && build?.sha256 && normalized.telemetry.executableSha256 !== build.sha256) {
+        normalized.telemetry = { ...normalized.telemetry, executableSha256: build.sha256 };
+        normalized.tools = { ...normalized.tools, telemetry: { ...normalized.tools.telemetry, executableSha256: build.sha256 } };
+      }
+    }
+    return normalized;
+  };
   const reconnectCoordinator = createReconnectCoordinator({
     pidFile: PIDFILE,
     rootDir: root,
@@ -512,18 +541,19 @@ const ready = app.whenReady().then(async () => {
     stopAll: () => stopLiveProvider(),
     reap: opts => reapStale(opts),
     connectRuntime: async (pid, cfg) => {
-      await engineRuntime.connect(pid, cfg || undefined);
+      const effectiveCfg = runtimeConfig(cfg || activeNormalizedConfig(), pid);
+      await engineRuntime.connect(pid, effectiveCfg || undefined);
       chainSessionStartedAt = Date.now();
       console.log('[chain] conectado pid=' + pid);
     },
     bootLegacy: cfg => bootLegacyIfAllowed(cfg),
     discover: () => discoverProcesses(),
-    pickPid: pids => selectPid(pids, process.env.PKA_PID),
+    pickPid: pids => selectLoggedInPid(pids, process.env.PKA_PID),
   });
   if (channelBackend && startupCfg.telemetry.mode !== 'replay') {
     try {
       const pids = discoverProcesses();
-      const pid = selectPid(pids, process.env.PKA_PID);
+      const pid = selectLoggedInPid(pids, process.env.PKA_PID);
       const res = await reconnectCoordinator.reconnect(pid, activeNormalizedConfig());
       if (!res.ok) throw Error(res.reason || 'unsupported-or-invalid-pid');
     } catch (error) {
@@ -543,13 +573,6 @@ const ready = app.whenReady().then(async () => {
     send: (channel, value) => { if (window && !window.isDestroyed()) window.webContents.send(channel, value); },
     onPause: () => { void engineRuntime?.pause().catch(() => {}); },
   });
-  const runtimeConfig = config => {
-    if (!config) return config;
-    const normalized = normalizeTelemetry(config);
-    if (!simEnabled) return normalized;
-    const { telemetry: _ignored, ...rest } = normalized;
-    return rest;
-  };
   const runtimePort = !engineRuntime ? null : {
     get sessions() { return (engineRuntime.sessions || []).map(applyBuildSessionState); },
     get state() {
@@ -564,7 +587,7 @@ const ready = app.whenReady().then(async () => {
         const build = ensurePidBuildVerified(pid);
         if (build && build.path && !build.supported) throw Error('unsupported-build');
       }
-      return engineRuntime.setModules(module, enabled, pid, runtimeConfig(config));
+      return engineRuntime.setModules(module, enabled, pid, runtimeConfig(config, pid));
     },
   };
   const controller = new Controller(store, {
@@ -581,7 +604,7 @@ const ready = app.whenReady().then(async () => {
       if (!engineRuntime.connected) {
         const current = store.snapshot();
         const active = current.profiles.find(profile => profile.name === current.activeProfile);
-        await engineRuntime.connect(pid, active ? runtimeConfig(active.config) : undefined);
+        await engineRuntime.connect(pid, active ? runtimeConfig(active.config, pid) : undefined);
       }
       return engineRuntime.manualCommand(pid, name, parameter);
     },
@@ -592,6 +615,20 @@ const ready = app.whenReady().then(async () => {
     mapInfo: () => mapInfo(controller),
     mapRegion: viewport => {
       const map = loadDefaultMap();
+      if (!map) throw Error(mapError || 'Mapa padrao indisponivel.');
+      if (viewport?.routeCheck) {
+        const { points = [], legs = [] } = viewport.routeCheck;
+        const valid = p => p && [p.x, p.y, p.z].every(Number.isInteger)
+          && p.x >= 0 && p.x < 65535 && p.y >= 0 && p.y < 65535 && p.z >= 0 && p.z < 16;
+        if (!Array.isArray(points) || points.length > 64 || !points.every(valid) ||
+            !Array.isArray(legs) || legs.length > 8 ||
+            !legs.every(leg => Array.isArray(leg) && leg.length === 2 && leg.every(valid))) {
+          throw Error('Consulta de rota inválida.');
+        }
+        const planner = createPathPlanner({ getMap: () => map, maxNodes: 2000 });
+        return { flags: points.map(pos => map.tile(pos)?.flags ?? 0),
+          connections: legs.map(([from, to]) => planner.connectivity(from, to)) };
+      }
       const width = Math.max(1, Math.min(2048, viewport && viewport.width ? viewport.width : 64));
       const height = Math.max(1, Math.min(2048, viewport && viewport.height ? viewport.height : 64));
       const curPos = controller.sessions?.[0]?.telemetry?.position || controller.sessions?.[0]?.position;
@@ -600,8 +637,7 @@ const ready = app.whenReady().then(async () => {
       let y = viewport && Number.isInteger(viewport.y) ? viewport.y : (curPos ? curPos.y - Math.floor(height / 2) : (map?.first?.y || 2219) - Math.floor(height / 2));
       x = Math.max(0, Math.min(65535 - width, x));
       y = Math.max(0, Math.min(65535 - height, y));
-      if (!map) throw Error(mapError || 'Mapa padrao indisponivel.');
-      return map.getRegion(x, y, z, width, height);
+      return { ...map.getRegion(x, y, z, width, height), mtime: activeMapSource === 'custom' ? 0 : activeMapMtime };
     },
     openMap: async () => {
       const result = await dialog.showOpenDialog(window, {
@@ -643,12 +679,20 @@ const ready = app.whenReady().then(async () => {
     loadWalkerProfile: (id, config) => loadWalkerProfile(routeStore, id, config),
     saveRoute: (id, config, options) => routeStore.save(id, config, options),
     shortcuts: tools => registerShortcuts(tools),
-    importProfile: async () => {
-      const result = await dialog.showOpenDialog(window, { properties: ['openFile'], filters: [{ name: 'Perfil JSON', extensions: ['json'] }] });
+    importProfile: async config => {
+      const result = await dialog.showOpenDialog(window, { properties: ['openFile'], filters: [{ name: 'Perfis JSON e Lua', extensions: ['json', 'lua'] }] });
       if (result.canceled) return false;
       const filename = result.filePaths[0];
       if (fs.statSync(filename).size > MAX_BYTES) throw Error('Perfil excedeu o limite de tamanho.');
-      const value = JSON.parse(fs.readFileSync(filename, 'utf8'));
+      const texto = fs.readFileSync(filename, 'utf8').replace(/^\uFEFF/u, '');
+      if (path.extname(filename).toLowerCase() === '.lua') {
+        const nome = path.basename(filename);
+        let tipo = nome;
+        if (!legado.LEGACY_NAME.test(nome) && Array.isArray(legado.parseLuaData(texto)?.waypoints)) tipo = 'wk_importado.lua';
+        const importado = legado.importLegacy(tipo, texto, config);
+        return { filename: nome, config: validateConfig(importado.config), warnings: importado.warnings };
+      }
+      const value = JSON.parse(texto);
       return { filename: path.basename(filename), config: validateConfig(value.config || value), warnings: [] };
     },
     exportProfile: async config => {
@@ -661,7 +705,10 @@ const ready = app.whenReady().then(async () => {
     exportSharedProfile: async (config, options, profileName) => {
       const active = store.snapshot().profiles.find(p => p.name === (profileName || store.snapshot().activeProfile));
       const conf = config || active?.config;
-      const res = await configSharing.exportSharedConfig(conf, options, routeStore);
+      const res = await configSharing.exportSharedConfig(conf, options, { read(id) {
+        const { raw, table } = routeStore.read(id);
+        return { raw, data: table };
+      } });
       if (res?.text) {
         clipboard.writeText(res.text);
         res.copied = true;
@@ -674,13 +721,17 @@ const ready = app.whenReady().then(async () => {
     },
     importSharedProfile: async (text, profileName) => {
       const active = store.snapshot().profiles.find(p => p.name === (profileName || store.snapshot().activeProfile));
-      const baseConf = active?.config || validateConfig({});
+      if (!active) throw Error('Perfil ativo indisponível.');
+      const baseConf = active.config;
       const merged = configSharing.mergeSharedConfig(text, baseConf);
-      if (merged?.route && routeStore) {
-        const routeName = merged.route.name || 'Importado';
-        await routeStore.save(routeName, merged.config, { waypoints: merged.route.waypoints });
+      // O formato compartilhado só contém os campos conhecidos pelo codec.
+      // Preserve extensões locais como a telemetria e os atalhos de captura.
+      const config = { ...baseConf, ...merged.config };
+      for (const grupo of ['walker', 'tools', 'looting', 'target']) {
+        config[grupo] = { ...baseConf[grupo], ...merged.config[grupo] };
       }
-      return merged.config;
+      config.target.combo = { ...baseConf.target.combo, ...merged.config.target.combo };
+      return validateConfig(config);
     },
     clearAlertHistory: () => true,
     copyAlertHistory: () => true,
@@ -692,7 +743,74 @@ const ready = app.whenReady().then(async () => {
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true,
       contextIsolation: true, nodeIntegration: false, webSecurity: true,
       additionalArguments: diagnostics ? ['--pka-diagnostics'] : [] } });
+  let lastMonitorSeq = null;
+  let lastMonitorTraceSeq = null;
+  const monitorLogPath = path.join(root, 'local-data', 'walker-live-monitor.jsonl');
+  const recordWalkMonitor = (event) => {
+    if (smoke || audit || liveAudit || liveChannelAudit || process.env.PKA_WALK_MONITOR === '0') return;
+    try {
+      const snap = controller.snapshot();
+      const rtState = snap.runtime || {};
+      const session = snap.sessions?.[0] || null;
+      const seq = session?.telemetry?.seq ?? null;
+      const walkerActive = Array.isArray(rtState.modules) && rtState.modules.includes('walker');
+      if (event === 'sample' && seq === lastMonitorSeq && !walkerActive) return;
+      if (event === 'change' && !walkerActive) return;
+      if (seq !== null) lastMonitorSeq = seq;
+      const activeProfile = controller.store?.snapshot?.();
+      const profileObj = activeProfile?.profiles?.find(p => p.name === activeProfile.activeProfile);
+      const wps = profileObj?.config?.walker?.waypoints || [];
+      const obs = session?.telemetry?.position || null;
+      const proj = rtState.walker?.projectedPosition || null;
+      const idx = Number.isInteger(rtState.walkerIndex) ? rtState.walkerIndex
+        : (Number.isInteger(rtState.walker?.confirmedIndex) ? rtState.walker.confirmedIndex : null);
+      const projIdx = Number.isInteger(rtState.walker?.projectedIndex) ? rtState.walker.projectedIndex : null;
+      const confirmedAbs = Number.isInteger(rtState.walker?.confirmedAbs) ? rtState.walker.confirmedAbs : null;
+      const confirmedOcc = Number.isInteger(rtState.walker?.confirmedOcc) ? rtState.walker.confirmedOcc : null;
+      const plausibleRange = Array.isArray(rtState.walker?.plausibleRange) ? rtState.walker.plausibleRange : null;
+      const cursorEvent = rtState.walker?.cursorEvent || null;
+      const wp = idx !== null && wps[idx] ? { action: wps[idx].action, pos: wps[idx].pos } : null;
+      const projWp = projIdx !== null && wps[projIdx] ? { action: wps[projIdx].action, pos: wps[projIdx].pos } : null;
+      const trace = rtState.walker?.trace?.at(-1) || null;
+      const freshTrace = trace && trace.seq !== lastMonitorTraceSeq ? (lastMonitorTraceSeq = trace.seq, trace) : null;
+      const cheb = (a, b) => (a && b && a.z === b.z ? Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)) : null);
+      const entry = {
+        at: new Date().toISOString(),
+        event,
+        seq,
+        walkerActive,
+        paused: !!rtState.paused,
+        obs,
+        proj,
+        idx,
+        projIdx,
+        confirmedAbs,
+        confirmedOcc,
+        plausibleRange,
+        cursorEvent,
+        lap: rtState.walker?.lap ?? null,
+        wp,
+        projWp,
+        distObsWp: cheb(obs, wp?.pos),
+        distProjWp: cheb(proj, projWp?.pos),
+        walk: engineRuntime?.last?.walk || null,
+        phase: engineRuntime?.last?.status || null,
+        wildCount: engineRuntime?.last?.wildCount ?? null,
+        timing: rtState.walker?.timing || null,
+        obstacles: rtState.walker?.obstacles?.length ?? 0,
+        trace: freshTrace,
+      };
+      fs.mkdirSync(path.dirname(monitorLogPath), { recursive: true });
+      try {
+        if (fs.existsSync(monitorLogPath) && fs.statSync(monitorLogPath).size > 2 * 1024 * 1024) {
+          fs.writeFileSync(monitorLogPath, '');
+        }
+      } catch {}
+      fs.appendFile(monitorLogPath, JSON.stringify(entry) + '\n', () => {});
+    } catch {}
+  };
   engineRuntime?.on('change', () => {
+    recordWalkMonitor('change');
     if (window && !window.isDestroyed()) window.webContents.send('pka:snapshot', controller.snapshot());
     const state = engineRuntime.state;
     if (state.status === 'error' && state.error && window && !window.isDestroyed()) {
@@ -712,6 +830,11 @@ const ready = app.whenReady().then(async () => {
   window.on('page-title-updated', event => event.preventDefault());
   window.on('close', event => {
     if (closing || smoke) return;
+    if (!audit && !liveAudit && !liveChannelAudit && controller?.sessions?.some(s => s?.online && !s?.stale)) {
+      event.preventDefault();
+      window.hide();
+      return;
+    }
     event.preventDefault();
     closing = true;
     window.webContents.send('pka:closing');
@@ -764,6 +887,10 @@ const ready = app.whenReady().then(async () => {
     if (lookWindow && !lookWindow.isDestroyed() && event.sender === lookWindow.webContents) lookWindow.hide();
   });
   await window.loadURL('pka://app/index.html');
+  if (!smoke && !audit) {
+    window.show();
+    window.focus();
+  }
   const showStatus = () => {
     if (smoke) {
       window.webContents.send('pka:notice', { kind: 'warning', message: 'Reconstru\u00e7\u00e3o parcial: perfis locais dispon\u00edveis. A automa\u00e7\u00e3o no jogo est\u00e1 desativada nesta vers\u00e3o.' });
@@ -825,6 +952,7 @@ const ready = app.whenReady().then(async () => {
           }
         }).catch(() => {});
       }
+      recordWalkMonitor('sample');
       window.webContents.send('pka:snapshot', controller.snapshot());
     }, 1000);
     window.on('closed', () => {

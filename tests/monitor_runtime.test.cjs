@@ -44,3 +44,17 @@ test('disabling the monitor stops ticking and republishes state', () => {
   assert.ok(sent.some(message => message.channel === 'pka:alert-state' && message.value.monitorEnabled === false));
   monitor.close();
 });
+
+test('the monitor omits audio when silent/off and uses beep preset when configured', () => {
+  const sent = [];
+  const monitor = createMonitorRuntime({ getSession: () => session(10), send: (channel, value) => sent.push({ channel, value }),
+    now: () => 1000, intervalMs: 100000 });
+  monitor.set(true, 777, { alerts: { rules: [
+    { enabled: true, type: 'hp', hpThreshold: 50, name: 'muted', soundEnabled: false, soundMode: 'voice', soundKind: 'default' },
+    { enabled: true, type: 'hp', hpThreshold: 50, name: 'beep', soundEnabled: true, soundMode: 'beep', soundKind: 'urgent' },
+  ] } });
+  monitor.tick();
+  const sounds = sent.filter(m => m.channel === 'pka:alert-sound').map(m => m.value.asset);
+  assert.deepEqual(sounds, ['beep-urgent.wav']);
+  monitor.close();
+});

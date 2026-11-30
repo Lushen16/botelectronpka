@@ -217,3 +217,13 @@ test('the simulation immediately applies a Healer return command', async () => {
   assert.equal(adapter.getSnapshot().telemetry.pokemonName, 'Charizard'); // client confirmed the switch
   await adapter.close();
 });
+
+test('looting module activates cleanly and simulation accepts follow and guildDaily', async () => {
+  const sim = createSimulation({ pid: 777 });
+  const runtime = new EngineRuntime({ automatic: false, openAdapter: options => sim.open(options) });
+  await runtime.setModules('looting', true, 777, { ...configuration(), looting: { captureEnabled: true, captureEntries: [] } });
+  assert.deepEqual(runtime.state.modules, ['looting']);
+  assert.equal(await runtime.manualCommand(777, 'follow', 9001), true);
+  assert.equal(await runtime.manualCommand(777, 'guildDaily', 'normal:fire'), true);
+  await runtime.close();
+});

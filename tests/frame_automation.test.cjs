@@ -120,3 +120,28 @@ test('fresh chat and HP edges respect configured cooldown, independently', () =>
   assert.deepEqual(step(4,1100,80),['chat']);
   assert.deepEqual(step(5,1200,20),['hp']);
 });
+
+test('nativeHotkey in frame mode fires hotkey instead of !autocombo; empty hotkey uses !autocombo', () => {
+  const withKey = createFrameAutomation({
+    target: { monsters: ['*'], maxDistance: 5, combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'F7' } },
+  });
+  const ordersWithKey = withKey.tick(snapshot(1), 0).orders;
+  assert.equal(ordersWithKey.some(o => o.name === 'potion' && o.parameter === 'F7'), true);
+  assert.equal(ordersWithKey.some(o => o.name === 'talk' && o.parameter === '!autocombo'), false);
+
+  const withoutKey = createFrameAutomation({
+    target: { monsters: ['*'], maxDistance: 5, combo: { enabled: true, useNativeSequence: true, nativeHotkey: '' } },
+  });
+  const ordersWithoutKey = withoutKey.tick(snapshot(1), 0).orders;
+  assert.equal(ordersWithoutKey.some(o => o.name === 'talk' && o.parameter === '!autocombo'), true);
+});
+
+test('explicit monster minCount > 1 keeps luring when hoenn.minWildsToEngage is 1 without perfectLure', () => {
+  const engine = createFrameAutomation({
+    hoenn: { minWildsToEngage: 1, perfectLure: false },
+    target: { monsters: [{ name: '*', minCount: 8, range: 7, priority: 1 }], combo: { enabled: true, useNativeSequence: true } },
+  });
+  const tick = engine.tick(snapshot(1, { creatures: [enemy(1), pet] }), 0);
+  assert.equal(tick.pauseWalker, false);
+  assert.deepEqual(tick.orders, []);
+});

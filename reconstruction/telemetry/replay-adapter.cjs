@@ -41,7 +41,7 @@ async function openReplayAdapter({ pid = 0, config = {}, signal, provider: given
       const creaturesAvailable = latest?.creaturesAvailable === true && Array.isArray(latest.creatures);
       const creatures = creaturesAvailable ? structuredClone(latest.creatures) : [];
       const ageMs = latest?.sampledAtMs ? Math.max(0, now() - latest.sampledAtMs) : 0;
-      const maxAgeMs = Math.max(2000, intervalMs * 2 + 1000);
+      const maxAgeMs = Math.max(2000, intervalMs + Math.min(1500, Math.max(500, Math.round(intervalMs * 0.2))));
       const stale = Boolean(latest?.sampledAtMs && ageMs > maxAgeMs);
       return {
         pid,

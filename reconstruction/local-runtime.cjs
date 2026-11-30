@@ -23,7 +23,7 @@ const { CONTRACT, VERSION, parseDeclaration } = require('./capabilities.cjs');
  * registra o comando em lastCommand e não altera o HP por esse comando. */
 const SIMULATED_COMMANDS = Object.freeze([
   'walk', 'attack', 'stop', 'switchPokemon', 'recallPokemon', 'focus',
-  'talk', 'combo', 'hotkey', 'action', 'potion',
+  'talk', 'combo', 'hotkey', 'action', 'potion', 'useWith', 'guildDaily', 'follow',
 ]);
 /* Subconjunto que muda estado de verdade; os demais so' registram lastCommand. */
 const MODELLED_COMMANDS = Object.freeze([

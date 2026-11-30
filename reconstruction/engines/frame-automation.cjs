@@ -23,7 +23,9 @@ function perception(raw) {
     pokemonName: own?.name ?? raw?.pokemonName };
 }
 
-function createFrameAutomation(config = {}) {
+function createFrameAutomation(config = {}, modulos) {
+  const somenteWalker = modulos?.length === 1 && modulos[0] === 'walker';
+  const combateAtivo = !modulos || modulos.includes('target');
   const target = createTargetEngine(config);
   const healer = createHealerEngine({ ...config, hoenn: { ...config.hoenn, potionHpPercent: 0 } }, { switchBeforeHeal: true });
   const capture = createFrameCapture(config);
@@ -80,6 +82,10 @@ function createFrameAutomation(config = {}) {
     if (Number.isInteger(seq) && lastSeq !== null && seq <= lastSeq) return result('await-frame', true);
     lastSeq = seq ?? null;
     frame.tick = seq;
+    if (somenteWalker) {
+      if (frame.healthPercent === 0) return result('player-down', true);
+      return result(frame.creaturesAvailable ? 'walker' : 'blind', false, { wildCount: null });
+    }
     if (availability === true && !frame.creaturesAvailable) {
       resetFight(); healer.reset(); capture.reset(); potionAt = -Infinity;
       availability = false;
@@ -104,7 +110,7 @@ function createFrameAutomation(config = {}) {
           && now - revive.sent < (hoenn.pokeReadyTimeoutMs ?? 3000)) return result('await-pokemon', true);
       const confirmed = frame.ownPokemon?.healthPercent > 0 && frame.ownPokemon?.name === revive.name;
       revive = null; target.finishCombo(frame);
-      return result('revive-finished', true, { pokemonObserved: Boolean(confirmed) });
+      return result('revive-finished', false, { pokemonObserved: Boolean(confirmed) });
     }
     const hp = frame.healthPercent;
     const lowHp = Number.isFinite(hp) && hp > 0 && hp <= 100 && hp < hoenn.potionHpPercent;
@@ -129,9 +135,9 @@ function createFrameAutomation(config = {}) {
     if (fighting && wildCount && remaining > 0 && wildCount <= remaining) {
       resetFight(); finished = new Set(candidates.map(creature => creature.id));
     }
-    const engage = wildCount > 0 && !candidates.every(creature => finished.has(creature.id));
+    const engage = combateAtivo && wildCount > 0 && !candidates.every(creature => finished.has(creature.id));
     if (!engage) {
-      const loot = capture.step(frame, now, false);
+      const loot = capture.step(frame, now, !combateAtivo && wildCount > 0);
       if (loot) {
         if (loot.order) orders.push(loot.order);
         return result(loot.phase, loot.pauseWalker, { wildCount });

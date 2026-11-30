@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const path = require('node:path');
 const fs = require('node:fs');
-const { parseProcesses, discoverProcesses, selectPid, providerOptions, assessReadiness, useKeyboardWalker } = require('../reconstruction/live-client.cjs');
+const { parseProcesses, parseVerboseProcesses, discoverProcesses, selectPid, selectLoggedInPid, providerOptions, assessReadiness, useKeyboardWalker } = require('../reconstruction/live-client.cjs');
 
 test('normal launch selects keyboard Walker without native credentials, preserving explicit and diagnostic backends', () => {
   assert.equal(useKeyboardWalker({}), true);
@@ -67,4 +67,26 @@ test('app bootstrap uses explicit provider selection and reports failures withou
   assert.ok(source.includes('if (raw.pid !== livePid) return []'));
   assert.ok(!source.includes('live-snapshot-27964.json'));
   assert.ok(!source.includes("|| 'Nobutdopai'"));
+});
+
+test('selectLoggedInPid resolves single logged-in client among idle login clients without relaxing multi-logged ambiguity', () => {
+  const csvOneLogged = [
+    '"PokeAlliance_dx.exe","18724","Console","1","660.480 K","Running","PC\\user","0:00:17","PokeAlliance"',
+    '"PokeAlliance_dx.exe","26256","Console","1","1.386.332 K","Running","PC\\user","0:01:17","PokeAlliance - Peganapicaa"',
+  ].join('\n');
+  assert.deepEqual(parseVerboseProcesses(csvOneLogged), [26256]);
+  assert.equal(selectLoggedInPid([18724, 26256], undefined, () => ({ status: 0, stdout: csvOneLogged })), 26256);
+
+  const csvTwoLogged = [
+    '"PokeAlliance_dx.exe","18724","Console","1","660.480 K","Running","PC\\user","0:00:17","PokeAlliance - Alt"',
+    '"PokeAlliance_dx.exe","26256","Console","1","1.386.332 K","Running","PC\\user","0:01:17","PokeAlliance - Peganapicaa"',
+  ].join('\n');
+  assert.throws(() => selectLoggedInPid([18724, 26256], undefined, () => ({ status: 0, stdout: csvTwoLogged })), /PKA_PID/);
+
+  const csvNoneLogged = '"PokeAlliance_dx.exe","18724","Console","1","660.480 K","Running","PC\\user","0:00:17","PokeAlliance"';
+  assert.throws(() => selectLoggedInPid([18724, 26256], undefined, () => ({ status: 0, stdout: csvNoneLogged })), /PKA_PID/);
+
+  let queried = false;
+  assert.equal(selectLoggedInPid([18724, 26256], '18724', () => { queried = true; return { status: 0, stdout: '' }; }), 18724);
+  assert.equal(queried, false);
 });

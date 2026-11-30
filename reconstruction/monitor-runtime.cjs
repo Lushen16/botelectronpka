@@ -17,6 +17,17 @@ const SOUND = Object.freeze({
   hunt_pokemon: 'hunt_pokemon.mp3',
   teleport: 'teleport.mp3',
 });
+const BEEP_KINDS = new Set(['default', 'low', 'high', 'pulse', 'urgent', 'happy']);
+
+function soundAssetForRule(rule, actionType) {
+  if (!rule) return SOUND[actionType] || null;
+  if (rule.soundEnabled === false || rule.soundKind === 'off') return null;
+  if (rule.soundMode === 'beep') {
+    const kind = BEEP_KINDS.has(rule.soundKind) ? rule.soundKind : 'default';
+    return 'beep-' + kind + '.wav';
+  }
+  return SOUND[actionType] || null;
+}
 
 function createMonitorRuntime({ getSession, send, onPause, now = () => Date.now(), intervalMs = 500 } = {}) {
   let engine = null;
@@ -45,7 +56,8 @@ function createMonitorRuntime({ getSession, send, onPause, now = () => Date.now(
     let runtimePaused = false;
     for (const action of result.actions) {
       if (action.action === 'notify') {
-        const asset = SOUND[action.type];
+        const rule = engine.rules.find(entry => entry.id === action.ruleId && entry.type === action.type);
+        const asset = soundAssetForRule(rule, action.type);
         if (asset) send?.('pka:alert-sound', { asset });
       } else if (action.action === 'pause') {
         runtimePaused = true;

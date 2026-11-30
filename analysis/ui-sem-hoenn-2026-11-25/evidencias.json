@@ -1,0 +1,4776 @@
+{
+  "dataLocal": "2026-11-25",
+  "revisao": "68d535d8b6e31dd967ba0e8f3ec591a91c63fd42",
+  "ambiente": "Electron 44.7.2, renderer e IPC da árvore oficial, backend de simulação, dados de teste isolados. Diálogos de arquivo com destinos temporários e clipboard em memória.",
+  "abasVisitadas": [
+    "scripts",
+    "target",
+    "healer",
+    "walker",
+    "looting",
+    "alerts",
+    "tools"
+  ],
+  "resumo46": {
+    "passou": 36,
+    "falhou": 8,
+    "parcial": 1,
+    "indisponível": 1
+  },
+  "fluxos": [
+    {
+      "nome": "Perfil • criar",
+      "estado": "passou",
+      "detalhe": "Nome ativo conferido."
+    },
+    {
+      "nome": "Scripts • criar, salvar e limpar editor",
+      "estado": "passou"
+    },
+    {
+      "nome": "Scripts • editar, atualizar e excluir",
+      "estado": "passou"
+    },
+    {
+      "nome": "Target • cadastrar, priorizar, filtrar, editar e excluir",
+      "estado": "passou"
+    },
+    {
+      "nome": "Target • três modos de combo e máscara de habilidade",
+      "estado": "passou"
+    },
+    {
+      "nome": "Healer • limiar, skill, reset, escolha e ciclo da pokébar",
+      "estado": "passou"
+    },
+    {
+      "nome": "Walker • criar rota nomeada",
+      "estado": "passou",
+      "detalhe": "wk_TesteUI1795642470547.lua"
+    },
+    {
+      "nome": "Walker • seis waypoints e parâmetros",
+      "estado": "passou",
+      "detalhe": [
+        [
+          "walk",
+          ""
+        ],
+        [
+          "safespot",
+          ""
+        ],
+        [
+          "box",
+          ""
+        ],
+        [
+          "stairs",
+          "east"
+        ],
+        [
+          "wait",
+          "1050"
+        ],
+        [
+          "say",
+          "teste local"
+        ]
+      ]
+    },
+    {
+      "nome": "Walker • reordenar, alterar ação, mover e excluir ponto",
+      "estado": "passou"
+    },
+    {
+      "nome": "Walker • expandir e recolher o mapa",
+      "estado": "passou",
+      "detalhe": "Zoom e andar foram verificados separadamente com um OTMM conhecido."
+    },
+    {
+      "nome": "Walker • daily guild (envio ao simulador)",
+      "estado": "falhou",
+      "detalhe": "Não observou o efeito no prazo. Aviso da tela: Não foi possível concluir. Tente novamente."
+    },
+    {
+      "nome": "Capture • cadastrar corpo, editar balls, excluir",
+      "estado": "passou"
+    },
+    {
+      "nome": "Capture • modos, intervalo, alcance, tecla e slot",
+      "estado": "falhou",
+      "detalhe": "Não observou o efeito no prazo. Aviso da tela: Não foi possível concluir. Tente novamente."
+    },
+    {
+      "nome": "Capture • iniciar captura",
+      "estado": "falhou",
+      "detalhe": "Não observou o efeito no prazo. Aviso da tela: Não foi possível concluir. Tente novamente."
+    },
+    {
+      "nome": "Alertas • criar e editar regra no perfil",
+      "estado": "passou"
+    },
+    {
+      "nome": "Alertas • interfaces condicionais de todos os tipos",
+      "estado": "passou",
+      "detalhe": {
+        "tipos": [
+          "hp",
+          "disconnected",
+          "chat",
+          "creature",
+          "player",
+          "gm_arrow",
+          "gm_message",
+          "hunt_pokemon",
+          "teleport",
+          "camera_viewers",
+          "pokemon_capture"
+        ],
+        "limite": "O seletor foi exercitado por evento de formulário, inclusive opções indisponíveis na sessão. O ensaio não disparou os onze eventos."
+      }
+    },
+    {
+      "nome": "Alertas • excluir regra",
+      "estado": "parcial",
+      "detalhe": "A regra saiu do perfil. O renderer lançou uma exceção ao acessar type da regra removida."
+    },
+    {
+      "nome": "Tools • configurar os quatro consumíveis",
+      "estado": "passou"
+    },
+    {
+      "nome": "Tools • teclas de menu e pausa, configuração de telemetria",
+      "estado": "passou"
+    },
+    {
+      "nome": "Tools • entrada de instância",
+      "estado": "indisponível",
+      "detalhe": "Desabilitado #instance-run"
+    },
+    {
+      "nome": "Perfil • exportar e importar JSON",
+      "estado": "passou",
+      "detalhe": "pka-reconstruction-1"
+    },
+    {
+      "nome": "Perfil • importar tabela Lua como anunciado no botão",
+      "estado": "falhou",
+      "detalhe": "Não foi possível concluir. Tente novamente."
+    },
+    {
+      "nome": "Perfil • gerar e copiar configurações",
+      "estado": "falhou",
+      "detalhe": "e.exportSharedProfile is not a function"
+    },
+    {
+      "nome": "Perfil • inspecionar e colar configurações válidas",
+      "estado": "falhou",
+      "detalhe": "e.inspectSharedProfile is not a function"
+    },
+    {
+      "nome": "Conexão • oito direções manuais",
+      "estado": "passou",
+      "detalhe": "8/8 deslocamentos correspondentes"
+    },
+    {
+      "nome": "Conexão • focus",
+      "estado": "passou",
+      "detalhe": {
+        "name": "focus",
+        "parameter": 0
+      }
+    },
+    {
+      "nome": "Conexão • attack",
+      "estado": "passou",
+      "detalhe": {
+        "name": "attack",
+        "parameter": 9001
+      }
+    },
+    {
+      "nome": "Conexão • follow",
+      "estado": "falhou",
+      "detalhe": "Não observou o efeito no prazo. Aviso da tela: Não foi possível concluir. Tente novamente."
+    },
+    {
+      "nome": "Conexão • stop",
+      "estado": "passou",
+      "detalhe": {
+        "name": "stop",
+        "parameter": 0
+      }
+    },
+    {
+      "nome": "Capture • modo e distâncias persistem, antes da recarga",
+      "estado": "passou",
+      "detalhe": {
+        "captureDelay": 650,
+        "maxCaptureDist": 6
+      }
+    },
+    {
+      "nome": "Capture • slot e tecla depois de recarregar perfil",
+      "estado": "falhou",
+      "detalhe": "Após recarga, ballSlot=undefined, ballKey=undefined"
+    },
+    {
+      "nome": "Capture • popup de look, copiar ID e fechar",
+      "estado": "passou",
+      "detalhe": "ID sintético passou pelo IPC e foi copiado no clipboard isolado."
+    },
+    {
+      "nome": "Walker • carregar OTMM, alterar zoom e andar, centralizar e restaurar",
+      "estado": "passou",
+      "detalhe": "3320, 2264, 8"
+    },
+    {
+      "nome": "Walker • recarregar rota Lua pelo seletor",
+      "estado": "passou",
+      "detalhe": "Arquivo .lua e cinco pontos recuperados"
+    },
+    {
+      "nome": "Walker • iniciar, pausa global, continuar e parar",
+      "estado": "passou"
+    },
+    {
+      "nome": "Alertas • evento hp.mp3 recebido pelo renderer",
+      "estado": "passou",
+      "detalhe": [
+        "hp.mp3"
+      ]
+    },
+    {
+      "nome": "Alertas • prévia de áudio no Chromium",
+      "estado": "passou",
+      "detalhe": [
+        "pka://app/alerts-audio/hp.mp3"
+      ]
+    },
+    {
+      "nome": "Target • hotkey de combo nativo persiste",
+      "estado": "passou"
+    },
+    {
+      "nome": "Tools • registro dos atalhos no Windows",
+      "estado": "passou",
+      "detalhe": {
+        "resultado": {
+          "registered": true,
+          "menu": true,
+          "pause": true
+        },
+        "windows": [
+          true,
+          true
+        ]
+      }
+    },
+    {
+      "nome": "Perfil • recarga, seleção e exclusão",
+      "estado": "passou"
+    },
+    {
+      "nome": "Minimapa • inserir e arrastar waypoint no canvas",
+      "estado": "passou",
+      "detalhe": {
+        "de": {
+          "x": 3322,
+          "y": 2265,
+          "z": 9
+        },
+        "para": {
+          "x": 3325,
+          "y": 2265,
+          "z": 9
+        }
+      }
+    },
+    {
+      "nome": "Walker • limpar rota",
+      "estado": "passou"
+    },
+    {
+      "nome": "Walker • Loop e ponto inicial mais próximo",
+      "estado": "passou",
+      "detalhe": "Loop e ponto inicial invertidos no perfil"
+    },
+    {
+      "nome": "Tools • ativar e persistir cada modo de telemetria no perfil de teste",
+      "estado": "passou",
+      "detalhe": [
+        "chain",
+        "native",
+        "replay"
+      ]
+    },
+    {
+      "nome": "Painel de conexão • sessão e telemetria de diagnóstico",
+      "estado": "passou",
+      "detalhe": {
+        "client": "777",
+        "hp": "100%",
+        "sample-mode": "—",
+        "sample-interval": "5 s",
+        "sample-effective-interval": "—",
+        "sample-seq": "—",
+        "sample-age": "0 ms",
+        "sample-items": "Sem informação",
+        "sample-creatures": "Criaturas: sem informação"
+      }
+    },
+    {
+      "nome": "Modo desempenho • minimizar janela pelo botão",
+      "estado": "passou",
+      "detalhe": "Evento de minimizar confirmado pelo Electron"
+    }
+  ],
+  "excecoesRenderer": [
+    {
+      "etapa": "Alertas • excluir regra",
+      "mensagem": "Uncaught TypeError: Cannot read properties of undefined (reading 'type')",
+      "linha": 1,
+      "origem": "pka://app/alerts-model.js"
+    },
+    {
+      "etapa": "Alertas • excluir regra",
+      "mensagem": "Uncaught Error: Cannot read properties of undefined (reading 'type')",
+      "linha": 54,
+      "origem": "reconstruction/app/preload.cjs"
+    }
+  ],
+  "encerramento": [
+    {
+      "modo": "botao",
+      "cliente": {
+        "simulado": true,
+        "pid": 777
+      },
+      "ajuda": "O X da janela só esconde o menu enquanto o jogo está aberto",
+      "cancelarPreservouJanela": true,
+      "janelaFechou": true,
+      "antesDeSair": true,
+      "saiu": true
+    },
+    {
+      "modo": "x",
+      "cliente": {
+        "simulado": true,
+        "pid": 777
+      },
+      "ajuda": "O X da janela só esconde o menu enquanto o jogo está aberto",
+      "janelaFechou": true,
+      "antesDeSair": true,
+      "saiu": true
+    }
+  ],
+  "monitorIsolado": {
+    "mudo": [
+      {
+        "canal": "pka:alert-sound",
+        "d": {
+          "asset": "hp.mp3"
+        }
+      }
+    ],
+    "beep": [
+      {
+        "canal": "pka:alert-sound",
+        "d": {
+          "asset": "hp.mp3"
+        }
+      }
+    ]
+  },
+  "auditoriaExistente": {
+    "ok": true,
+    "required": [
+      "surface.separation",
+      "simulate",
+      "session",
+      "manual.move",
+      "walker.move",
+      "target.select",
+      "target.comboUiContract",
+      "healer.healCommand",
+      "healer.switchConfirm",
+      "monitor.state",
+      "performance",
+      "errors"
+    ],
+    "pending": [
+      {
+        "name": "healer.healthRecovery",
+        "reason": "o simulador registra a skill; nao modela recuperacao de HP nem confirma efeito no jogo"
+      },
+      {
+        "name": "monitor.notification",
+        "reason": "nao disparado na UI; coberto no motor por tests/monitor_runtime.test.cjs (hp e disconnected)"
+      },
+      {
+        "name": "target.kill",
+        "reason": "nao exercitado na UI; coberto por tests/local_runtime.test.cjs (kill loop com creatureDamage)"
+      },
+      {
+        "name": "combat.revive",
+        "reason": "nao exercitado na UI; coberto por tests/local_runtime.test.cjs (combo -> hotkey Revive)"
+      },
+      {
+        "name": "game.realChannel",
+        "reason": "sem canal pka-runtime-2-<pid>; apenas simulacao nesta execucao"
+      }
+    ],
+    "missing": [],
+    "checks": [
+      {
+        "name": "surface.separation",
+        "required": true,
+        "passed": true,
+        "detail": {
+          "pkaHasSim": false,
+          "diag": "object",
+          "diagSim": "function"
+        }
+      },
+      {
+        "name": "simulate",
+        "required": true,
+        "passed": true,
+        "detail": {
+          "enabled": true
+        }
+      },
+      {
+        "name": "session",
+        "required": true,
+        "passed": true,
+        "detail": {
+          "clientValue": "777"
+        }
+      },
+      {
+        "name": "manual.move",
+        "required": true,
+        "passed": true,
+        "detail": {
+          "from": {
+            "x": 3320,
+            "y": 2264,
+            "z": 9
+          },
+          "to": {
+            "x": 3321,
+            "y": 2264,
+            "z": 9
+          }
+        }
+      },
+      {
+        "name": "walker.move",
+        "required": true,
+        "passed": true,
+        "detail": {
+          "away": {
+            "x": 3325,
+            "y": 2264,
+            "z": 9
+          },
+          "end": {
+            "x": 3322,
+            "y": 2264,
+            "z": 9
+          },
+          "walkerEnabled": true
+        }
+      },
+      {
+        "name": "target.comboUiContract",
+        "required": true,
+        "passed": true,
+        "detail": {
+          "nativeSelected": true,
+          "hotkeyVisible": true,
+          "sequenceHidden": true,
+          "undefinedInputs": 0
+        }
+      },
+      {
+        "name": "target.select",
+        "required": true,
+        "passed": true,
+        "detail": {
+          "targetReady": true,
+          "targetId": 9006,
+          "dom": "—"
+        }
+      },
+      {
+        "name": "healer.healCommand",
+        "required": true,
+        "passed": true,
+        "detail": {
+          "healReady": true,
+          "healConfigured": true,
+          "resetConfigured": true,
+          "expectedCommand": "m1",
+          "healCast": {
+            "name": "talk",
+            "parameter": "m1"
+          }
+        }
+      },
+      {
+        "name": "healer.switchConfirm",
+        "required": true,
+        "passed": true,
+        "detail": {
+          "switchedOut": true,
+          "switchBack": true,
+          "end": "Charizard"
+        }
+      },
+      {
+        "name": "monitor.state",
+        "required": true,
+        "passed": true,
+        "detail": {
+          "monitorReady": true,
+          "states": [
+            {
+              "paused": false,
+              "runtimePaused": false,
+              "monitorEnabled": true
+            },
+            {
+              "paused": false,
+              "runtimePaused": false,
+              "monitorEnabled": false
+            }
+          ]
+        }
+      },
+      {
+        "name": "performance",
+        "required": true,
+        "passed": true,
+        "detail": {
+          "accepted": true
+        }
+      },
+      {
+        "name": "errors",
+        "required": true,
+        "passed": true,
+        "detail": []
+      }
+    ],
+    "note": "Auditoria da INTERFACE sobre a simulacao local; nao prova funcionamento no jogo."
+  },
+  "camposDeclarados": [
+    {
+      "nome": "scripts.entries.name",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "scripts.entries.interval",
+      "estado": "preservado",
+      "entrada": 1,
+      "saida": 1
+    },
+    {
+      "nome": "scripts.entries.code",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "target.ignoredCreaturesText",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "target.shinyPriorityEnabled",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "target.humanize",
+      "estado": "omitido",
+      "entrada": false,
+      "saida": null
+    },
+    {
+      "nome": "target.instanceModeEnabled",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "target.lowHpComboPercent",
+      "estado": "preservado",
+      "entrada": 1,
+      "saida": 1
+    },
+    {
+      "nome": "target.monsters.name",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "target.monsters.spell",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "target.monsters.hp",
+      "estado": "preservado",
+      "entrada": 0,
+      "saida": 0
+    },
+    {
+      "nome": "target.monsters.range",
+      "estado": "preservado",
+      "entrada": 1,
+      "saida": 1
+    },
+    {
+      "nome": "target.monsters.priority",
+      "estado": "preservado",
+      "entrada": 2,
+      "saida": 2
+    },
+    {
+      "nome": "target.monsters.minCount",
+      "estado": "preservado",
+      "entrada": 2,
+      "saida": 2
+    },
+    {
+      "nome": "target.monsters.creatureType",
+      "estado": "preservado",
+      "entrada": 1,
+      "saida": 1
+    },
+    {
+      "nome": "target.monsters.movement",
+      "estado": "preservado",
+      "entrada": "stand",
+      "saida": "stand"
+    },
+    {
+      "nome": "target.monsters.kiteRange",
+      "estado": "preservado",
+      "entrada": 1,
+      "saida": 1
+    },
+    {
+      "nome": "target.monsters.randomMoves.stand",
+      "estado": "preservado",
+      "entrada": false,
+      "saida": false
+    },
+    {
+      "nome": "target.monsters.randomMoves.chase",
+      "estado": "preservado",
+      "entrada": false,
+      "saida": false
+    },
+    {
+      "nome": "target.monsters.randomMoves.kite",
+      "estado": "preservado",
+      "entrada": false,
+      "saida": false
+    },
+    {
+      "nome": "target.combo.enabled",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "target.combo.sequenceText",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "target.combo.stepDelay",
+      "estado": "preservado",
+      "entrada": 0,
+      "saida": 0
+    },
+    {
+      "nome": "target.combo.lureDelay",
+      "estado": "preservado",
+      "entrada": 0,
+      "saida": 0
+    },
+    {
+      "nome": "target.combo.finishRemainingCount",
+      "estado": "preservado",
+      "entrada": 1,
+      "saida": 1
+    },
+    {
+      "nome": "target.combo.finishIgnoreShiny",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "target.combo.useNativeSequence",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "target.combo.nativeHotkey",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "target.combo.usePokeStop",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "target.combo.useMedicine",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "target.combo.useMedicineBeforeCombo",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "target.combo.medicineHotkey",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "target.combo.medicineDelayMs",
+      "estado": "preservado",
+      "entrada": 0,
+      "saida": 0
+    },
+    {
+      "nome": "target.combo.perfectingLureEnabled",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "target.combo.perfectingLureHpPercent",
+      "estado": "preservado",
+      "entrada": 0,
+      "saida": 0
+    },
+    {
+      "nome": "target.combo.medicineActionBar",
+      "estado": "preservado",
+      "entrada": 1,
+      "saida": 1
+    },
+    {
+      "nome": "target.combo.perfectingLureRange",
+      "estado": "preservado",
+      "entrada": 2,
+      "saida": 2
+    },
+    {
+      "nome": "target.combo.perfectingSkillMaskEnabled",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "target.combo.perfectingSkillMask.dx",
+      "estado": "preservado",
+      "entrada": -7,
+      "saida": -7
+    },
+    {
+      "nome": "target.combo.perfectingSkillMask.dy",
+      "estado": "preservado",
+      "entrada": -7,
+      "saida": -7
+    },
+    {
+      "nome": "target.combo.perfectingReboxEnabled",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "target.combo.bestTileEnabled",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "target.combo.targetCreaturesEnabled",
+      "estado": "preservado",
+      "entrada": false,
+      "saida": false
+    },
+    {
+      "nome": "target.autoRevive.enabled",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "target.autoRevive.hotkey",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "target.autoRevive.interval",
+      "estado": "preservado",
+      "entrada": 1,
+      "saida": 1
+    },
+    {
+      "nome": "target.autoRevive.waitForPokemon",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "target.luring.enabled",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "target.luring.maxDistance",
+      "estado": "preservado",
+      "entrada": 1,
+      "saida": 1
+    },
+    {
+      "nome": "target.luring.frontEnabled",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "target.luring.frontRegroupMargin",
+      "estado": "preservado",
+      "entrada": 4,
+      "saida": 4
+    },
+    {
+      "nome": "target.luring.frontRegroupSteps",
+      "estado": "preservado",
+      "entrada": 1,
+      "saida": 1
+    },
+    {
+      "nome": "target.luring.randomEnabled",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "target.luring.randomMinSeconds",
+      "estado": "preservado",
+      "entrada": 1,
+      "saida": 1
+    },
+    {
+      "nome": "target.luring.randomMaxSeconds",
+      "estado": "preservado",
+      "entrada": 1,
+      "saida": 1
+    },
+    {
+      "nome": "target.lureSkill.enabled",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "target.lureSkill.move",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "target.lureSkill.hpPercent",
+      "estado": "preservado",
+      "entrada": 0,
+      "saida": 0
+    },
+    {
+      "nome": "target.healSkill.enabled",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "target.healSkill.move",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "target.healSkill.hpPercent",
+      "estado": "preservado",
+      "entrada": 0,
+      "saida": 0
+    },
+    {
+      "nome": "target.combatStanceAuto.enabled",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "healer.healHpPercent",
+      "estado": "preservado",
+      "entrada": 1,
+      "saida": 1
+    },
+    {
+      "nome": "healer.healPokemonName",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "healer.healMoveSlot",
+      "estado": "preservado",
+      "entrada": 2,
+      "saida": 2
+    },
+    {
+      "nome": "healer.healResetSlot",
+      "estado": "preservado",
+      "entrada": 0,
+      "saida": 0
+    },
+    {
+      "nome": "healer.returnPokemonName",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "walker.smartWalking",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "walker.humanize",
+      "estado": "omitido",
+      "entrada": false,
+      "saida": null
+    },
+    {
+      "nome": "walker.startNearestWaypoint",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "walker.recordStepDistance",
+      "estado": "preservado",
+      "entrada": 1,
+      "saida": 1
+    },
+    {
+      "nome": "walker.loop",
+      "estado": "preservado",
+      "entrada": false,
+      "saida": false
+    },
+    {
+      "nome": "walker.mapPath",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "walker.luaProfile",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "walker.luaRevision",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "walker.timerEnabled",
+      "estado": "omitido",
+      "entrada": true,
+      "saida": null
+    },
+    {
+      "nome": "walker.timerMinutes",
+      "estado": "omitido",
+      "entrada": 0,
+      "saida": null
+    },
+    {
+      "nome": "walker.guildDailyTier",
+      "estado": "preservado",
+      "entrada": "wildscape",
+      "saida": "wildscape"
+    },
+    {
+      "nome": "walker.guildDailyElement",
+      "estado": "preservado",
+      "entrada": "fire",
+      "saida": "fire"
+    },
+    {
+      "nome": "walker.guildDailyAutoEnabled",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "walker.guildDailyRenewEnabled",
+      "estado": "omitido",
+      "entrada": true,
+      "saida": null
+    },
+    {
+      "nome": "walker.guildDailyRenewLimit",
+      "estado": "omitido",
+      "entrada": 2,
+      "saida": null
+    },
+    {
+      "nome": "walker.waypoints.action",
+      "estado": "preservado",
+      "entrada": "safespot",
+      "saida": "safespot"
+    },
+    {
+      "nome": "walker.waypoints.pos.x",
+      "estado": "preservado",
+      "entrada": 1,
+      "saida": 1
+    },
+    {
+      "nome": "walker.waypoints.pos.y",
+      "estado": "preservado",
+      "entrada": 1,
+      "saida": 1
+    },
+    {
+      "nome": "walker.waypoints.pos.z",
+      "estado": "preservado",
+      "entrada": 0,
+      "saida": 0
+    },
+    {
+      "nome": "walker.waypoints.param",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "walker.waypoints.stairCheckMonsters",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "looting.maxCaptureDist",
+      "estado": "preservado",
+      "entrada": 1,
+      "saida": 1
+    },
+    {
+      "nome": "looting.captureEnabled",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "looting.captureAfterCombat",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "looting.captureRandomMode",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "looting.captureDelay",
+      "estado": "preservado",
+      "entrada": 1,
+      "saida": 1
+    },
+    {
+      "nome": "looting.ballSlot",
+      "estado": "omitido",
+      "entrada": 1,
+      "saida": null
+    },
+    {
+      "nome": "looting.ballKey",
+      "estado": "omitido",
+      "entrada": "auditoria",
+      "saida": null
+    },
+    {
+      "nome": "looting.captureEntries.name",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "looting.captureEntries.corpseId",
+      "estado": "preservado",
+      "entrada": 2,
+      "saida": 2
+    },
+    {
+      "nome": "looting.captureEntries.ballId",
+      "estado": "preservado",
+      "entrada": 1,
+      "saida": 1
+    },
+    {
+      "nome": "looting.captureEntries.fallbackBallId",
+      "estado": "preservado",
+      "entrada": 1,
+      "saida": 1
+    },
+    {
+      "nome": "alerts.pauseWithHotkey",
+      "estado": "preservado",
+      "entrada": false,
+      "saida": false
+    },
+    {
+      "nome": "alerts.rules.name",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "alerts.rules.enabled",
+      "estado": "preservado",
+      "entrada": false,
+      "saida": false
+    },
+    {
+      "nome": "alerts.rules.type",
+      "estado": "preservado",
+      "entrada": "disconnected",
+      "saida": "disconnected"
+    },
+    {
+      "nome": "alerts.rules.hpThreshold",
+      "estado": "preservado",
+      "entrada": 0,
+      "saida": 0
+    },
+    {
+      "nome": "alerts.rules.hpOnce",
+      "estado": "preservado",
+      "entrada": false,
+      "saida": false
+    },
+    {
+      "nome": "alerts.rules.chatMode",
+      "estado": "preservado",
+      "entrada": "local",
+      "saida": "local"
+    },
+    {
+      "nome": "alerts.rules.creatureName",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "alerts.rules.creatureRange",
+      "estado": "preservado",
+      "entrada": 1,
+      "saida": 1
+    },
+    {
+      "nome": "alerts.rules.playerRange",
+      "estado": "preservado",
+      "entrada": 1,
+      "saida": 1
+    },
+    {
+      "nome": "alerts.rules.huntPokemonNames",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "alerts.rules.teleportIntervalMs",
+      "estado": "preservado",
+      "entrada": 50,
+      "saida": 50
+    },
+    {
+      "nome": "alerts.rules.soundMode",
+      "estado": "preservado",
+      "entrada": "beep",
+      "saida": "beep"
+    },
+    {
+      "nome": "alerts.rules.soundKind",
+      "estado": "preservado",
+      "entrada": "low",
+      "saida": "low"
+    },
+    {
+      "nome": "alerts.rules.soundEnabled",
+      "estado": "preservado",
+      "entrada": false,
+      "saida": false
+    },
+    {
+      "nome": "alerts.rules.soundRepeatEnabled",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "alerts.rules.soundRepeatSeconds",
+      "estado": "preservado",
+      "entrada": 1,
+      "saida": 1
+    },
+    {
+      "nome": "alerts.rules.frontEnabled",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "alerts.rules.logoutEnabled",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "alerts.rules.talkEnabled",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "alerts.rules.talkMsg",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "alerts.rules.talkCooldownSec",
+      "estado": "preservado",
+      "entrada": 1,
+      "saida": 1
+    },
+    {
+      "nome": "alerts.rules.pauseWk",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "alerts.rules.pauseTarget",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "alerts.rules.pauseLooting",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "alerts.rules.gmArrowMode",
+      "estado": "preservado",
+      "entrada": "walk",
+      "saida": "walk"
+    },
+    {
+      "nome": "alerts.rules.gmArrowMsg",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "alerts.rules.gmArrowMsgDelaySec",
+      "estado": "preservado",
+      "entrada": 0,
+      "saida": 0
+    },
+    {
+      "nome": "alerts.rules.gmArrowSpinEnabled",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "alerts.rules.gmArrowSpinSeconds",
+      "estado": "preservado",
+      "entrada": 0,
+      "saida": 0
+    },
+    {
+      "nome": "alerts.gmMessageActiveProfile",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "alerts.gmMessageProfilesJson",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "alerts.gmMessageRevision",
+      "estado": "preservado",
+      "entrada": 1,
+      "saida": 1
+    },
+    {
+      "nome": "tools.menuHotkey",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "tools.pauseHotkey",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "tools.consumable1.enabled",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "tools.consumable1.hotkey",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "tools.consumable1.intervalMinutes",
+      "estado": "preservado",
+      "entrada": 1,
+      "saida": 1
+    },
+    {
+      "nome": "tools.consumable2.enabled",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "tools.consumable2.hotkey",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "tools.consumable2.intervalMinutes",
+      "estado": "preservado",
+      "entrada": 1,
+      "saida": 1
+    },
+    {
+      "nome": "tools.consumable3.enabled",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "tools.consumable3.hotkey",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "tools.consumable3.intervalMinutes",
+      "estado": "preservado",
+      "entrada": 1,
+      "saida": 1
+    },
+    {
+      "nome": "tools.consumable4.enabled",
+      "estado": "preservado",
+      "entrada": true,
+      "saida": true
+    },
+    {
+      "nome": "tools.consumable4.hotkey",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    },
+    {
+      "nome": "tools.consumable4.intervalMinutes",
+      "estado": "preservado",
+      "entrada": 1,
+      "saida": 1
+    },
+    {
+      "nome": "tools.telemetry.mode",
+      "estado": "preservado",
+      "entrada": "native",
+      "saida": "native"
+    },
+    {
+      "nome": "tools.telemetry.intervalMs",
+      "estado": "preservado",
+      "entrada": 2000,
+      "saida": 2000
+    },
+    {
+      "nome": "tools.telemetry.maxSessionMin",
+      "estado": "preservado",
+      "entrada": 1,
+      "saida": 1
+    },
+    {
+      "nome": "tools.telemetry.cooldownMin",
+      "estado": "preservado",
+      "entrada": 0,
+      "saida": 0
+    },
+    {
+      "nome": "tools.telemetry.executableSha256",
+      "estado": "preservado",
+      "entrada": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "saida": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "nome": "tools.telemetry.playerName",
+      "estado": "preservado",
+      "entrada": "auditoria",
+      "saida": "auditoria"
+    }
+  ],
+  "inventarioDOM": {
+    "scripts": [
+      {
+        "tipo": "text",
+        "id": "script-name",
+        "classe": null,
+        "rotulo": "Nome do Script",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": "script-interval",
+        "classe": null,
+        "rotulo": "Intervalo (ms)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "textarea",
+        "id": "script-code",
+        "classe": null,
+        "rotulo": "Código Lua",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "primary",
+        "rotulo": "Salvar",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": null,
+        "rotulo": "Limpar",
+        "visivel": true,
+        "habilitado": true
+      }
+    ],
+    "target": [
+      {
+        "tipo": "text",
+        "id": "target-ignoredCreaturesText-1",
+        "classe": null,
+        "rotulo": "Nomes separados por vírgula",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "text",
+        "id": "target-monster-name",
+        "classe": null,
+        "rotulo": "Nome do monstro (* = qualquer)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "text",
+        "id": "target-monster-spell",
+        "classe": null,
+        "rotulo": "Skill sem combo (mX)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": "target-monster-hp",
+        "classe": null,
+        "rotulo": "Usar a skill com o alvo até HP %",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": "target-monster-range",
+        "classe": null,
+        "rotulo": "Alcance (SQM)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": "target-monster-priority",
+        "classe": null,
+        "rotulo": "Prioridade",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": "target-monster-minCount",
+        "classe": null,
+        "rotulo": "Min Count (parar com)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "select-one",
+        "id": "target-monster-movement",
+        "classe": null,
+        "rotulo": "Movimento",
+        "visivel": true,
+        "habilitado": true,
+        "valor": [
+          "chase",
+          "stand",
+          "kite",
+          "random_move"
+        ]
+      },
+      {
+        "tipo": "number",
+        "id": "target-monster-kiteRange",
+        "classe": null,
+        "rotulo": "Distância do Kite (SQM)",
+        "visivel": false,
+        "habilitado": true
+      },
+      {
+        "tipo": "SUMMARY",
+        "id": null,
+        "classe": null,
+        "rotulo": "Movimentos do Random",
+        "visivel": false,
+        "habilitado": true
+      },
+      {
+        "tipo": "checkbox",
+        "id": "target-monster-randomMoves-stand",
+        "classe": null,
+        "rotulo": "Stand",
+        "visivel": false,
+        "habilitado": true
+      },
+      {
+        "tipo": "checkbox",
+        "id": "target-monster-randomMoves-chase",
+        "classe": null,
+        "rotulo": "Chase",
+        "visivel": false,
+        "habilitado": true
+      },
+      {
+        "tipo": "checkbox",
+        "id": "target-monster-randomMoves-kite",
+        "classe": null,
+        "rotulo": "Kite",
+        "visivel": false,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "primary",
+        "rotulo": "+ Adicionar",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": null,
+        "rotulo": "Limpar",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "combo-mode selected",
+        "rotulo": "Desligado",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "combo-mode",
+        "rotulo": "Sequência (mX)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "combo-mode",
+        "rotulo": "AutoCombo do cliente",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "text",
+        "id": "target-nativeHotkey-2",
+        "classe": null,
+        "rotulo": "Hotkey AutoCombo",
+        "visivel": false,
+        "habilitado": true
+      },
+      {
+        "tipo": "text",
+        "id": "target-sequenceText-3",
+        "classe": null,
+        "rotulo": "Sequência (m1, m4, m7)",
+        "visivel": false,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": "target-stepDelay-4",
+        "classe": null,
+        "rotulo": "Intervalo entre skills (ms)",
+        "visivel": false,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "target-toggle on",
+        "rotulo": "Marcar alvo no combo: ON",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": "target-lureDelay-5",
+        "classe": null,
+        "rotulo": "Espera antes do 1º combo (ms)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "target-toggle",
+        "rotulo": "PokeStop: OFF",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "target-toggle",
+        "rotulo": "Medicine antes: OFF",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "target-toggle",
+        "rotulo": "Medicine em debuff: OFF",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "text",
+        "id": "target-medicineHotkey-6",
+        "classe": null,
+        "rotulo": "Hotkey Medicine",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": "target-medicineDelayMs-7",
+        "classe": null,
+        "rotulo": "Espera após Medicine (ms)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "target-toggle",
+        "rotulo": "Postura automática: OFF",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "target-toggle",
+        "rotulo": "Best Tile: OFF",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "target-toggle",
+        "rotulo": "Perfect lure: OFF",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": "target-perfectingLureHpPercent-8",
+        "classe": null,
+        "rotulo": "Perfect: soltar com HP até %",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": "target-perfectingLureRange-9",
+        "classe": null,
+        "rotulo": "Alcance do Perfect (SQM)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "target-toggle",
+        "rotulo": "Rebox: OFF",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "SUMMARY",
+        "id": null,
+        "classe": null,
+        "rotulo": "Desenhar área da skill",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "target-toggle",
+        "rotulo": "ON: o Perfect usa a área desenhada abaixo no lugar do alcance. O Best Tile sempre bus",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -7, -7",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -6, -7",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -5, -7",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -4, -7",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -3, -7",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -2, -7",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -1, -7",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 0, -7",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 1, -7",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 2, -7",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 3, -7",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 4, -7",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 5, -7",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 6, -7",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 7, -7",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -7, -6",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -6, -6",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -5, -6",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -4, -6",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -3, -6",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -2, -6",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -1, -6",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 0, -6",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 1, -6",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 2, -6",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 3, -6",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 4, -6",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 5, -6",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 6, -6",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 7, -6",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -7, -5",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -6, -5",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -5, -5",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -4, -5",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -3, -5",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -2, -5",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -1, -5",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 0, -5",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 1, -5",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 2, -5",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 3, -5",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 4, -5",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 5, -5",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 6, -5",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 7, -5",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -7, -4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -6, -4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -5, -4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -4, -4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -3, -4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -2, -4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -1, -4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 0, -4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 1, -4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 2, -4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 3, -4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 4, -4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 5, -4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 6, -4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 7, -4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -7, -3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -6, -3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -5, -3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -4, -3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -3, -3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -2, -3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -1, -3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 0, -3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 1, -3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 2, -3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 3, -3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 4, -3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 5, -3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 6, -3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 7, -3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -7, -2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -6, -2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -5, -2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -4, -2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -3, -2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -2, -2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -1, -2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 0, -2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 1, -2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 2, -2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 3, -2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 4, -2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 5, -2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 6, -2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 7, -2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -7, -1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -6, -1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -5, -1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -4, -1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -3, -1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -2, -1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -1, -1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 0, -1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 1, -1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 2, -1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 3, -1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 4, -1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 5, -1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 6, -1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 7, -1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -7, 0",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -6, 0",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -5, 0",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -4, 0",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -3, 0",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -2, 0",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -1, 0",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 0, 0",
+        "visivel": true,
+        "habilitado": false
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 1, 0",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 2, 0",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 3, 0",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 4, 0",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 5, 0",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 6, 0",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 7, 0",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -7, 1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -6, 1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -5, 1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -4, 1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -3, 1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -2, 1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -1, 1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 0, 1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 1, 1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 2, 1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 3, 1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 4, 1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 5, 1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 6, 1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 7, 1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -7, 2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -6, 2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -5, 2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -4, 2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -3, 2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -2, 2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -1, 2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 0, 2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 1, 2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 2, 2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 3, 2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 4, 2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 5, 2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 6, 2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 7, 2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -7, 3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -6, 3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -5, 3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -4, 3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -3, 3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -2, 3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -1, 3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 0, 3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 1, 3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 2, 3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 3, 3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 4, 3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 5, 3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 6, 3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 7, 3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -7, 4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -6, 4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -5, 4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -4, 4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -3, 4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -2, 4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -1, 4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 0, 4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 1, 4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 2, 4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 3, 4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 4, 4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 5, 4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 6, 4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 7, 4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -7, 5",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -6, 5",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -5, 5",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -4, 5",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -3, 5",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -2, 5",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -1, 5",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 0, 5",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 1, 5",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 2, 5",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 3, 5",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 4, 5",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 5, 5",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 6, 5",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 7, 5",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -7, 6",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -6, 6",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -5, 6",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -4, 6",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -3, 6",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -2, 6",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -1, 6",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 0, 6",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 1, 6",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 2, 6",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 3, 6",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 4, 6",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 5, 6",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 6, 6",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 7, 6",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -7, 7",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -6, 7",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -5, 7",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -4, 7",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -3, 7",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -2, 7",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile -1, 7",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 0, 7",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 1, 7",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 2, 7",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 3, 7",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 4, 7",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 5, 7",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 6, 7",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "mask-tile",
+        "rotulo": "Tile 7, 7",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "target-toggle",
+        "rotulo": "Revive: OFF",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "target-toggle",
+        "rotulo": "Revive seguro: OFF",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "text",
+        "id": "target-hotkey-10",
+        "classe": null,
+        "rotulo": "Hotkey Revive",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": "target-interval-11",
+        "classe": null,
+        "rotulo": "Espera após última skill (ms)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": "target-finishRemainingCount-12",
+        "classe": null,
+        "rotulo": "Seguir a rota se sobrarem até",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "target-toggle",
+        "rotulo": "Deixar Shiny para trás: OFF",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": "target-lowHpComboPercent-13",
+        "classe": null,
+        "rotulo": "Emergência HP do Pokémon %",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "target-toggle",
+        "rotulo": "Cura: OFF",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "text",
+        "id": "target-move-14",
+        "classe": null,
+        "rotulo": "Skill (mX)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": "target-hpPercent-15",
+        "classe": null,
+        "rotulo": "HP %",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "target-toggle",
+        "rotulo": "Buff: OFF",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "text",
+        "id": "target-move-16",
+        "classe": null,
+        "rotulo": "Skills (mX)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": "target-hpPercent-17",
+        "classe": null,
+        "rotulo": "HP %",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": "target-run",
+        "classe": "target-start primary",
+        "rotulo": "Iniciar Target",
+        "visivel": true,
+        "habilitado": false
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "diagnostic-action",
+        "rotulo": "Ir ao ajuste",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "target-toggle",
+        "rotulo": "★ Atacar Shiny primeiro: OFF",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "target-toggle on",
+        "rotulo": "Variação de cadência (anti-detec): OFF",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "search",
+        "id": null,
+        "classe": null,
+        "rotulo": "Buscar criatura configurada",
+        "visivel": true,
+        "habilitado": true
+      }
+    ],
+    "healer": [
+      {
+        "tipo": "number",
+        "id": null,
+        "classe": null,
+        "rotulo": "Curar abaixo de (HP%)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": null,
+        "classe": null,
+        "rotulo": "Skill de cura (m)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": null,
+        "classe": null,
+        "rotulo": "Slot de reset",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "text",
+        "id": "healer-healPokemonName",
+        "classe": null,
+        "rotulo": "Pokémon de cura",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "healer-cycle",
+        "rotulo": "Pokémon de cura: anterior",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "healer-cycle",
+        "rotulo": "Pokémon de cura: próximo",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "text",
+        "id": "healer-returnPokemonName",
+        "classe": null,
+        "rotulo": "Meu Pokémon",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "healer-cycle",
+        "rotulo": "Meu Pokémon: anterior",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "healer-cycle",
+        "rotulo": "Meu Pokémon: próximo",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "text",
+        "id": null,
+        "classe": null,
+        "rotulo": "Tecla de pausa",
+        "visivel": true,
+        "habilitado": true
+      }
+    ],
+    "walker": [
+      {
+        "tipo": "select-one",
+        "id": null,
+        "classe": null,
+        "rotulo": "Rota em uso",
+        "visivel": true,
+        "habilitado": true,
+        "valor": [
+          "",
+          "wk_TesteUI.lua"
+        ]
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": null,
+        "rotulo": "+ Nova rota",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "text",
+        "id": null,
+        "classe": null,
+        "rotulo": "Nome da nova rota",
+        "visivel": false,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "primary",
+        "rotulo": "Criar",
+        "visivel": false,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": null,
+        "rotulo": "Cancelar",
+        "visivel": false,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "walker-start",
+        "rotulo": "▶ Iniciar",
+        "visivel": true,
+        "habilitado": false
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "walker-stop",
+        "rotulo": "■ Parar",
+        "visivel": true,
+        "habilitado": false
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": null,
+        "rotulo": "● Gravar",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "danger",
+        "rotulo": "Limpar",
+        "visivel": true,
+        "habilitado": false
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": null,
+        "rotulo": "↑",
+        "visivel": true,
+        "habilitado": false
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": null,
+        "rotulo": "↓",
+        "visivel": true,
+        "habilitado": false
+      },
+      {
+        "tipo": "select-one",
+        "id": null,
+        "classe": null,
+        "rotulo": "Trocar a ação do ponto selecionado",
+        "visivel": true,
+        "habilitado": false,
+        "valor": [
+          "",
+          "walk",
+          "safespot",
+          "box",
+          "stairs",
+          "wait",
+          "say"
+        ]
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": null,
+        "rotulo": "Minha posição",
+        "visivel": true,
+        "habilitado": false
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "danger",
+        "rotulo": "Excluir",
+        "visivel": true,
+        "habilitado": false
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "wp-action",
+        "rotulo": "Walk",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "wp-action",
+        "rotulo": "Safe Spot",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "wp-action",
+        "rotulo": "BOX",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "wp-action",
+        "rotulo": "Stair",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "wp-action",
+        "rotulo": "Wait",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "wp-action",
+        "rotulo": "Say",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": null,
+        "classe": null,
+        "rotulo": "Wait (ms)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "select-one",
+        "id": null,
+        "classe": null,
+        "rotulo": "Stair: direção",
+        "visivel": true,
+        "habilitado": true,
+        "valor": [
+          "",
+          "north",
+          "east",
+          "south",
+          "west"
+        ]
+      },
+      {
+        "tipo": "text",
+        "id": null,
+        "classe": null,
+        "rotulo": "Say (mensagem)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "checkbox",
+        "id": null,
+        "classe": null,
+        "rotulo": "",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "target-toggle on",
+        "rotulo": "Loop: ON",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "target-toggle",
+        "rotulo": "Passos com variação humana: OFF",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "target-toggle",
+        "rotulo": "Ponto mais próximo: OFF",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": null,
+        "classe": null,
+        "rotulo": "Gravar um ponto a cada (SQM)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "target-toggle",
+        "rotulo": "Dynamic Lure: OFF",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "target-toggle",
+        "rotulo": "Lure de Acompanhamento: OFF",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": null,
+        "classe": null,
+        "rotulo": "Recuperar (SQM)",
+        "visivel": false,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": null,
+        "classe": null,
+        "rotulo": "Liberar (SQM)",
+        "visivel": false,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": null,
+        "classe": null,
+        "rotulo": "Distância máxima (SQM)",
+        "visivel": false,
+        "habilitado": true
+      },
+      {
+        "tipo": "select-one",
+        "id": null,
+        "classe": null,
+        "rotulo": "Tier da daily guild",
+        "visivel": true,
+        "habilitado": true,
+        "valor": [
+          "normal",
+          "wildscape",
+          "primal"
+        ]
+      },
+      {
+        "tipo": "select-one",
+        "id": null,
+        "classe": null,
+        "rotulo": "Elemento da daily guild",
+        "visivel": true,
+        "habilitado": true,
+        "valor": [
+          "normal",
+          "fire",
+          "fighting",
+          "water",
+          "flying",
+          "grass",
+          "poison",
+          "electric",
+          "ground",
+          "psychic",
+          "rock",
+          "ice",
+          "bug",
+          "dragon",
+          "ghost",
+          "dark",
+          "steel",
+          "fairy"
+        ]
+      },
+      {
+        "tipo": "checkbox",
+        "id": null,
+        "classe": null,
+        "rotulo": "Pegar daily ao iniciar o bot",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "checkbox",
+        "id": null,
+        "classe": null,
+        "rotulo": "Resetar com ticket ao concluir",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "text",
+        "id": null,
+        "classe": null,
+        "rotulo": "Hotkey do ticket de reset",
+        "visivel": true,
+        "habilitado": false
+      },
+      {
+        "tipo": "number",
+        "id": null,
+        "classe": null,
+        "rotulo": "Limite de tickets / 24 h",
+        "visivel": true,
+        "habilitado": false
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "primary",
+        "rotulo": "Pegar daily",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "minimap-mode",
+        "rotulo": "Adicionar Walk pelo mapa",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "minimap-mode",
+        "rotulo": "Adicionar Safe Spot pelo mapa",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "minimap-mode",
+        "rotulo": "Adicionar BOX pelo mapa",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "minimap-mode",
+        "rotulo": "Adicionar Stair pelo mapa",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "minimap-mode",
+        "rotulo": "Adicionar Wait pelo mapa",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "minimap-mode",
+        "rotulo": "Adicionar Say pelo mapa",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "minimap-tool",
+        "rotulo": "Mostrar o andar de cima (Page Up)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "minimap-tool",
+        "rotulo": "Mostrar o andar de baixo (Page Down)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "minimap-tool minimap-follow selected",
+        "rotulo": "Centralizar no seu personagem e seguir ele (Home)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "minimap-tool",
+        "rotulo": "Diminuir o zoom (−)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "minimap-tool",
+        "rotulo": "Aumentar o zoom (+)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "minimap-tool minimap-expand",
+        "rotulo": "Ampliar o mapa",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "minimap-tool minimap-load",
+        "rotulo": "Carregar seu mapa .otmm/.otm",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "minimap-tool minimap-reset",
+        "rotulo": "Restaurar mapa padrão",
+        "visivel": true,
+        "habilitado": false
+      }
+    ],
+    "looting": [
+      {
+        "tipo": "checkbox",
+        "id": null,
+        "classe": null,
+        "rotulo": "",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "primary",
+        "rotulo": "Iniciar captura",
+        "visivel": true,
+        "habilitado": false
+      },
+      {
+        "tipo": "select-one",
+        "id": null,
+        "classe": null,
+        "rotulo": "Quando capturar",
+        "visivel": true,
+        "habilitado": true,
+        "valor": [
+          "continuous",
+          "combat",
+          "random"
+        ]
+      },
+      {
+        "tipo": "number",
+        "id": null,
+        "classe": null,
+        "rotulo": "Intervalo entre balls (ms)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": null,
+        "classe": null,
+        "rotulo": "Alcance (SQM)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": null,
+        "classe": null,
+        "rotulo": "Slot da bola na barra (0 desliga)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "text",
+        "id": null,
+        "classe": null,
+        "rotulo": "Tecla da bola (opcional)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": null,
+        "rotulo": "Copiar ID",
+        "visivel": true,
+        "habilitado": false
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": null,
+        "rotulo": "Usar como corpo",
+        "visivel": true,
+        "habilitado": false
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": null,
+        "rotulo": "Cancelar seleção",
+        "visivel": false,
+        "habilitado": true
+      },
+      {
+        "tipo": "text",
+        "id": null,
+        "classe": null,
+        "rotulo": "Nome do corpo (opcional)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": null,
+        "classe": null,
+        "rotulo": "ID do corpo",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": null,
+        "rotulo": "Selecionar corpo no jogo",
+        "visivel": true,
+        "habilitado": false
+      },
+      {
+        "tipo": "number",
+        "id": null,
+        "classe": null,
+        "rotulo": "Ball principal",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": null,
+        "rotulo": "Selecionar ball principal no jogo",
+        "visivel": true,
+        "habilitado": false
+      },
+      {
+        "tipo": "number",
+        "id": null,
+        "classe": null,
+        "rotulo": "Ball reserva",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": null,
+        "rotulo": "Selecionar ball reserva no jogo",
+        "visivel": true,
+        "habilitado": false
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "primary",
+        "rotulo": "+ Adicionar corpo",
+        "visivel": true,
+        "habilitado": true
+      }
+    ],
+    "alerts": [
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": "primary",
+        "rotulo": "Iniciar monitor",
+        "visivel": true,
+        "habilitado": false
+      },
+      {
+        "tipo": "checkbox",
+        "id": null,
+        "classe": null,
+        "rotulo": "",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": null,
+        "classe": null,
+        "rotulo": "+ Nova regra",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "SUMMARY",
+        "id": null,
+        "classe": null,
+        "rotulo": "Disponibilidade dos alertas",
+        "visivel": true,
+        "habilitado": true
+      }
+    ],
+    "tools": [
+      {
+        "tipo": "text",
+        "id": "tools-menuHotkey",
+        "classe": null,
+        "rotulo": "Tecla do menu",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "text",
+        "id": "tools-pauseHotkey",
+        "classe": null,
+        "rotulo": "Tecla de pausa",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "SUMMARY",
+        "id": null,
+        "classe": null,
+        "rotulo": "Consumível 1",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "checkbox",
+        "id": "tools-consumable1-enabled",
+        "classe": null,
+        "rotulo": "Ativar este slot",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "text",
+        "id": "tools-consumable1-hotkey",
+        "classe": null,
+        "rotulo": "Hotkey do item",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": "tools-consumable1-intervalMinutes",
+        "classe": null,
+        "rotulo": "Usar a cada (min)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "SUMMARY",
+        "id": null,
+        "classe": null,
+        "rotulo": "Consumível 2",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "checkbox",
+        "id": "tools-consumable2-enabled",
+        "classe": null,
+        "rotulo": "Ativar este slot",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "text",
+        "id": "tools-consumable2-hotkey",
+        "classe": null,
+        "rotulo": "Hotkey do item",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": "tools-consumable2-intervalMinutes",
+        "classe": null,
+        "rotulo": "Usar a cada (min)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "SUMMARY",
+        "id": null,
+        "classe": null,
+        "rotulo": "Consumível 3",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "checkbox",
+        "id": "tools-consumable3-enabled",
+        "classe": null,
+        "rotulo": "Ativar este slot",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "text",
+        "id": "tools-consumable3-hotkey",
+        "classe": null,
+        "rotulo": "Hotkey do item",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": "tools-consumable3-intervalMinutes",
+        "classe": null,
+        "rotulo": "Usar a cada (min)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "SUMMARY",
+        "id": null,
+        "classe": null,
+        "rotulo": "Consumível 4",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "checkbox",
+        "id": "tools-consumable4-enabled",
+        "classe": null,
+        "rotulo": "Ativar este slot",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "text",
+        "id": "tools-consumable4-hotkey",
+        "classe": null,
+        "rotulo": "Hotkey do item",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": "tools-consumable4-intervalMinutes",
+        "classe": null,
+        "rotulo": "Usar a cada (min)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "SUMMARY",
+        "id": null,
+        "classe": null,
+        "rotulo": "Telemetria",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "select-one",
+        "id": "tools-telemetry-mode",
+        "classe": null,
+        "rotulo": "Modo",
+        "visivel": true,
+        "habilitado": true,
+        "valor": [
+          "chain",
+          "native",
+          "replay"
+        ]
+      },
+      {
+        "tipo": "number",
+        "id": "tools-telemetry-intervalMs",
+        "classe": null,
+        "rotulo": "Intervalo (ms)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": "tools-telemetry-maxSessionMin",
+        "classe": null,
+        "rotulo": "Sessão máxima (min)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "number",
+        "id": "tools-telemetry-cooldownMin",
+        "classe": null,
+        "rotulo": "Cooldown após sessão (min)",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "text",
+        "id": "tools-telemetry-executableSha256",
+        "classe": null,
+        "rotulo": "SHA-256 do executável",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "text",
+        "id": "tools-telemetry-playerName",
+        "classe": null,
+        "rotulo": "Personagem",
+        "visivel": true,
+        "habilitado": true
+      },
+      {
+        "tipo": "button",
+        "id": "instance-run",
+        "classe": "primary",
+        "rotulo": "Iniciar busca",
+        "visivel": true,
+        "habilitado": false
+      }
+    ]
+  },
+  "metodosPreload": [
+    "pause",
+    "view",
+    "performance",
+    "mapInfo",
+    "openMap",
+    "resetMap",
+    "mapRegion",
+    "command",
+    "copyText",
+    "quit",
+    "shortcuts",
+    "walkerProfiles",
+    "loadWalkerProfile",
+    "save",
+    "select",
+    "remove",
+    "importProfile",
+    "exportProfile",
+    "monitor",
+    "gmLearning",
+    "runtime",
+    "bootstrap",
+    "autosave",
+    "showLook",
+    "onClosing",
+    "onSettings",
+    "onGmProfiles",
+    "onAlertSound",
+    "onAlertState",
+    "onSnapshot",
+    "onNotice"
+  ],
+  "testesDeApoio": {
+    "node": {
+      "total": 84,
+      "pass": 83,
+      "skip": 1,
+      "fail": 0
+    },
+    "electron": {
+      "total": 84,
+      "pass": 84,
+      "skip": 0,
+      "fail": 0
+    }
+  }
+}

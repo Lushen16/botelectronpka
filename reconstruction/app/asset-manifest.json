@@ -137,9 +137,9 @@
     {
       "path": "alerts.js",
       "original": "renderer/alerts.js",
-      "sha256": "5cf4ed432f22ef1b8e769d84ef406e76f8a742de7a09ccd765c6b1c6e2ccd597",
+      "sha256": "dff5ef291f7a10bed6fa741fad48c9b81213370002a3cd8c19a77593272fff0d",
       "original_sha256": "5cf4ed432f22ef1b8e769d84ef406e76f8a742de7a09ccd765c6b1c6e2ccd597",
-      "preserved": false
+      "preserved": true
     },
     {
       "path": "app.js",
@@ -214,7 +214,7 @@
     {
       "path": "style.css",
       "original": "renderer/style.css",
-      "sha256": "10b59a75c3ba2b5307d919a6623805b7a52945abd62d013a0afe98144aec4d63",
+      "sha256": "8c663bd01a74429bbef7486b150ec3d43020c91c91a70fedc07e3fa4ebda1224",
       "original_sha256": "7df0a9cf9b38062b15b1c99160439e2ac6bdc27d3de6ed87597c73f9375d55a3",
       "preserved": true
     },
@@ -235,16 +235,16 @@
     {
       "path": "walker.js",
       "original": "renderer/walker.js",
-      "sha256": "d081611867f923e6670aa8c2e4918077e3670a20adf14ee67c6f99ff3c899c0c",
+      "sha256": "e29f7439fc203c504960614aa1be9231597b88e40e7c3d5b25537d341e772b0a",
       "original_sha256": "e31a24c15e31503a0291fdee8ed88b5b6e766c081f357b22436753453d030df2",
       "preserved": true
     },
     {
       "path": "alerts-model.js",
       "original": "shared/alerts.js",
-      "sha256": "424d3dbb18c27a693d681a0fffc21900c4122767d8bd049c07b2183bf9c462db",
+      "sha256": "da1f880d03d2b53a4adc90d18f0e9e3c357ea3dfd8ad57dcf037dec2cbac020e",
       "original_sha256": "424d3dbb18c27a693d681a0fffc21900c4122767d8bd049c07b2183bf9c462db",
-      "preserved": false
+      "preserved": true
     },
     {
       "path": "diagnostics.js",
@@ -284,7 +284,7 @@
     {
       "path": "walker-model.js",
       "original": "shared/walker.js",
-      "sha256": "d9ba09eeb6586187c62edb08755cf200503a6f7f1b5db73bc975c14585c2e06b",
+      "sha256": "56100fb0365b95ed1ef669de943d5478c2d76d8f801d98a68f8fbc4d9597f390",
       "original_sha256": "9b77f866763aa6239f6a233cb26cd171f54e866f0073d96a46cb1c3d49b5ea2a",
       "preserved": false
     },

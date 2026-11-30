@@ -18,6 +18,7 @@ function createRendererApis(transport) {
     mapRegion: 1, command: 3, copyText: 1, quit: 0 };
   const scoped = { shortcuts: [1], walkerProfiles: [0], loadWalkerProfile: [2], save: [2],
     select: [1], remove: [1], importProfile: [1, 'import'], exportProfile: [1, 'export'],
+    exportSharedProfile: [3], inspectSharedProfile: [2], importSharedProfile: [2],
     monitor: [3], gmLearning: [2], runtime: [4] };
   for (const [method, arity] of Object.entries(direct)) {
     pka[method] = (...args) => transport.invoke('pka:' + method,
