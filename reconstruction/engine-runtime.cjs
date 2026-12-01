@@ -7,7 +7,7 @@ const capabilities = require('./capabilities.cjs');
 const { mergeCreatureSnapshot } = require('../tools/creature_bridge.cjs');
 const nativeAdapter = require('./native-adapter.cjs');
 const chainAdapter = require('./telemetry/chain-adapter.cjs');
-const { PROD_MIN_INTERVAL_MS } = require('./telemetry/chain-provider.cjs');
+const { MIN_INTERVAL_MS, PROD_MIN_INTERVAL_MS } = require('./telemetry/chain-provider.cjs');
 const replayAdapter = require('./telemetry/replay-adapter.cjs');
 const { createSeededRandom } = require('./engines/seeded-random.cjs');
 const { createFrameAutomation } = require('./engines/frame-automation.cjs');
@@ -650,7 +650,16 @@ class EngineRuntime extends EventEmitter {
         tick: telemetry.seq,
       };
       const repeated = decision.phase === 'await-frame';
-      const limitedChain = this.mapProvider && telemetry.mode === 'chain' && telemetry.intervalMs >= PROD_MIN_INTERVAL_MS
+      /* BUG #2 (REVISAO_WALKER_2026-12-01): a guarda exigia
+       * `intervalMs >= PROD_MIN_INTERVAL_MS` (5000) para ligar o chain. Baixar
+       * o intervalo de LEITURA em teste/ajuste desligava o motor de projecao
+       * e hold: medido, 12 comandos com hold a 5000 ms contra 1 comando SEM
+       * hold a 2000 ms. A regra antiban de <= 0,5 Hz vale para a camada de
+       * LEITURA (chain-provider.cjs + `--interval-ms 5000 --no-scan`), nao
+       * como interruptor do despacho. O piso do motor e' `MIN_INTERVAL_MS`. */
+      const chainIntervalMs = Number(telemetry.intervalMs);
+      const limitedChain = this.mapProvider && telemetry.mode === 'chain'
+        && chainIntervalMs >= MIN_INTERVAL_MS
         && Number.isInteger(telemetry.seq);
       const ready = limitedChain && chainFrameReady(snapshot);
       const reconciliation = ready && !repeated ? walker.reconcileChain(sample) : null;
@@ -671,7 +680,11 @@ class EngineRuntime extends EventEmitter {
         }
       } else if (!decision.pauseWalker) {
         const ageMs = Math.max(0, snapshot.ageMs ?? now - (telemetry.sampledAtMs ?? now));
-        if (mayProject && walker.openChainWindow(sample, now, PROD_MIN_INTERVAL_MS - ageMs, reconciliation)) {
+        /* Janela de projecao = intervalo REAL da telemetria (nao 5000 fixo),
+         * descontando a idade da amostra: o hold precisa cobrir ate' a
+         * proxima leitura de fato, seja 2 s ou 5 s. */
+        const windowMs = Math.max(0, (Number.isFinite(chainIntervalMs) ? chainIntervalMs : PROD_MIN_INTERVAL_MS) - ageMs);
+        if (mayProject && walker.openChainWindow(sample, now, windowMs, reconciliation)) {
           decision.walk = walker.stepChain(sample, walkerRecorder, now);
         } else if (walker.canWalkObserved(now)) {
           decision.walk = walker.step(sample, walkerRecorder, now);

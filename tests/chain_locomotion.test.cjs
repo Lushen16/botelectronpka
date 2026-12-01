@@ -294,11 +294,28 @@ test('chain respeita o intervalo do perfil e o jitter é reprodutível com seed'
   assert.deepEqual(a.steps, b.steps);
 });
 
-test('chain de alta frequência mantém um passo por amostra', async t => {
+/* BUG #2 (REVISAO_WALKER_2026-12-01): antes, `limitedChain` exigia
+ * `intervalMs >= 5000`, entao uma leitura de 2 s DESLIGAVA o chain e o walker
+ * caia para 1 comando sem hold. Medido: 12 comandos com hold a 5000 ms contra
+ * 1 sem hold a 2000 ms. A regra antiban de <= 0,5 Hz pertence a camada de
+ * leitura; o despacho usa o piso `MIN_INTERVAL_MS` (2000). */
+test('chain de alta frequência continua projetando com hold a cada 2 s', async t => {
   const s = await setup(t, { intervalMs: 2000 });
   s.publish(1, 10000, pos(100));
   await s.drive(10000, 12000);
-  assert.equal(s.steps.length, 1);
+  assert.ok(s.steps.length > 1, 'a leitura de 2 s nao pode desligar o chain: ' + s.steps.length);
+  const gaps = s.steps.slice(1).map((step, index) => step.now - s.steps[index].now);
+  assert.ok(gaps.every(gap => gap >= 400 && gap <= 600), JSON.stringify(gaps));
+  assert.notEqual(s.runtime.automation.walker.chainDiagnostics.executionState, 'INTERROMPIDO');
+});
+
+test('leitura acima do piso de 2 s nao desliga o chain e mantem o hold', async t => {
+  for (const intervalMs of [2000, 3000, 5000]) {
+    const s = await setup(t, { intervalMs });
+    s.publish(1, 10000, pos(100));
+    await s.drive(10000, 15000);
+    assert.ok(s.steps.length > 1, `intervalMs=${intervalMs} caiu para passo unico`);
+  }
 });
 
 test('Walker sozinho contorna a criatura no percurso e ignora combo, cura e captura configurados', async t => {
@@ -1126,4 +1143,29 @@ test('emite change e atualiza projectedPosition a cada passo dentro da janela de
   await s.at(10650);
   assert.deepEqual(s.runtime.automation.walker.chainDiagnostics.projectedPosition, pos(102));
   assert.equal(eventos, 2);
+});
+
+/* ---------------------------------------------------------------------------
+ * BUG #2 (REVISAO_WALKER_2026-12-01) — intervalo de leitura x chain.
+ *
+ * Antes: `limitedChain` exigia `intervalMs >= PROD_MIN_INTERVAL_MS` (5000).
+ * Uma leitura de 2 s DESLIGAVA o chain e o walker caia para 1 comando sem
+ * hold — medido: 12 comandos com hold a 5000 ms contra 1 sem hold a 2000 ms.
+ * A regra antiban de <= 0,5 Hz pertence a camada de LEITURA
+ * (chain-provider.cjs + `--interval-ms 5000 --no-scan`), nao ao despacho.
+ *
+ * Estes testes discriminam por mutacao: voltar a guarda para
+ * PROD_MIN_INTERVAL_MS faz os dois falharem.
+ * --------------------------------------------------------------------------- */
+
+
+test('janela de projecao usa o intervalo REAL da telemetria, nao 5000 fixo', async t => {
+  const s = await setup(t, { intervalMs: 3000 });
+  s.publish(1, 10000, pos(100));
+  await s.at(10000);
+  const passo = s.runtime.automation.walker.chainDiagnostics.projectedPosition;
+  assert.deepEqual(passo, pos(101));
+  await s.at(13000 + 100);
+  assert.notEqual(s.runtime.automation.walker.chainDiagnostics.executionState, 'INTERROMPIDO',
+    'o chain nao pode ser desligado por causa do intervalo de leitura');
 });
