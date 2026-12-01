@@ -15,6 +15,7 @@ const replayAdapter = require('../telemetry/replay-adapter.cjs');
 const { ensureChannel } = require('../channel-bootstrap.cjs');
 const { createSimulation } = require('../local-runtime.cjs');
 const { createMonitorRuntime } = require('../monitor-runtime.cjs');
+const { rotateJsonl } = require('../walker-monitor-log.cjs');
 const { createRouteStore, loadWalkerProfile } = require('../route-store.cjs');
 const { createCreatureSource } = require('../../tools/creature_bridge.cjs');
 const { createItemSource } = require('../item-source.cjs');
@@ -746,6 +747,11 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
   let lastMonitorSeq = null;
   let lastMonitorTraceSeq = null;
   const monitorLogPath = path.join(root, 'local-data', 'walker-live-monitor.jsonl');
+  if (!smoke && !audit && !liveAudit && !liveChannelAudit && process.env.PKA_WALK_MONITOR !== '0') {
+    try {
+      rotateJsonl(monitorLogPath, { keep: 3 });
+    } catch {}
+  }
   const recordWalkMonitor = (event) => {
     if (smoke || audit || liveAudit || liveChannelAudit || process.env.PKA_WALK_MONITOR === '0') return;
     try {
@@ -801,11 +807,6 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
         trace: freshTrace,
       };
       fs.mkdirSync(path.dirname(monitorLogPath), { recursive: true });
-      try {
-        if (fs.existsSync(monitorLogPath) && fs.statSync(monitorLogPath).size > 2 * 1024 * 1024) {
-          fs.writeFileSync(monitorLogPath, '');
-        }
-      } catch {}
       fs.appendFile(monitorLogPath, JSON.stringify(entry) + '\n', () => {});
     } catch {}
   };
