@@ -207,3 +207,84 @@ test('contrato: hold de curva cobre o proximo despacho (regressao do pillarTrap)
   ]);
   assert.equal(r.buracos, 0, JSON.stringify(r.problemas));
 });
+
+/* ------------------------------------------------------------------------- */
+/* Reancoragem x salto ilegal (medido 2026-12-01)                              */
+/* ------------------------------------------------------------------------- */
+/* O walker reancora na posicao OBSERVADA quando a amostra de 5 s nao casa     */
+/* com um no do corredor: `plausibleRange` volta a [0,0] e a origem do        */
+/* proximo comando fica 1-2 SQM a frente do `expected` anterior. Medido nas    */
+/* 27 rotas reais: 137 de 137 gaps tinham caminho legal de <= 2 SQMs no OTMM.  */
+/* Chamar isso de "salto" inflava o erro e escondia o defeito verdadeiro.      */
+
+test('reancoragem de 1 SQM com caminho legal NAO conta como salto', () => {
+  const comandos = reta(pos(100), 3);
+  /* Terceiro comando reancora em (102,201): 1 SQM ao sul do destino anterior. */
+  comandos[2].de = pos(102, 201);
+  const waypoints = [pos(100), pos(103)].map(p => ({ action: 'walk', param: '', pos: p }));
+  const r = avaliarCaminho(mapaDe(() => true), comandos, waypoints);
+  assert.equal(r.saltos, 0, 'reancoragem legal nao e salto: ' + JSON.stringify(r.problemas));
+  assert.equal(r.reancoragens, 1);
+  assert.ok(!r.problemas.some(p => p.tipo === 'continuidade'));
+});
+
+test('reancoragem de 2 SQMs com caminho legal tambem e reancoragem', () => {
+  const comandos = reta(pos(100), 3);
+  comandos[2].de = pos(102, 202);
+  const waypoints = [pos(100), pos(103)].map(p => ({ action: 'walk', param: '', pos: p }));
+  const r = avaliarCaminho(mapaDe(() => true), comandos, waypoints);
+  assert.equal(r.saltos, 0);
+  assert.equal(r.reancoragens, 1);
+});
+
+test('descontinuidade sem caminho legal continua sendo salto ilegal', () => {
+  /* Terreno livre em todo lugar: (110,200) esta a 9 SQMs e NAO e reancoragem. */
+  const comandos = reta(pos(100), 3);
+  comandos[2].de = pos(110);
+  const waypoints = [pos(100), pos(103)].map(p => ({ action: 'walk', param: '', pos: p }));
+  const r = avaliarCaminho(mapaDe(() => true), comandos, waypoints);
+  assert.equal(r.saltos, 1);
+  assert.equal(r.reancoragens, 0);
+  assert.ok(r.problemas.some(p => p.tipo === 'continuidade'));
+});
+
+test('gap de 2 SQMs com parede no meio NAO e reancoragem (nao ha caminho legal)', () => {
+  const comandos = reta(pos(100), 3);
+  /* Destino anterior (102,200) -> nova origem (104,200), com parede em
+   * (103,200). Nem o caminho reto nem as duas diagonais servem: as duas
+   * tem (103,200) como quina bloqueada. */
+  comandos[2].de = pos(104);
+  const mapa = { tile: p => {
+    if (![p.x, p.y, p.z].every(Number.isInteger)) return null;
+    if (p.x === 103 && p.y === 200) return { ...wall };
+    return { ...free };
+  } };
+  const waypoints = [pos(100), pos(104)].map(p => ({ action: 'walk', param: '', pos: p }));
+  const r = avaliarCaminho(mapa, comandos, waypoints);
+  assert.equal(r.saltos, 1, JSON.stringify(r.problemas));
+  assert.equal(r.reancoragens, 0);
+});
+
+test('buraco antes da borda da janela de 5 s e reancoragem, nao falha', () => {
+  const comandos = [
+    { de: pos(100), direction: 1, destino: pos(101), holdMs: 400, t: 4000 },
+    { de: pos(101), direction: 1, destino: pos(102), holdMs: 400, t: 6000 },
+  ];
+  const waypoints = [pos(100), pos(102)].map(p => ({ action: 'walk', param: '', pos: p }));
+  const r = avaliarCaminho(mapaDe(() => true), comandos, waypoints);
+  assert.equal(r.buracos, 0, 'gap que cruza a amostra nao e buraco de seta');
+  assert.equal(r.buracosJanela, 1);
+});
+
+test('buraco dentro da janela continua sendo buraco real', () => {
+  const comandos = [
+    { de: pos(100), direction: 1, destino: pos(101), holdMs: 400, t: 0 },
+    { de: pos(101), direction: 1, destino: pos(102), holdMs: 400, t: 1200 },
+  ];
+  const waypoints = [pos(100), pos(102)].map(p => ({ action: 'walk', param: '', pos: p }));
+  const r = avaliarCaminho(mapaDe(() => true), comandos, waypoints);
+  assert.equal(r.buracos, 1);
+  assert.equal(r.buracosJanela, 0);
+  /* hold vence em 400, proximo comando em 1200: 800 ms sem tecla. */
+  assert.equal(r.maiorBuraco, 800);
+});

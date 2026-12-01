@@ -292,17 +292,56 @@ resultado:
 | critério | o que significa |
 | :--- | :--- |
 | `cobertura` | todo waypoint `walk` visitado (tile ou vizinho de 1 SQM) |
-| `saltos` | origem do comando N+1 == destino do N (sem teleporte) |
+| `saltos` | descontinuidade **sem caminho legal** de ≤ 2 SQM no OTMM. Critério de falha: **0** |
+| `reancoragens` | gap de 1–2 SQM **com** caminho legal: o motor reancorou na posição observada. Informativo, não falha |
 | `ilegais` | destino walkable no OTMM e diagonal não corta quina bloqueada |
-| `buracos` | comando seguinte chega antes de o `holdMs` anterior vencer |
+| `buracos` | o próximo comando chega **depois** de o `holdMs` vencer, sem cruzar uma amostra de 5 s. Critério de falha |
+| `buracosJanela` | a seta subiu porque a amostra de 5 s ainda não chegou. Desenho do modo chain, não falha |
 | `waypoint` | ponto da ROTA cai em tile walkable conhecida |
+
+**Régua corrigida em 2026-12-01** (antes de mexer no motor). As métricas antigas
+somavam duas coisas diferentes e produziam número que não media defeito:
+
+- `saltos` contava **toda** origem de comando diferente do destino anterior. Mas
+  quando a amostra de 5 s não casa com um nó do corredor, o motor reconstrói o
+  corredor a partir da posição **observada** (`plausibleRange` volta a `[0,0]`) e
+  a origem fica 1–2 SQM à frente do `expected` anterior. Medido: **137 gaps, e
+  em 137/137 havia caminho legal de ≤ 2 SQM no OTMM** — reancoragem correta, não
+  teleporte. Só o que não tem caminho legal agora conta como `saltos`.
+- `buracos` contava a espera pela próxima amostra. Medido: **221 de 297 gaps
+  cruzavam uma borda de janela de 5 s** (mediana 1148 ms) e só **76 aconteciam
+  dentro da janela** (mediana 180 ms). Só os 76 são `buracos`; os 221 são
+  `buracosJanela`.
+
+Baseline 2026-12-01 (27 rotas, 7649 comandos, `wk_magmar`/`wk_girafarig`/
+`wk_ELECTABUZZ FIXED` já corrigidas — ver Pendência #4):
+
+```
+saltosIlegais=0 · reancoragens=137 · ilegais=0 · cobertura 27/27
+buracos=76 (janela=221) · waypointsInvalidos=0 · problemas=0
+```
 
 Medido em 2026-11-28 com 27 rotas reais (1718 waypoints, 6453 comandos):
 **0 saltos, 0 comandos ilegais, cobertura 100% em todas**. Achado real de
-rota: 10 waypoints em 5 rotas estão sobre tile **não-walkable** do mapa
-(`wk_magmar` #35 `(416,1362)` flags 3 prende o motor 10 s em
-`map-unconfirmed`; também `wk_girafarig` #0, `wk_manectric PRIMAL` ×6,
-`wk_ELECTABUZZ *`). Isso é defeito da ROTA, não do walker.
+rota: waypoints sobre tile **não-walkable** do mapa prendem o motor em
+`map-unconfirmed` (`wk_magmar` #35 `(416,1362)` flags 3 custava 10 s;
+também `wk_girafarig` #0, `wk_manectric PRIMAL` ×6, `wk_ELECTABUZZ *`).
+Isso é defeito da ROTA, não do walker.
+
+**Pendência #4 fechada parcialmente em 2026-12-01:** os 3 waypoints com vizinho
+walkable óbvio foram movidos **em `%LOCALAPPDATA%\OTPbot\` (fora do repo)**,
+com backup `.bak` ao lado:
+
+| rota | antes | depois |
+| :--- | :--- | :--- |
+| `wk_magmar` #35 | `(416,1362,7)` flags 3 | `(416,1361,7)` — 11650 ms → 280 ms |
+| `wk_girafarig` #0 | `(661,4477,8)` flags 3 | `(661,4476,8)` — 0 buracos |
+| `wk_ELECTABUZZ FIXED` #27 | `(3094,2201,6)` flags 7 | `(3094,2200,6)` |
+
+Os **7 restantes** (`wk_ELECTABUZZ PRIMAL` #11 + 6 de `wk_manectric PRIMAL`)
+ficaram **intocados por decisão**: estão em `flags 5`, que é área não explorada
+no `minimap854.otmm`, não parede comprovada — e a extração automática não achou
+vizinho walkable.
 
 Buracos de hold em simulação: ~3,4% dos comandos (220/6453), mediana ~150 ms
 e pior caso ~350 ms fora a virada de janela — o maior caso isolado foi

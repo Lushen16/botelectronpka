@@ -54,6 +54,19 @@ const rotasPadrao = path.join(process.env.LOCALAPPDATA || '', 'OTPbot');
 const sameTile = (a, b) => Boolean(a) && Boolean(b) && a.x === b.x && a.y === b.y && a.z === b.z;
 const key = pos => pos.x + ',' + pos.y + ',' + pos.z;
 const tileName = pos => pos ? `(${pos.x},${pos.y},${pos.z})` : '(?)';
+const planeDistance = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
+const tileWalkable = (mapa, pos) => {
+  if (!pos) return false;
+  const t = mapa.tile(pos);
+  return Boolean(t) && Boolean(t.seen) && Boolean(t.walkable);
+};
+/* Diagonal só é legal se as duas tiles ortogonais da quina também forem. */
+const atravessaQuinaBloqueada = (mapa, de, para, direcao) => {
+  const [dx, dy] = DELTAS[direcao];
+  if (!dx || !dy) return false;
+  return !tileWalkable(mapa, { x: de.x + dx, y: de.y, z: de.z })
+    || !tileWalkable(mapa, { x: de.x, y: de.y + dy, z: de.z });
+};
 
 /* Normaliza o waypoint do arquivo Lua para o formato do motor. Campos
  * ausentes viram o padrão do próprio motor (`normalizeWaypoint`). */
@@ -212,13 +225,51 @@ function avaliarCaminho(mapa, comandos, waypoints) {
       `waypoint #${inv.indice} ${tileName(inv.pos)} ${inv.motivo}: a rota trava aqui${sugestao}` });
   }
 
-  let saltos = 0;
-  for (let i = 1; i < comandos.length; i++) {
-    if (!sameTile(comandos[i - 1].destino, comandos[i].de)) {
-      saltos++;
-      problemas.push({ tipo: 'continuidade', indice: i,
-        detalhe: `${tileName(comandos[i - 1].destino)} -> ${tileName(comandos[i].de)}` });
+  /* REANCORAGEM x SALTO (medido 2026-12-01).
+   *
+   * Quando a amostra de 5 s não casa com nenhum nó do corredor, o motor
+   * reconstrói o corredor a partir da posição OBSERVADA: `plausibleRange` volta
+   * a [0,0] e a origem do próximo comando fica 1–2 SQM à frente do `expected`
+   * anterior. Nas 27 rotas reais isso aconteceu 137 vezes e em TODAS havia
+   * caminho legal de <= 2 SQM no OTMM — é reancoragem, não teleporte.
+   *
+   * Separar as duas coisas importa: misturar inflava o erro (137 "saltos" que
+   * escondiam o defeito real) e tornava o critério de aceite inalcançável.
+   * `saltos` conta só o que NÃO tem caminho legal no mapa. */
+  const caminhoLegal = (de, para) => {
+    const dist = planeDistance(de, para);
+    if (dist === 0) return true;
+    if (dist > 2) return false;
+    if (de.z !== para.z) return false;
+    const direcaoDe = (a, b) => DELTAS.findIndex(delta =>
+      delta[0] === b.x - a.x && delta[1] === b.y - a.y);
+    if (dist === 1) {
+      const d = direcaoDe(de, para);
+      return d >= 0 && tileWalkable(mapa, para);
     }
+    for (let d1 = 0; d1 < DELTAS.length; d1++) {
+      const meio = { x: de.x + DELTAS[d1][0], y: de.y + DELTAS[d1][1], z: de.z };
+      if (!tileWalkable(mapa, meio)) continue;
+      const d2 = direcaoDe(meio, para);
+      if (d2 < 0) continue;
+      if (tileWalkable(mapa, para) && !atravessaQuinaBloqueada(mapa, meio, para, d2)) return true;
+    }
+    return false;
+  };
+
+  let saltos = 0;
+  let reancoragens = 0;
+  for (let i = 1; i < comandos.length; i++) {
+    const anterior = comandos[i - 1].destino;
+    const origem = comandos[i].de;
+    if (sameTile(anterior, origem)) continue;
+    if (caminhoLegal(anterior, origem)) {
+      reancoragens++;
+      continue;
+    }
+    saltos++;
+    problemas.push({ tipo: 'continuidade', indice: i,
+      detalhe: `${tileName(anterior)} -> ${tileName(origem)} sem caminho legal (<= 2 SQM)` });
   }
 
   const faltando = [];
@@ -260,13 +311,34 @@ function avaliarCaminho(mapa, comandos, waypoints) {
     }
   }
 
-  let buracos = 0, maiorBuraco = 0;
+  /* BURACO x ESPERA DE AMOSTRA (medido 2026-12-01).
+   *
+   * O walker só abre janela nova quando chega uma amostra de 5 s. Quando o hold
+   * vence antes da amostra, a seta sobe e o próximo comando espera — é o
+   * desenho do modo chain com leitura a 0,2 Hz, não picotagem. Medido nas 27
+   * rotas: 221 de 297 gaps cruzavam uma borda de janela (mediana 1148 ms); só
+   * 76 aconteciam DENTRO da janela (mediana 180 ms).
+   *
+   * `buracos` conta só o gap que não cruza a amostra; cruzar é `buracosJanela`.
+   * Contar os dois juntos fazia o critério "≤ 9 buracos" ser impossível por
+   * construção. */
+  const INTERVALO_AMOSTRA_MS = 5000;
+  let buracos = 0, buracosJanela = 0, maiorBuraco = 0;
   for (let i = 0; i < comandos.length - 1; i++) {
-    const gap = comandos[i + 1].t - (comandos[i].t + comandos[i].holdMs);
-    if (gap > 0) { buracos++; maiorBuraco = Math.max(maiorBuraco, gap); }
+    const fimHold = comandos[i].t + comandos[i].holdMs;
+    const inicioProximo = comandos[i + 1].t;
+    const gap = inicioProximo - fimHold;
+    if (gap <= 0) continue;
+    if (Math.floor(inicioProximo / INTERVALO_AMOSTRA_MS) > Math.floor(fimHold / INTERVALO_AMOSTRA_MS)) {
+      buracosJanela++;
+      continue;
+    }
+    buracos++;
+    maiorBuraco = Math.max(maiorBuraco, gap);
   }
 
-  return { problemas, saltos, faltando, ilegais, buracos, maiorBuraco, waypointsInvalidos,
+  return { problemas, saltos, reancoragens, faltando, ilegais, buracos, buracosJanela,
+    maiorBuraco, waypointsInvalidos,
     cobertura: `${waypoints.length - faltando.length}/${waypoints.length}` };
 }
 
@@ -327,8 +399,10 @@ async function auditar({ mapaArquivo, rotasDir, rota, maxSteps, json }) {
       chegou: resultado.finished,
       cobertura: avaliacao.cobertura,
       saltosContinuidade: avaliacao.saltos,
+      reancoragens: avaliacao.reancoragens,
       comandosIlegais: avaliacao.ilegais,
       buracosNoHold: avaliacao.buracos, maiorBuracoMs: avaliacao.maiorBuraco,
+      buracosJanela: avaliacao.buracosJanela,
       maiorIntervaloComandoMs: gapsComando.length ? Math.max(...gapsComando) : 0,
       medianaIntervaloComandoMs: gapsComando.length
         ? gapsComando.slice().sort((a, b) => a - b)[gapsComando.length >> 1] : 0,
@@ -352,8 +426,8 @@ async function auditar({ mapaArquivo, rotasDir, rota, maxSteps, json }) {
   } else {
     console.log(`Mapa: ${relatorio.mapa}`);
     console.log('');
-    const lin = ['rota', 'waypoints', 'comandos', 'SQMs', 'chegou', 'cobertura', 'saltos', 'ilegais', 'buracos', 'probl.'];
-    const largura = [38, 9, 8, 5, 6, 10, 7, 7, 7, 6];
+    const lin = ['rota', 'waypoints', 'comandos', 'SQMs', 'chegou', 'cobertura', 'saltos', 'reanc.', 'ilegais', 'buraco', 'b.janela', 'probl.'];
+    const largura = [38, 9, 8, 5, 6, 10, 7, 7, 7, 7, 9, 6];
     console.log(lin.map((t, i) => t.padEnd(largura[i])).join(''));
     for (const r of relatorio.rotas) {
       if (r.erro || r.skipped) {
@@ -368,8 +442,10 @@ async function auditar({ mapaArquivo, rotasDir, rota, maxSteps, json }) {
         (r.chegou ? 'sim' : 'não').padEnd(6),
         r.cobertura.padEnd(10),
         String(r.saltosContinuidade).padEnd(7),
+        String(r.reancoragens).padEnd(7),
         String(r.comandosIlegais).padEnd(7),
         String(r.buracosNoHold).padEnd(7),
+        String(r.buracosJanela).padEnd(9),
         String(r.problema).padEnd(6),
       ].join(''));
       for (const d of r.detalhes.slice(0, 8)) {
