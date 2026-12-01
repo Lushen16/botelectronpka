@@ -1169,3 +1169,113 @@ test('janela de projecao usa o intervalo REAL da telemetria, nao 5000 fixo', asy
   assert.notEqual(s.runtime.automation.walker.chainDiagnostics.executionState, 'INTERROMPIDO',
     'o chain nao pode ser desligado por causa do intervalo de leitura');
 });
+
+test('janelas limpas a 400 ms (sf=0) desarmam pillarTrapAhead sem derreter cardinalStepMs', async t => {
+  const comandos = [];
+  const wallTiles = new Set(['102,110,7', '102,111,7']);
+  const s = await setup(t, {
+    tile: ({ x, y, z }) => (wallTiles.has(`${x},${y},${z}`) ? wall : free),
+    config: {
+      walker: {
+        loop: false,
+        stepIntervalMs: 400,
+        continuousInput: true,
+        waypoints: [
+          { action: 'walk', param: '', pos: pos(100, 100) },
+          { action: 'walk', param: '', pos: pos(112, 100) },
+          { action: 'walk', param: '', pos: pos(112, 105) },
+          { action: 'walk', param: '', pos: pos(100, 105) },
+          { action: 'walk', param: '', pos: pos(100, 110) },
+          { action: 'walk', param: '', pos: pos(101, 110) },
+          { action: 'walk', param: '', pos: pos(101, 115) },
+        ],
+      },
+    },
+    sink: {
+      stepAsync(dir, _guard, holdMs) {
+        comandos.push({ t: s.runtime.now?.() ?? 0, dir, holdMs: holdMs || 0 });
+        return { accepted: true, heldDirection: holdMs ? dir : undefined };
+      },
+      releaseWalk() { return true; },
+    },
+  });
+  let world = pos(100, 100);
+  let seq = 1;
+  s.publish(seq, 10000, { ...world });
+  let lastS = 10000;
+  let curveHold = null;
+  for (let ms = 10040; ms <= 45000; ms += 40) {
+    s.setNow(ms);
+    const antes = comandos.length;
+    const res = await s.runtime.tick();
+    if (comandos.length > antes && res?.walk?.expected) {
+      const cmd = comandos.at(-1);
+      cmd.t = ms;
+      if (world.x === 100 && world.y === 110 && cmd.dir === 1) {
+        curveHold = cmd.holdMs;
+      }
+      world = { ...res.walk.expected };
+    }
+    if (ms - lastS >= 5000) {
+      lastS = ms;
+      s.publish(++seq, ms, { ...world });
+    }
+    if (s.runtime.automation.walker.state.finished) break;
+  }
+  const timing = s.runtime.state.walker.timing;
+  assert.ok(timing.cardinalStepMs >= 220,
+    'cardinalStepMs respeita pisoCadencia: ' + timing.cardinalStepMs);
+  assert.ok(curveHold !== null && curveHold > 220,
+    'apos janelas limpas a 400 ms, pillarTrapAhead devia desarmar na curva (holdMs=' + curveHold + ')');
+});
+
+test('cliente mais rapido que 400 ms (~280 ms) continua convergindo para baixo sem travar no piso de 400 ms', async t => {
+  const comandos = [];
+  const s = await setup(t, {
+    config: {
+      walker: {
+        loop: true,
+        waypoints: [
+          { action: 'walk', param: '', pos: pos(100, 100) },
+          { action: 'walk', param: '', pos: pos(118, 100) },
+          { action: 'walk', param: '', pos: pos(118, 118) },
+          { action: 'walk', param: '', pos: pos(100, 118) },
+        ],
+      },
+    },
+    sink: {
+      stepAsync(dir, _guard, holdMs) {
+        comandos.push({ dir, holdMs: holdMs || 0 });
+        return { accepted: true, heldDirection: holdMs ? dir : undefined };
+      },
+      releaseWalk() { return true; },
+    },
+  });
+  let world = pos(100, 100);
+  let tecla = null;
+  let venceEm = -Infinity;
+  let proximo = 10000;
+  let seq = 1;
+  s.publish(seq, 10000, { ...world });
+  for (let ms = 10040; ms <= 35000; ms += 40) {
+    s.setNow(ms);
+    const antes = comandos.length;
+    await s.runtime.tick();
+    if (comandos.length > antes) {
+      const cmd = comandos.at(-1);
+      tecla = cmd.holdMs > 0 ? cmd.dir : null;
+      venceEm = cmd.holdMs > 0 ? ms + cmd.holdMs : -Infinity;
+    }
+    if (tecla !== null && ms >= venceEm) tecla = null;
+    if (tecla !== null && ms >= proximo) {
+      world = { x: world.x + deltas[tecla][0], y: world.y + deltas[tecla][1], z: 7 };
+      proximo = ms + (tecla < 4 ? 280 : 540);
+    }
+    if (ms % 5000 === 0) {
+      s.publish(++seq, ms, { ...world });
+    }
+  }
+  const timing = s.runtime.state.walker.timing;
+  assert.ok(timing.cardinalStepMs <= 340,
+    'cliente 280 ms precisa convergir abaixo de 340 ms sem travar em 400: ' + timing.cardinalStepMs);
+});

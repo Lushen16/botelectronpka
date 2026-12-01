@@ -249,6 +249,7 @@ function createWalkerEngine(config, options = {}) {
   let suspectEdge = null;
   const timingHistory = { cardinalStepMs: [], diagonalStepMs: [] };
   let cardinalOnlyStreak = 0;
+  let confirmedCardWindows = 0;
   let chainWindow = null;
   let chainProposal = null;
   let chainNextAt = -Infinity;
@@ -635,6 +636,9 @@ function createWalkerEngine(config, options = {}) {
       const diagSlice = nodesSlice.filter(n => n.mode === 'diagonalStepMs');
       const cardUnits = nodesSlice.filter(n => n.mode === 'cardinalStepMs').reduce((s, n) => s + (n.terrainFactor || 1), 0);
       const diagUnits = diagSlice.reduce((s, n) => s + (n.terrainFactor || 1), 0);
+      if (onCorridor && matchedNode.occ >= plannedOcc && shortfallSteps <= 0 && cardUnits >= 1 && win.steps.length >= 2) {
+        confirmedCardWindows += 1;
+      }
       const canMixedSlow = (onCorridor || offsetDirs.length <= 2) && shortfallSteps >= 2 && (diagUnits >= 1 || cardUnits >= 4);
       const canMixedLagged = onCorridor && shortfallSteps === 1;
       const canMixedFast = shortfallSteps < 0 && cardUnits + diagUnits >= 7
@@ -753,6 +757,7 @@ function createWalkerEngine(config, options = {}) {
 
     const confirmedAll = onCorridor && matchedNode.occ >= plannedOcc && win.steps.length >= 2;
     if (confirmedAll) {
+      if (modo === 'cardinalStepMs') confirmedCardWindows += 1;
       if (shortfallSteps < 0 && elapsed < unidades * timing[modo] * 0.88) {
         const fastTarget = Math.max(modoFloor, timing[modo] * 0.94);
         timing[modo] = fastTarget;
@@ -1080,6 +1085,7 @@ function createWalkerEngine(config, options = {}) {
       Object.assign(timing, timingInicial);
       timingHistory.cardinalStepMs.length = 0;
       timingHistory.diagonalStepMs.length = 0;
+      confirmedCardWindows = 0;
       for (const modo of Object.keys(sequenciaLimpa)) {
         sequenciaLimpa[modo] = 0;
         pisoCalibrado[modo] = null;
@@ -1643,7 +1649,9 @@ function createWalkerEngine(config, options = {}) {
         const overPos = stepPos(target, move);
         const cornerStepPos = (overPos && nextCornerNode) ? stepPos(overPos, nextCornerNode.dir) : null;
         const pillarTrapAhead = tempoAteBarreira === duracao
+          && modo === 'cardinalStepMs'
           && timingHistory.cardinalStepMs.length === 0
+          && confirmedCardWindows < 2
           && nextCornerNode && overPos
           && (!planner.canStepKnown(overPos, nextCornerNode.dir)
             || (cornerStepPos && !planner.canStepKnown(cornerStepPos, nextCornerNode.dir)));
