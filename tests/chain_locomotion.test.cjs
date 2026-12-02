@@ -1279,3 +1279,98 @@ test('cliente mais rapido que 400 ms (~280 ms) continua convergindo para baixo s
   assert.ok(timing.cardinalStepMs <= 340,
     'cliente 280 ms precisa convergir abaixo de 340 ms sem travar em 400: ' + timing.cardinalStepMs);
 });
+
+/* ---------------------------------------------------------------------------
+ * BUG #1 (REVISAO_WALKER_2026-12-01 + captura real seq 45..143)
+ *
+ * Fixtures extraidas diretamente de `local-data/walker-live-monitor.jsonl`
+ * (`seq 54..56`, `seq 121..122`, `seq 141..142`) e `settings.json`.
+ * --------------------------------------------------------------------------- */
+const LIVE_ROUTE_LOOP = [
+  [2959, 2297], [2954, 2301], [2953, 2305], [2954, 2310], [2957, 2314],
+  [2961, 2315], [2967, 2314], [2970, 2311], [2971, 2305], [2968, 2301], [2964, 2298],
+].map(([x, y]) => ({ action: 'walk', param: '', pos: pos(x, y) }));
+
+test('Bug #1 fixture real (seq 121->122): ao cruzar a transversal de wp[4] em curva, avanca para wp[5] sem stay', async t => {
+  const s = await setup(t, { config: { walker: { loop: true, startNearestWaypoint: true, waypoints: LIVE_ROUTE_LOOP } } });
+  s.publish(1, 10000, pos(2954, 2310));
+  await s.drive(10000, 15000);
+  s.publish(2, 15000, pos(2954, 2309));
+  await s.drive(15000, 20000);
+  assert.equal(s.runtime.automation.walker.state.index, 4);
+  s.publish(3, 20000, pos(2955, 2316));
+  await s.at(20000);
+  assert.equal(s.runtime.automation.walker.state.index, 5,
+    'cursor congelou no wp[4] (seq 122): index=' + s.runtime.automation.walker.state.index);
+  assert.notEqual(s.runtime.state.walker.trace.at(-1)?.cursorEvent, 'stay');
+  const retomada = await s.at(20400);
+  assert.ok(retomada.walk.expected.x > 2955, 'deve seguir rumo a wp[5]=(2961,2315)');
+});
+
+test('Bug #1 fixture real (seq 141->142): desvio lateral em curva cardinal nao infla cardinalStepMs', async t => {
+  const s = await setup(t, {
+    config: {
+      walker: {
+        loop: false,
+        stepIntervalMs: 330,
+        continuousInput: true,
+        waypoints: [
+          { action: 'walk', param: '', pos: pos(2967, 2314) },
+          { action: 'walk', param: '', pos: pos(2970, 2314) },
+          { action: 'walk', param: '', pos: pos(2970, 2305) },
+        ],
+      },
+    },
+    sink: {
+      stepAsync() { return { accepted: true }; },
+      releaseWalk() { return true; },
+    },
+  });
+  s.publish(1, 10000, pos(2967, 2314));
+  await s.drive(10000, 15000);
+  const cardAntes = s.runtime.state.walker.timing.cardinalStepMs;
+  s.publish(2, 15000, pos(2972, 2314));
+  await s.at(15000);
+  assert.ok(s.runtime.state.walker.timing.cardinalStepMs <= cardAntes + 15,
+    'cardinalStepMs nao pode inflar falsamente em curva lateral: ' + s.runtime.state.walker.timing.cardinalStepMs);
+  const retomada = await s.at(15400);
+  assert.ok(retomada.walk.expected.y < 2314, 'deve subir rumo a (2970,2305)');
+});
+
+test('Bug #1 fixture real (seq 54->56): ao atingir a transversal de wp[3] com desvio lateral, avanca para wp[4] sem off-corridor', async t => {
+  const s = await setup(t, { config: { walker: { loop: true, startNearestWaypoint: true, waypoints: LIVE_ROUTE_LOOP } } });
+  s.publish(1, 10000, pos(2954, 2307));
+  await s.drive(10000, 15000);
+  s.publish(2, 15000, pos(2955, 2307));
+  await s.drive(15000, 20000);
+  s.publish(3, 20000, pos(2951, 2310));
+  await s.at(20000);
+  assert.equal(s.runtime.automation.walker.state.index, 4,
+    'cursor congelou em off-corridor no wp[3] (seq 56): index=' + s.runtime.automation.walker.state.index);
+});
+
+test('Bug #1 guarda: waypoints de acao obrigatoria nunca sao pulados por avanco transversal', async t => {
+  for (const action of ['stairs', 'box', 'safespot']) {
+    const s = await setup(t, {
+      config: {
+        walker: {
+          loop: false,
+          waypoints: [
+            { action: 'walk', param: '', pos: pos(100, 100) },
+            { action, param: '', pos: pos(125, 100) },
+            { action: 'walk', param: '', pos: pos(135, 100) },
+          ],
+        },
+      },
+    });
+    s.publish(1, 10000, pos(100, 100));
+    await s.drive(10000, 15000);
+    s.publish(2, 15000, pos(106, 100));
+    await s.drive(15000, 17000);
+    assert.equal(s.runtime.automation.walker.state.index, 1);
+    s.publish(3, 20000, pos(128, 102));
+    await s.at(20000);
+    assert.equal(s.runtime.automation.walker.state.index, 1,
+      'waypoint obrigatorio (' + action + ') foi pulado indevidamente!');
+  }
+});

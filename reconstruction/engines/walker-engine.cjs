@@ -625,6 +625,7 @@ function createWalkerEngine(config, options = {}) {
     const lastStep = win.steps.at(-1);
     const plannedOcc = lastStep?.occ ?? win.originOcc;
     const shortfallSteps = plannedOcc - matchedNode.occ;
+    if (!onCorridor && shortfallSteps >= 6 && matchedNode.occ - win.originOcc <= 3) return;
 
     // Caso misto:
     // 1) Se base cardinal já foi observada e há >= 2 diagonais ou 1+ com atraso claro, calibra a diagonal.
@@ -1174,7 +1175,7 @@ function createWalkerEngine(config, options = {}) {
             commonAbs = absCursor;
           }
         }
-        // 2) Se sample já cruzou a transversal do waypoint comum e avançou rumo ao próximo, segue adiante.
+        // 2) Se sample já cruzou a transversal do waypoint comum (inclusive por fora de curva), segue adiante.
         const wpIdx = publicIndexFromAbs(commonAbs);
         const curWp = waypoints[wpIdx];
         const nextAbs = commonAbs + 1;
@@ -1189,7 +1190,8 @@ function createWalkerEngine(config, options = {}) {
               + (nextWp.pos.y - curWp.pos.y) * (sample.position.y - curWp.pos.y) > 0;
             const sqSample = (sample.position.x - nextWp.pos.x) ** 2 + (sample.position.y - nextWp.pos.y) ** 2;
             const sqWp = (curWp.pos.x - nextWp.pos.x) ** 2 + (curWp.pos.y - nextWp.pos.y) ** 2;
-            if (pastTransverse && towardNext && sqSample < sqWp) {
+            const passedCurveOutside = planeDistance(sample.position, curWp.pos) <= 3 && !sameTile(sample.position, prevAnchor);
+            if (pastTransverse && ((towardNext && sqSample < sqWp) || passedCurveOutside)) {
               commonAbs = Math.max(commonAbs, commonAbs + 1);
             }
           }
@@ -1225,13 +1227,34 @@ function createWalkerEngine(config, options = {}) {
         }
       }
       if (bestReconn) {
-        const minFutureAbs = bestReconn.node.occ > 0 ? nodes[bestReconn.node.occ - 1].completedAbs : absCursor;
+        let minFutureAbs = bestReconn.node.occ > 0 ? nodes[bestReconn.node.occ - 1].completedAbs : absCursor;
+        const curWp = waypoints[publicIndexFromAbs(minFutureAbs)];
+        const nextWp = (loop || minFutureAbs + 1 < waypoints.length) ? waypoints[publicIndexFromAbs(minFutureAbs + 1)] : null;
+        if (curWp?.action === 'walk' && nextWp?.action === 'walk' && nextWp.pos.z === sample.position.z
+            && !sameTile(curWp.pos, nextWp.pos) && !sameTile(win.origin, curWp.pos)
+            && !isUturnWaypoint(win.origin, curWp.pos, nextWp.pos)
+            && dotVec(win.origin, curWp.pos, sample.position) >= 0
+            && planeDistance(sample.position, curWp.pos) <= 3) {
+          minFutureAbs += 1;
+        }
         if (minFutureAbs > absCursor) syncAbsCursor(minFutureAbs);
         else cursorEvent = 'off-corridor';
         confirmedOcc = bestReconn.occ;
         plausibleRange = [bestReconn.occ, bestReconn.occ];
       } else {
-        cursorEvent = 'off-corridor';
+        let nextWalkAbs = absCursor;
+        const curWp = waypoints[publicIndexFromAbs(absCursor)];
+        const nextWp = (loop || absCursor + 1 < waypoints.length) ? waypoints[publicIndexFromAbs(absCursor + 1)] : null;
+        if (curWp?.action === 'walk' && nextWp?.action === 'walk' && nextWp.pos.z === sample.position.z
+            && !sameTile(curWp.pos, nextWp.pos) && !sameTile(win.origin, curWp.pos)
+            && !isUturnWaypoint(win.origin, curWp.pos, nextWp.pos)
+            && dotVec(win.origin, curWp.pos, sample.position) >= 0
+            && planeDistance(sample.position, curWp.pos) <= 3) {
+          nextWalkAbs = absCursor + 1;
+          syncAbsCursor(nextWalkAbs);
+        } else {
+          cursorEvent = 'off-corridor';
+        }
         corridor = null;
       }
       motivo = 'diverged';
