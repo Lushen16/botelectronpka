@@ -426,7 +426,8 @@ def dispatch(args, windows=None):
         hwnd = find_window(user, args.pid, callback_type)
         title, width, height = window_details(user, hwnd, args.pid)
         result.update(hwnd=hex(hwnd), title=title, width=width, height=height,
-                      foreground=user.GetForegroundWindow() == hwnd)
+                      foreground=user.GetForegroundWindow() == hwnd,
+                      minimized=bool(hasattr(user, 'IsIconic') and user.IsIconic(hwnd)))
         if args.direction is not None:
             pairs, extended = movement_keys(args.direction)
             messages = [key_messages(vk, scan, extended) for vk, scan in pairs]
@@ -568,6 +569,7 @@ class HeldArrow:
                 validate_process(self.kernel, self.pid)
                 hwnd = find_window(self.user, self.pid, self.callback)
                 window_details(self.user, hwnd, self.pid)
+                result['minimized'] = bool(hasattr(self.user, 'IsIconic') and self.user.IsIconic(hwnd))
                 specs = self._specs(direction)
                 manter = set()
                 if self.held is not None and self.held[0] == hwnd:

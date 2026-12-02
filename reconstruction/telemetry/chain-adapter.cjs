@@ -107,7 +107,8 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
           : sink.step(Number(parameter)));
         if (result.cancelled) return { status: 0, delivered: false, cancelled: true };
         if (result.busy || result.transient) {
-          return { status: 0, delivered: false, transient: true, error: result.error };
+          return { status: 0, delivered: false, transient: true, error: result.error,
+            ...(typeof result.minimized === 'boolean' ? { minimized: result.minimized } : {}) };
         }
         if (!result.accepted) {
           const error = Error(result.error || 'walk rejeitado');
@@ -115,6 +116,7 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
           throw error;
         }
         return { status: 0, delivered: true, transport: 'PostMessageW', queuedAtMs: result.queuedAtMs,
+          ...(typeof result.minimized === 'boolean' ? { minimized: result.minimized } : {}),
           ...(Number.isInteger(result.heldDirection) ? { heldDirection: result.heldDirection } : {}),
           ...(Number.isFinite(result.startedAtMs) ? { startedAtMs: result.startedAtMs, requestedAtMs: result.requestedAtMs } : {}) };
       }

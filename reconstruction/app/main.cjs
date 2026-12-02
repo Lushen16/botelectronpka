@@ -804,6 +804,8 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
         wildCount: engineRuntime?.last?.wildCount ?? null,
         timing: rtState.walker?.timing || null,
         obstacles: rtState.walker?.obstacles?.length ?? 0,
+        minimized: rtState.walker?.windowMinimized ?? null,
+        sinkError: rtState.walker?.sinkError ?? engineRuntime?.last?.faults?.[0]?.error ?? null,
         trace: freshTrace,
       };
       fs.mkdirSync(path.dirname(monitorLogPath), { recursive: true });

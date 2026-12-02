@@ -1374,3 +1374,110 @@ test('Bug #1 guarda: waypoints de acao obrigatoria nunca sao pulados por avanco 
       'waypoint obrigatorio (' + action + ') foi pulado indevidamente!');
   }
 });
+
+/* ---------------------------------------------------------------------------
+ * JOGO MINIMIZADO (IsIconic) + TELEMETRIA DE SINK
+ *
+ * Janela minimizada sofre throttling no OTClient/DirectX: nao pode inflar
+ * `cardinalStepMs` nem promover `suspectEdge` a `obstacle`, e precisa resetar
+ * `windowMinimized` / `sinkError` ao restaurar ou ter envio bem-sucedido.
+ * --------------------------------------------------------------------------- */
+
+test('minimizado (a): janela com ack.minimized=true e shortfall alto nao infla cardinalStepMs', async t => {
+  const s = await setup(t, {
+    config: { walker: { loop: false, stepIntervalMs: 400, continuousInput: true, waypoints: [point(140)] } },
+    sink: {
+      stepAsync() { return { accepted: true, minimized: true }; },
+      releaseWalk() { return true; },
+    },
+  });
+  s.publish(1, 10000, pos(100));
+  await s.drive(10000, 15000);
+  const cardAntes = s.runtime.state.walker.timing.cardinalStepMs;
+  // Cliente andou apenas 4 de ~11 passos (estilo seq 50: sf=7)
+  s.publish(2, 15000, pos(104));
+  await s.at(15000);
+  assert.equal(s.runtime.state.walker.windowMinimized, true);
+  assert.equal(s.runtime.state.walker.timing.cardinalStepMs, cardAntes,
+    'janela minimizada nao pode inflar cardinalStepMs: ' + s.runtime.state.walker.timing.cardinalStepMs);
+});
+
+test('minimizado (b): janela com ack.minimized=true e personagem parado nao promove suspectEdge a obstacle', async t => {
+  const s = await setup(t, {
+    config: { walker: { loop: false, stepIntervalMs: 400, continuousInput: true, waypoints: [point(120)] } },
+    sink: {
+      stepAsync() { return { accepted: true, minimized: true }; },
+      releaseWalk() { return true; },
+    },
+  });
+  s.publish(1, 10000, pos(100));
+  await s.drive(10000, 15000);
+  s.publish(2, 15000, pos(100));
+  await s.drive(15000, 20000);
+  s.publish(3, 20000, pos(100));
+  await s.at(20000);
+  assert.equal(s.runtime.state.walker.obstacles.length, 0,
+    'janela minimizada nao pode promover parado a obstacle');
+});
+
+test('minimizado (c): restaurar janela (minimized=false) limpa windowMinimized e retoma calibracao normal', async t => {
+  let minimized = true;
+  const s = await setup(t, {
+    config: { walker: { loop: false, stepIntervalMs: 400, continuousInput: true, waypoints: [point(140)] } },
+    sink: {
+      stepAsync() { return { accepted: true, minimized }; },
+      releaseWalk() { return true; },
+    },
+  });
+  s.publish(1, 10000, pos(100));
+  await s.drive(10000, 15000);
+  assert.equal(s.runtime.state.walker.windowMinimized, true);
+  minimized = false;
+  s.publish(2, 15000, pos(104));
+  await s.drive(15000, 20000);
+  assert.equal(s.runtime.state.walker.windowMinimized, false,
+    'windowMinimized deve voltar a false ao restaurar a janela');
+  s.publish(3, 20000, pos(108));
+  await s.at(20000);
+  assert.ok(s.runtime.state.walker.timing.cardinalStepMs > 400,
+    'apos restaurar janela, calibracao normal deve voltar a atuar: ' + s.runtime.state.walker.timing.cardinalStepMs);
+});
+
+test('minimizado (d): input-sink e chain-adapter propagam minimized e limpam sinkError apos sucesso', async t => {
+  let failOnce = true;
+  let minimized = true;
+  const s = await setup(t, {
+    config: { walker: { loop: false, stepIntervalMs: 400, continuousInput: true, waypoints: [point(120)] } },
+    sink: {
+      stepAsync() {
+        if (failOnce) {
+          failOnce = false;
+          return { accepted: false, transient: true, error: 'Janela ocupada no envio', minimized: true };
+        }
+        return { accepted: true, minimized };
+      },
+      releaseWalk() { return true; },
+    },
+  });
+  s.publish(1, 10000, pos(100));
+  await s.at(10000);
+  assert.equal(s.runtime.state.walker.sinkError, 'Janela ocupada no envio');
+  assert.equal(s.runtime.state.walker.windowMinimized, true);
+  s.publish(2, 15000, pos(100));
+  await s.at(15000);
+  assert.equal(s.runtime.state.walker.sinkError, null,
+    'sinkError deve limpar para null apos envio bem-sucedido');
+  assert.equal(s.runtime.state.walker.windowMinimized, true);
+
+  // Confirma tambem que createLiveSink preserva `minimized` em respostas do worker Python
+  const liveSink = createLiveSink({
+    pid: 1234,
+    persistent: false,
+    execFileImpl: (_exe, _args, _opts, cb) => cb(null, JSON.stringify({
+      success: true, transport: 'PostMessageW', eventsSent: 2, minimized: true,
+    }), ''),
+  });
+  const res = await liveSink.stepAsync(1);
+  assert.equal(res.accepted, true);
+  assert.equal(res.minimized, true);
+});

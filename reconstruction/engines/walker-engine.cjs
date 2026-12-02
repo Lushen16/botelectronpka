@@ -250,6 +250,8 @@ function createWalkerEngine(config, options = {}) {
   const timingHistory = { cardinalStepMs: [], diagonalStepMs: [] };
   let cardinalOnlyStreak = 0;
   let confirmedCardWindows = 0;
+  let windowMinimized = false;
+  let sinkError = null;
   let chainWindow = null;
   let chainProposal = null;
   let chainNextAt = -Infinity;
@@ -1281,7 +1283,7 @@ function createWalkerEngine(config, options = {}) {
       }
     }
 
-    if (stalledEdge) {
+    if (stalledEdge && !win.minimized) {
       const mesmoSuspeito = suspectEdge && sameTile(suspectEdge.from, stalledEdge.from)
         && sameTile(suspectEdge.to, stalledEdge.to) && suspectEdge.windowSeq < win.seq;
       if (mesmoSuspeito) {
@@ -1297,12 +1299,12 @@ function createWalkerEngine(config, options = {}) {
       } else {
         suspectEdge = { from: { ...stalledEdge.from }, to: { ...stalledEdge.to }, windowSeq: win.seq };
       }
-    } else if (!naOrigem) {
+    } else if (!naOrigem || win.minimized) {
       suspectEdge = null;
     }
 
-    // 3. Calibração honesta sobre observação posterior elegível.
-    if (win.hold !== 'sample-expired' && !bloqueio) {
+    // 3. Calibração honesta sobre observação posterior elegível (ignora janela minimizada).
+    if (win.hold !== 'sample-expired' && !bloqueio && !win.minimized) {
       calibrarCorredor(win, matchedNode, sample.position, sampledAtMs, bloqueio, matchedOffsetDirs);
     }
 
@@ -1429,6 +1431,7 @@ function createWalkerEngine(config, options = {}) {
       steps,
       herdados,
       hold: null,
+      minimized: false,
     };
     return true;
   }
@@ -1728,17 +1731,23 @@ function createWalkerEngine(config, options = {}) {
     const { gen, window, ...step } = chainProposal;
     chainProposal = null;
     if (gen !== inputGen) return; // Descarta ACK tardio de geração já invalidada.
+    if (typeof ack?.minimized === 'boolean') {
+      windowMinimized = ack.minimized;
+      if (ack.minimized && window) window.minimized = true;
+    }
     if (accepted === null) {
       inputLog.push({ gen, dir: step.direcao, startedAtMs: step.enviadoEm, requestedAtMs: step.enviadoEm,
         holdMs: step.holdMs, releaseAtMs: step.enviadoEm, cancelled: true, uncertain: false });
       return;
     }
     if (!accepted) {
+      sinkError = ack?.error || 'Falha no envio do passo';
       inputLog.push({ gen, dir: step.direcao, startedAtMs: step.enviadoEm, requestedAtMs: step.enviadoEm,
         holdMs: step.holdMs, releaseAtMs: step.enviadoEm, cancelled: false, uncertain: true });
       window.hold = 'input-uncertain';
       return;
     }
+    sinkError = null;
     const atraso = ack?.startedAtMs - ack?.requestedAtMs;
     if (Number.isFinite(atraso) && atraso >= 0 && atraso <= 3500) {
       step.enviadoEm += atraso;
@@ -2089,6 +2098,8 @@ function createWalkerEngine(config, options = {}) {
         plausibleRange: [...plausibleRange],
         cursorEvent,
         executionState: chainState,
+        windowMinimized,
+        sinkError,
       };
     },
     canWalkObserved(now) { return now >= chainNextAt; },
@@ -2109,6 +2120,9 @@ function createWalkerEngine(config, options = {}) {
       inputLog.length = 0; suspectEdge = null;
       timingHistory.cardinalStepMs.length = 0; timingHistory.diagonalStepMs.length = 0;
       cardinalOnlyStreak = 0;
+      confirmedCardWindows = 0;
+      windowMinimized = false;
+      sinkError = null;
       Object.assign(timing, timingInicial);
       obstaculos.clear();
       mapaObservado = null;
