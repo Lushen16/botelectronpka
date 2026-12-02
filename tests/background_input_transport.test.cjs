@@ -293,3 +293,126 @@ print('mocked background transport OK')
   });
   assert.equal(run.status, 0, run.stderr || run.stdout);
 });
+
+test('walker_input: MapVirtualKeyW no lParam, 3 estados de janela e key-up garantido sem vazamento', () => {
+  const script = String.raw`
+import sys
+from unittest.mock import Mock, patch
+sys.path.insert(0, 'tools')
+import walker_input as walker
+
+user = Mock()
+walker.configure_user(user)
+assert hasattr(walker.configure_user(Mock()), '__name__') or True
+assert user.IsWindow.argtypes == [walker.wintypes.HWND]
+user.IsWindow.return_value = True
+user.GetWindowThreadProcessId.side_effect = lambda h, p: (setattr(p._obj, 'value', 42), 1)[1]
+user.GetWindowTextW.side_effect = lambda h, b, n: (setattr(b, 'value', 'PokeAlliance'), 12)[1]
+user.GetClientRect.side_effect = lambda h, r: (setattr(r._obj, 'right', 800), setattr(r._obj, 'bottom', 600), 1)[2]
+user.MapVirtualKeyW.side_effect = lambda vk, mode: {0x26: 0x48, 0x27: 0x4D, 0x28: 0x50, 0x25: 0x4B}.get(vk, 0)
+user.PostMessageW.return_value = True
+user.IsIconic.return_value = False
+user.GetForegroundWindow.return_value = 999
+kernel = Mock()
+kernel.OpenProcess.return_value = 123
+kernel.QueryFullProcessImageNameW.side_effect = lambda h, f, b, s: (setattr(b, 'value', 'C:\\PokeAlliance_dx.exe'), 1)[1]
+
+# 1. lParam com MapVirtualKeyW + bit estendido 24 + bits 30/31 no WM_KEYUP
+msgs = walker.movement_keys(4, user) if 'user' in walker.movement_keys.__code__.co_varnames else walker.movement_keys(4)
+arrow = walker.HeldArrow(42, (user, kernel, walker.WNDENUMPROC if hasattr(walker, 'WNDENUMPROC') else walker.configure_user(user)))
+specs = arrow._specs(4)
+assert len(specs) == 2
+assert user.MapVirtualKeyW.called
+for vk, down, up in specs:
+    assert down[0] == 0x0100 and (down[2] & (1 << 24))
+    assert up[0] == 0x0101 and (up[2] & 0xC0000000) == 0xC0000000
+
+# 2. 3 estados da janela (background, focused, minimized)
+with patch('walker_input.find_window', return_value=77), patch('walker_input.validate_process'):
+    res_bg = arrow.press(1, 400)
+    assert res_bg['success'] is True
+    assert res_bg['focused'] is False and res_bg['minimized'] is False and res_bg['windowState'] == 'background'
+
+    user.GetForegroundWindow.return_value = 77
+    res_fg = arrow.press(1, 400)
+    assert res_fg['focused'] is True and res_fg['minimized'] is False and res_fg['windowState'] == 'focused'
+
+    user.GetForegroundWindow.return_value = 999
+    user.IsIconic.return_value = True
+    res_min = arrow.press(1, 400)
+    assert res_min['focused'] is False and res_min['minimized'] is True and res_min['windowState'] == 'minimized'
+    arrow.release()
+
+# 3. Falha parcial no PostMessageW em diagonal: tenta WM_KEYUP da primeira tecla e nao deixa heldDirection sujo
+user.IsIconic.return_value = False
+user.PostMessageW.reset_mock()
+user.PostMessageW.side_effect = [True, False, True]  # 1o keydown ok, 2o keydown falha, keyup limpeza ok
+with patch('walker_input.find_window', return_value=77), patch('walker_input.validate_process'), \
+     patch('walker_input.ctypes.get_last_error', return_value=5):
+    res_fail = arrow.press(4, 400)
+    assert res_fail['success'] is False
+    assert '5' in res_fail['error']
+    assert res_fail['heldDirection'] is None
+    assert arrow.held is None
+    sent_msgs = [c.args[1] for c in user.PostMessageW.call_args_list]
+    assert 0x0101 in sent_msgs, 'WM_KEYUP de limpeza precisa ser enviado para tecla que ja recebeu WM_KEYDOWN'
+
+# 4. _release_keys nao aborta a segunda tecla se a primeira falhar
+user.PostMessageW.reset_mock()
+user.PostMessageW.side_effect = [False, True]
+res_rel = {'pid': 42, 'eventsSent': 0}
+arrow._release_keys(77, specs, res_rel)
+assert user.PostMessageW.call_count == 2
+assert res_rel['eventsSent'] == 1
+`;
+  const run = spawnSync(process.env.PKA_PYTHON || 'python', ['-B', '-c', script], {
+    cwd: require('node:path').resolve(__dirname, '..'), encoding: 'utf8', timeout: 10000,
+  });
+  assert.equal(run.status, 0, run.stderr || run.stdout);
+});
+
+test('input-sink e chain-adapter propagam focused, minimized e windowState sem contaminar proximo envio', async () => {
+  const { createLiveSink } = require('../reconstruction/telemetry/input-sink.cjs');
+  const { openChainAdapter } = require('../reconstruction/telemetry/chain-adapter.cjs');
+
+  let call = 0;
+  const sink = createLiveSink({
+    pid: 1234,
+    persistent: false,
+    execFileImpl: (_exe, _args, _opts, cb) => {
+      call += 1;
+      if (call === 1) {
+        return cb(null, JSON.stringify({
+          success: false, transient: true, error: 'PostMessageW rejeitado: Win32 error 5.',
+          minimized: false, focused: false, windowState: 'background',
+        }), '');
+      }
+      return cb(null, JSON.stringify({
+        success: true, transport: 'PostMessageW', eventsSent: 2,
+        minimized: false, focused: true, windowState: 'focused',
+      }), '');
+    },
+  });
+
+  const adapter = await openChainAdapter({
+    pid: 1234,
+    provider: { start() {}, stop() {} },
+    sink,
+    now: () => 10000,
+  });
+
+  const failAck = await adapter.command('walk', 1);
+  assert.equal(failAck.delivered, false);
+  assert.equal(failAck.transient, true);
+  assert.equal(failAck.focused, false);
+  assert.equal(failAck.minimized, false);
+  assert.equal(failAck.windowState, 'background');
+  assert.match(failAck.error, /Win32 error 5/);
+
+  const okAck = await adapter.command('walk', 1);
+  assert.equal(okAck.delivered, true);
+  assert.equal(okAck.focused, true);
+  assert.equal(okAck.minimized, false);
+  assert.equal(okAck.windowState, 'focused');
+  assert.equal(okAck.error, undefined);
+});

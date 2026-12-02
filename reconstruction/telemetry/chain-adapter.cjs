@@ -106,9 +106,13 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
           ? sink.stepAsync(Number(parameter), canDispatch, extra?.holdMs, extra?.holdUntil, extra?.repeatMs)
           : sink.step(Number(parameter)));
         if (result.cancelled) return { status: 0, delivered: false, cancelled: true };
+        const winMeta = {
+          ...(typeof result.minimized === 'boolean' ? { minimized: result.minimized } : {}),
+          ...(typeof result.focused === 'boolean' ? { focused: result.focused } : {}),
+          ...(typeof result.windowState === 'string' ? { windowState: result.windowState } : {}),
+        };
         if (result.busy || result.transient) {
-          return { status: 0, delivered: false, transient: true, error: result.error,
-            ...(typeof result.minimized === 'boolean' ? { minimized: result.minimized } : {}) };
+          return { status: 0, delivered: false, transient: true, error: result.error, ...winMeta };
         }
         if (!result.accepted) {
           const error = Error(result.error || 'walk rejeitado');
@@ -116,7 +120,7 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
           throw error;
         }
         return { status: 0, delivered: true, transport: 'PostMessageW', queuedAtMs: result.queuedAtMs,
-          ...(typeof result.minimized === 'boolean' ? { minimized: result.minimized } : {}),
+          ...winMeta,
           ...(Number.isInteger(result.heldDirection) ? { heldDirection: result.heldDirection } : {}),
           ...(Number.isFinite(result.startedAtMs) ? { startedAtMs: result.startedAtMs, requestedAtMs: result.requestedAtMs } : {}) };
       }

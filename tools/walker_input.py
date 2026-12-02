@@ -23,6 +23,7 @@ def configure_user(user):
         'EnumWindows': ([callback_type, wintypes.LPARAM], wintypes.BOOL),
         'GetWindowThreadProcessId': ([wintypes.HWND, ctypes.POINTER(wintypes.DWORD)], wintypes.DWORD),
         'IsWindowVisible': ([wintypes.HWND], wintypes.BOOL),
+        'IsWindow': ([wintypes.HWND], wintypes.BOOL),
         'IsIconic': ([wintypes.HWND], wintypes.BOOL),
         'GetWindow': ([wintypes.HWND, wintypes.UINT], wintypes.HWND),
         'GetForegroundWindow': ([], wintypes.HWND),
@@ -235,16 +236,35 @@ HOLD_MAX_MS = 6500
 DEFAULT_REPEAT_MS = 45
 
 
+def window_state_fields(user, hwnd):
+    minimized = bool(hasattr(user, 'IsIconic') and user.IsIconic(hwnd))
+    focused = bool(hasattr(user, 'GetForegroundWindow') and user.GetForegroundWindow() == hwnd)
+    state = 'minimized' if minimized else ('focused' if focused else 'background')
+    return {'minimized': minimized, 'focused': focused, 'windowState': state}
+
+
 def movement_scan(direction):
     if type(direction) is not int or direction not in range(4):
         raise ValueError('Walker teclado aceita somente setas cardinais.')
     return (0x48, 0x4D, 0x50, 0x4B)[direction], True
 
 
-def movement_keys(direction):
+def resolve_scan(vk, fallback, user=None):
+    map_vk = getattr(user, 'MapVirtualKeyW', None) if user is not None else None
+    if callable(map_vk):
+        try:
+            mapped = int(map_vk(vk, 0) or 0)
+            if 0 < mapped <= 0xFF:
+                return mapped
+        except Exception:
+            pass
+    return fallback
+
+
+def movement_keys(direction, user=None):
     if type(direction) is not int or direction not in DIRECTION_KEYS:
         raise ValueError('Walker teclado aceita direcoes 0..7.')
-    return DIRECTION_KEYS[direction], True
+    return tuple((vk, resolve_scan(vk, scan, user)) for vk, scan in DIRECTION_KEYS[direction]), True
 
 
 def key_messages(vk, scan, extended=False):
@@ -425,11 +445,11 @@ def dispatch(args, windows=None):
         validate_process(kernel, args.pid)
         hwnd = find_window(user, args.pid, callback_type)
         title, width, height = window_details(user, hwnd, args.pid)
+        state_fields = window_state_fields(user, hwnd)
         result.update(hwnd=hex(hwnd), title=title, width=width, height=height,
-                      foreground=user.GetForegroundWindow() == hwnd,
-                      minimized=bool(hasattr(user, 'IsIconic') and user.IsIconic(hwnd)))
+                      foreground=state_fields['focused'], **state_fields)
         if args.direction is not None:
-            pairs, extended = movement_keys(args.direction)
+            pairs, extended = movement_keys(args.direction, user)
             messages = [key_messages(vk, scan, extended) for vk, scan in pairs]
             def validate():
                 if window_details(user, hwnd, args.pid) != (title, width, height):
@@ -517,15 +537,21 @@ class HeldArrow:
         self.repeat_ms = repeat_ms or DEFAULT_REPEAT_MS
 
     def _specs(self, direction):
+        pairs, extended = movement_keys(direction, self.user)
         specs = []
-        for vk, scan in DIRECTION_KEYS[direction]:
-            down, up = key_messages(vk, scan, True)
+        for vk, scan in pairs:
+            down, up = key_messages(vk, scan, extended)
             specs.append((vk, down, up))
         return specs
 
     def _release_keys(self, hwnd, specs, result):
+        if hasattr(self.user, 'IsWindow') and not self.user.IsWindow(hwnd):
+            return
         for _vk, _down, up in reversed(specs):
-            post_checked(self.user, hwnd, up, result, 'eventsSent')
+            try:
+                post_checked(self.user, hwnd, up, result, 'eventsSent')
+            except ValueError:
+                pass
 
     def release(self, result=None, timer=None):
         with self.lock:
@@ -551,11 +577,13 @@ class HeldArrow:
             hwnd, _direction, specs = self.held
             result = {'pid': self.pid, 'eventsSent': 0}
             try:
+                if hasattr(self.user, 'IsWindow') and not self.user.IsWindow(hwnd):
+                    raise ValueError('Janela do cliente invalida.')
                 for _vk, down, _up in specs:
                     post_checked(self.user, hwnd, (down[0], down[1], down[2] | 0x40000000),
                                  result, 'eventsSent')
             except ValueError:
-                # Se a janela sumiu, o vencimento do hold fará a soltura.
+                self.release(result)
                 return
             timer_novo = threading.Timer(self.repeat_ms / 1000, lambda: self._repeat(timer_novo))
             timer_novo.daemon = True
@@ -565,11 +593,14 @@ class HeldArrow:
     def press(self, direction, hold_ms, repeat_ms=None):
         result = {'pid': self.pid, 'eventsSent': 0, 'success': False, 'transport': 'PostMessageW'}
         with self.lock:
+            pressed_specs = []
+            target_hwnd = None
             try:
                 validate_process(self.kernel, self.pid)
                 hwnd = find_window(self.user, self.pid, self.callback)
+                target_hwnd = hwnd
                 window_details(self.user, hwnd, self.pid)
-                result['minimized'] = bool(hasattr(self.user, 'IsIconic') and self.user.IsIconic(hwnd))
+                result.update(window_state_fields(self.user, hwnd))
                 specs = self._specs(direction)
                 manter = set()
                 if self.held is not None and self.held[0] == hwnd:
@@ -580,6 +611,8 @@ class HeldArrow:
                     soltar = [spec for spec in self.held[2] if spec[0] not in manter]
                     if soltar:
                         self._release_keys(hwnd, soltar, result)
+                    pressed_specs = [spec for spec in self.held[2] if spec[0] in manter]
+                    self.held = None
                 elif self.held is not None:
                     self.release(result)
                 result['startedAtMs'] = time.time_ns() // 1000000
@@ -591,6 +624,7 @@ class HeldArrow:
                                      result, 'eventsSent')
                         continue
                     post_checked(self.user, hwnd, spec[1], result, 'eventsSent')
+                    pressed_specs.append(spec)
                 self.held = (hwnd, direction, specs)
                 self.repeat_ms = (repeat_ms or DEFAULT_REPEAT_MS) if repeat_ms is not None else self.repeat_ms
                 for attr in ('timer', 'repeat_timer'):
@@ -609,10 +643,12 @@ class HeldArrow:
                     repeat.start()
                 result.update(success=True, heldDirection=direction, queuedAtMs=time.time_ns() // 1000000)
             except Exception as error:
+                if target_hwnd is not None and pressed_specs and self.held is None:
+                    self._release_keys(target_hwnd, pressed_specs, result)
                 try:
                     self.release(result)
                 except ValueError:
-                    pass
+                    self.held = None
                 result.update(error=str(error), heldDirection=self.held[1] if self.held else None)
         return result
 

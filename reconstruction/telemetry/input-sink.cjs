@@ -148,6 +148,8 @@ function createLiveSink({ pid, python, env = process.env, spawnSyncImpl = spawnS
       startedAtMs: parsed.startedAtMs, transport: parsed.transport, error: parsed.error, transient: parsed.transient,
       cancelled: parsed.cancelled,
       ...(typeof parsed.minimized === 'boolean' ? { minimized: parsed.minimized } : {}),
+      ...(typeof parsed.focused === 'boolean' ? { focused: parsed.focused } : {}),
+      ...(typeof parsed.windowState === 'string' ? { windowState: parsed.windowState } : {}),
       ...(Number.isInteger(parsed.heldDirection) ? { heldDirection: parsed.heldDirection } : {}),
       eventsSent: parsed.eventsSent, pointerEventsSent: parsed.pointerEventsSent };
   }
