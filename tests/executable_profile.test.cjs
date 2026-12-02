@@ -58,6 +58,7 @@ test('each supported build declares its layout and typeOffset matches', () => {
     ['14cad59648656a8f128d1582d9ad7e358a8f421798ccc26ee611ed52cc935ed8', ['build-2026-11-22', '0x176']],
     ['ed2560a00801b26796d8d666cf46d503a0c25c56075338e9102baef0d2f9c986', ['build-2026-11-23', '0x176']],
     ['d38da24c620fe4887d10a72bae69942900f7754197e7bf7f7d2a005bf645b917', ['build-2026-11-29', '0x176']],
+    ['b2d5c5eafdf1e59a39e6e4f431c51e793e35a47c4c5dda54200f9ada4cc14583', ['build-2026-12-01', '0x176']],
   ]);
   assert.deepEqual(new Set(SUPPORTED_EXECUTABLE_SHA256), new Set(expected.keys()));
   for (const sha of SUPPORTED_EXECUTABLE_SHA256) {

@@ -35,6 +35,9 @@ const SUPPORTED_EXECUTABLE_SHA256 = Object.freeze([
   // build 2026-11-29 (exe 34.002.480 bytes). Cadeias em .data verificadas no PID 22248
   // (Peganapicaa em 2966,2299,7; layout de offsets mantido em +0x20/+0x4C/+0x70/+0xB0/+0x176).
   'd38da24c620fe4887d10a72bae69942900f7754197e7bf7f7d2a005bf645b917',
+  // build 2026-12-01 (exe 34.114.608 bytes). LocalPlayer e m_tileBlocks em .data verificados no PID 13768
+  // (Peganapicaa em 2963,2296,7; offsets +0x20/+0x4C/+0x70/+0xB0/+0x176).
+  'b2d5c5eafdf1e59a39e6e4f431c51e793e35a47c4c5dda54200f9ada4cc14583',
 ]);
 
 const SUPPORTED = new Set(SUPPORTED_EXECUTABLE_SHA256);
@@ -86,6 +89,16 @@ const LAYOUTS = Object.freeze({
     tileThingsOffset: '0x58',
     tilePosOffset: '0x70',
     itemVtableRva: '0x1ff04a8',
+    itemPosOffset: '0x20',
+    itemIdOffset: '0xD4',
+  }),
+  'b2d5c5eafdf1e59a39e6e4f431c51e793e35a47c4c5dda54200f9ada4cc14583': Object.freeze({
+    typeOffset: '0x176', label: 'build-2026-12-01', chainRva: '0x3A37BD8',
+    mapTileBlocksRva: '0x3a39080',
+    tileVtableRva: '0x2003ce8',
+    tileThingsOffset: '0x58',
+    tilePosOffset: '0x70',
+    itemVtableRva: '0x2007b30',
     itemPosOffset: '0x20',
     itemIdOffset: '0xD4',
   }),
