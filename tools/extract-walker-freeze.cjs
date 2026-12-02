@@ -32,7 +32,8 @@ const path = require('node:path');
 const ROOT = path.resolve(__dirname, '..');
 
 const CAMPOS = ['at', 'seq', 'obs', 'proj', 'idx', 'projIdx', 'confirmedAbs',
-  'confirmedOcc', 'plausibleRange', 'cursorEvent', 'walk.reason', 'phase'];
+  'confirmedOcc', 'plausibleRange', 'cursorEvent', 'walk.reason', 'phase',
+  'minimized', 'sinkError'];
 
 function parseLinhas(texto) {
   return String(texto || '')
@@ -62,6 +63,11 @@ function camposDe(entry) {
     cursorEvent: entry.cursorEvent ?? null,
     'walk.reason': entry.walk?.reason ?? null,
     phase: entry.phase ?? null,
+    /* Log legado (antes de 2026-12-01) nao publica estes campos: expoe null,
+     * nunca inventa valor. `minimized` so' e' booleano quando a linha o trouxe
+     * como booleano; qualquer outra coisa vira null. */
+    minimized: typeof entry.minimized === 'boolean' ? entry.minimized : null,
+    sinkError: entry.sinkError ?? null,
   };
 }
 
@@ -74,7 +80,7 @@ function extrairTravamento(texto, { max = 5, minRepeticoes = 3 } = {}) {
   const ativas = todas.filter(e => e.walkerActive === true);
   const comIdx = ativas.filter(e => Number.isInteger(e.idx));
 
-  let melhor = null;
+  const sequencias = [];
   let atual = null;
   for (let i = 0; i < comIdx.length; i += 1) {
     const entry = comIdx[i];
@@ -83,18 +89,35 @@ function extrairTravamento(texto, { max = 5, minRepeticoes = 3 } = {}) {
       atual.linhas.push(entry);
     } else {
       atual = { idx: entry.idx, inicio: i, fim: i, linhas: [entry] };
-    }
-    if (!melhor || atual.linhas.length > melhor.linhas.length
-        || (atual.linhas.length === melhor.linhas.length && atual.inicio > melhor.inicio)) {
-      melhor = { idx: atual.idx, inicio: atual.inicio, fim: atual.fim, linhas: [...atual.linhas] };
+      sequencias.push(atual);
     }
   }
+
+  let melhor = null;
+  for (const seq of sequencias) {
+    if (!melhor || seq.linhas.length > melhor.linhas.length
+        || (seq.linhas.length === melhor.linhas.length && seq.inicio > melhor.inicio)) {
+      melhor = seq;
+    }
+  }
+
+  /* Classificacao: separa congelamento REAL de janela MINIMIZADA (throttling
+   * esperado do DirectX) e conta linhas com `sinkError`. Uma sequencia conta
+   * como minimizada quando TODAS as suas linhas publicam `minimized: true`;
+   * linha legada (campo ausente = null) nunca torna a sequencia minimizada. */
+  const janelasValidas = sequencias.filter(seq => seq.linhas.length >= minRepeticoes);
+  const classificacao = {
+    congelamentosReais: janelasValidas.filter(seq => !seq.linhas.every(e => e.minimized === true)).length,
+    janelasMinimizadas: janelasValidas.filter(seq => seq.linhas.every(e => e.minimized === true)).length,
+    sinkErrorNaoNulo: ativas.filter(e => e.sinkError !== null && e.sinkError !== undefined).length,
+  };
 
   const resumo = {
     totalLinhas: todas.length,
     linhasAtivas: ativas.length,
     linhasComIdx: comIdx.length,
     travamento: null,
+    classificacao,
     motivo: null,
   };
 
@@ -123,6 +146,9 @@ function extrairTravamento(texto, { max = 5, minRepeticoes = 3 } = {}) {
     repeticoes: melhor.linhas.length,
     de: melhor.linhas[0].at ?? null,
     ate: melhor.linhas.at(-1).at ?? null,
+    /* Travamento principal e' "minimizado" quando todas as linhas da sequencia
+     * publicam minimized:true (throttling esperado, nao defeito de rota). */
+    minimized: melhor.linhas.every(e => e.minimized === true),
     obsPreenchido,
     obsNulo,
     confirmedAbsDistintos: [...new Set(melhor.linhas.map(e => e.confirmedAbs).filter(v => v !== null))],
@@ -141,9 +167,16 @@ function formatar({ resumo, janela }) {
   out.push(`linhas no arquivo: ${resumo.totalLinhas}`);
   out.push(`linhas walkerActive:true: ${resumo.linhasAtivas}`);
   out.push(`linhas ativas com idx inteiro: ${resumo.linhasComIdx}`);
+  if (resumo.classificacao) {
+    const c = resumo.classificacao;
+    out.push(`congelamentos reais (minimized != true): ${c.congelamentosReais}`);
+    out.push(`janelas minimizadas (throttling esperado): ${c.janelasMinimizadas}`);
+    out.push(`linhas com sinkError != null: ${c.sinkErrorNaoNulo}`);
+  }
   if (resumo.travamento) {
     const t = resumo.travamento;
-    out.push(`travamento: idx=${t.idx} repetido em ${t.repeticoes} linhas`);
+    out.push(`travamento: idx=${t.idx} repetido em ${t.repeticoes} linhas`
+      + (t.minimized ? ' (janela MINIMIZADA — throttling, nao defeito de rota)' : ''));
     out.push(`periodo: ${t.de} -> ${t.ate}`);
     out.push(`obs preenchido: ${t.obsPreenchido ? 'sim' : 'NAO (null)'}`);
     out.push(`confirmedAbs distintos: [${t.confirmedAbsDistintos.join(', ')}]`);

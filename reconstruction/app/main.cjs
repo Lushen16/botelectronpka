@@ -803,13 +803,27 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
         phase: engineRuntime?.last?.status || null,
         wildCount: engineRuntime?.last?.wildCount ?? null,
         timing: rtState.walker?.timing || null,
+        cardinalStepMs: rtState.walker?.timing?.cardinalStepMs ?? null,
+        diagonalStepMs: rtState.walker?.timing?.diagonalStepMs ?? null,
         obstacles: rtState.walker?.obstacles?.length ?? 0,
-        minimized: rtState.walker?.windowMinimized ?? null,
+        /* `minimized`: booleano garantido (false quando o runtime ainda nao
+         * publica o campo, ex.: backend antigo). `windowState` e' o estado
+         * textual quando disponivel. A idade da amostra vem do snapshot da
+         * sessao (`ageMs`), que e' a fonte autoritativa — o motor nao ve' o
+         * relogio quando o feed congela. */
+        minimized: rtState.walker?.windowMinimized === true,
+        windowState: rtState.walker?.windowState ?? null,
+        sampleAgeMs: Number.isFinite(session?.ageMs) ? session.ageMs : null,
         sinkError: rtState.walker?.sinkError ?? engineRuntime?.last?.faults?.[0]?.error ?? null,
         trace: freshTrace,
       };
       fs.mkdirSync(path.dirname(monitorLogPath), { recursive: true });
-      fs.appendFile(monitorLogPath, JSON.stringify(entry) + '\n', () => {});
+      /* Escrita SINCRONA de proposito: o objetivo do log e' diagnosticar a
+       * sessao DEPOIS de um travamento/fechamento abrupto. `fs.appendFile`
+       * assincrono deixa a ultima linha em voo e ela morre com o processo —
+       * justamente a linha do congelamento. Linha pequena, 1x/s: custo
+       * irrelevante. `walker-monitor-log.cjs` (rotacao) ja' e' sincrono. */
+      fs.appendFileSync(monitorLogPath, JSON.stringify(entry) + '\n');
     } catch {}
   };
   engineRuntime?.on('change', () => {

@@ -1481,3 +1481,103 @@ test('minimizado (d): input-sink e chain-adapter propagam minimized e limpam sin
   assert.equal(res.accepted, true);
   assert.equal(res.minimized, true);
 });
+
+
+/* ---------------------------------------------------------------------------
+ * FRENTE 2 — RECUPERACAO POS-MINIMIZADO + AMOSTRA OBSOLETA
+ * --------------------------------------------------------------------------- */
+
+test('restauracao apos minimizado: nao promove obstaculo falso enquanto o cliente ainda esta parado; retoma ao andar', async t => {
+  const client = { minimized: false, frozen: false, x: 100 };
+  let seq = 0;
+  const s = await setup(t, {
+    config: { walker: { loop: false, stepIntervalMs: 400, continuousInput: true, waypoints: [point(400)] } },
+    sink: {
+      stepAsync() {
+        if (!client.minimized && !client.frozen) client.x += 1;
+        return { accepted: true, minimized: client.minimized };
+      },
+      releaseWalk() { return true; },
+    },
+  });
+  const drive = async (from, until) => { for (let ms = from; ms < until; ms += 50) await s.at(ms); };
+  const pub = (at) => s.publish(++seq, at, pos(client.x));
+
+  pub(10000); await drive(10000, 15000);
+  assert.ok(client.x > 100, 'primeira janela visivel deve mover o cliente: ' + client.x);
+
+  client.frozen = true;
+  client.minimized = true;
+  pub(15000); await drive(15000, 20000);
+  pub(20000); await drive(20000, 25000);
+  assert.equal(s.runtime.state.walker.windowMinimized, true);
+  assert.equal(s.runtime.state.walker.obstacles.length, 0, 'janela minimizada nao promove obstaculo');
+
+  /* Restaurado, mas o cliente ainda esta congelado (DirectX saindo do throttle). */
+  client.minimized = false;
+  pub(25000); await drive(25000, 30000);
+  pub(30000); await drive(30000, 35000);
+  assert.equal(s.runtime.state.walker.obstacles.length, 0,
+    'nao pode promover obstaculo na janela de recuperacao com o cliente parado: '
+    + JSON.stringify(s.runtime.state.walker.obstacles));
+
+  /* Agora o cliente volta a andar: recupera sem carregar obstaculo falso. */
+  client.frozen = false;
+  pub(35000); await drive(35000, 40000);
+  assert.equal(s.runtime.state.walker.obstacles.length, 0,
+    'nao pode promover obstaculo falso na primeira janela que volta a andar');
+  const depois1 = client.x;
+  pub(40000); await drive(40000, 45000);
+  assert.ok(client.x > depois1, 'deve voltar a avancar normalmente apos restaurar: ' + client.x);
+});
+
+test('windowState-only (backend sem booleano minimized) tambem e tratado como minimizado', async t => {
+  let minimized = false;
+  const s = await setup(t, {
+    config: { walker: { loop: false, stepIntervalMs: 400, continuousInput: true, waypoints: [point(240)] } },
+    sink: {
+      stepAsync() { return { accepted: true, windowState: minimized ? 'minimized' : 'background' }; },
+      releaseWalk() { return true; },
+    },
+  });
+  s.publish(1, 10000, pos(100));
+  await s.drive(10000, 15000);
+  minimized = true;
+  s.publish(2, 15000, pos(103));
+  await s.drive(15000, 20000);
+  assert.equal(s.runtime.state.walker.windowMinimized, true,
+    'ack.windowState=minimized deve marcar windowMinimized mesmo sem ack.minimized');
+});
+
+test('amostra obsoleta (mesmo seq): nao despacha cegamente, nao corrompe timing/obstaculo e retoma', async t => {
+  const client = { x: 100 };
+  let seq = 0;
+  const registros = [];
+  const s = await setup(t, {
+    config: { walker: { loop: false, stepIntervalMs: 400, continuousInput: true, waypoints: [point(300)] } },
+    sink: {
+      stepAsync() { client.x += 1; registros.push(client.x); return { accepted: true }; },
+      releaseWalk() { return true; },
+    },
+  });
+  const drive = async (from, until) => { for (let ms = from; ms < until; ms += 50) await s.at(ms); };
+  const pub = (at) => s.publish(++seq, at, pos(client.x));
+
+  pub(10000); await drive(10000, 15000);
+  const despachados1 = registros.length;
+  const card1 = s.runtime.state.walker.timing.cardinalStepMs;
+  assert.ok(despachados1 > 0);
+
+  /* Feed congela: nenhuma amostra nova por 25 s. */
+  await drive(15000, 40000);
+  assert.equal(registros.length, despachados1, 'nao pode despachar teclas cegamente com feed travado');
+  assert.equal(s.runtime.state.walker.obstacles.length, 0, 'feed travado nao vira obstaculo');
+  assert.equal(s.runtime.state.walker.timing.cardinalStepMs, card1, 'feed travado nao pode inflar cardinalStepMs');
+
+  /* Amostra fresca: retoma normalmente. */
+  pub(40000); await drive(40000, 45000);
+  assert.ok(registros.length > despachados1, 'com amostra fresca volta a andar: ' + registros.length);
+  const antes = client.x;
+  pub(45000); await drive(45000, 50000);
+  assert.ok(client.x > antes, 'progresso normal apos amostra fresca');
+});

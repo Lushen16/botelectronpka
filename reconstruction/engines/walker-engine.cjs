@@ -251,7 +251,18 @@ function createWalkerEngine(config, options = {}) {
   let cardinalOnlyStreak = 0;
   let confirmedCardWindows = 0;
   let windowMinimized = false;
+  let windowState = null;
+  /* Minimizado da janela ANTERIOR ja' reconciliada. Serve para reconhecer a
+   * PRIMEIRA janela apos restaurar: a transicao minimized:true -> false nao
+   * pode promover obstaculo nem calibrar enquanto o cliente ainda esta parado
+   * (throttling do DirectX saindo). Ver `restorationLag` em reconcileChain. */
+  let prevWindowMinimized = null;
   let sinkError = null;
+  /* Recuperacao pos-minimizado: depois de uma janela minimizada, as janelas
+   * seguintes so' podem voltar a promover obstaculo/calibrar quando houve
+   * PROGRESSO REAL. Sem isso o cliente ainda em throttle (parado por 1-2
+   * janelas apos restaurar) vira `obstacle` falso na primeira tile. */
+  let postRestoreHold = false;
   let chainWindow = null;
   let chainProposal = null;
   let chainNextAt = -Infinity;
@@ -1102,6 +1113,8 @@ function createWalkerEngine(config, options = {}) {
       lastObsAtMs = sampledAtMs;
       cursorEvent = 'reanchor';
       chainState = CHAIN_STATES.FOLLOW;
+      prevWindowMinimized = null;
+      postRestoreHold = false;
       return null;
     }
 
@@ -1263,6 +1276,16 @@ function createWalkerEngine(config, options = {}) {
     }
 
     // 2. Detecção de obstáculo em 2 janelas independentes com oportunidade real de movimento.
+    /* Recuperacao pos-minimizado (postRestoreHold): entrou-se numa janela
+     * visivel vinda de uma janela minimizada. O cliente saiu do throttle do
+     * DirectX mas pode passar 1-2 janelas ainda parado antes de o render
+     * voltar a processar input. Enquanto NAO houver PROGRESSO REAL (a posicao
+     * sair do `win.origin`), `stalledEdge` seria congestao do throttle, nao
+     * parede; promover `suspectEdge` a `obstacle` ou calibrar aqui cria
+     * obstaculo/timing falsos. O guard relaxa no primeiro movimento real. */
+    if (prevWindowMinimized === true && !win.minimized) postRestoreHold = true;
+    if (!sameTile(win.origin, sample.position)) postRestoreHold = false;
+    const restorationLag = postRestoreHold;
     let stalledEdge = null;
     if (naOrigem) {
       const primeiroPasso = win.steps[win.herdados] || win.steps[0];
@@ -1283,7 +1306,7 @@ function createWalkerEngine(config, options = {}) {
       }
     }
 
-    if (stalledEdge && !win.minimized) {
+    if (stalledEdge && !win.minimized && !restorationLag) {
       const mesmoSuspeito = suspectEdge && sameTile(suspectEdge.from, stalledEdge.from)
         && sameTile(suspectEdge.to, stalledEdge.to) && suspectEdge.windowSeq < win.seq;
       if (mesmoSuspeito) {
@@ -1299,12 +1322,12 @@ function createWalkerEngine(config, options = {}) {
       } else {
         suspectEdge = { from: { ...stalledEdge.from }, to: { ...stalledEdge.to }, windowSeq: win.seq };
       }
-    } else if (!naOrigem || win.minimized) {
+    } else if (!naOrigem || win.minimized || restorationLag) {
       suspectEdge = null;
     }
 
-    // 3. Calibração honesta sobre observação posterior elegível (ignora janela minimizada).
-    if (win.hold !== 'sample-expired' && !bloqueio && !win.minimized) {
+    // 3. Calibração honesta sobre observação posterior elegível (ignora janela minimizada e a recuperacao pos-restore).
+    if (win.hold !== 'sample-expired' && !bloqueio && !win.minimized && !restorationLag) {
       calibrarCorredor(win, matchedNode, sample.position, sampledAtMs, bloqueio, matchedOffsetDirs);
     }
 
@@ -1325,6 +1348,9 @@ function createWalkerEngine(config, options = {}) {
       : matchedNode ? Math.max(0, matchedNode.occ - searchMinOcc) : null;
     traceWindow(win, confirmados, motivo, bloqueio);
     lastObsAtMs = sampledAtMs;
+    /* Registra o estado de janela desta reconciliacao para a proxima detectar
+     * a transicao minimized -> visivel e segurar a promocao de obstaculo. */
+    prevWindowMinimized = win.minimized === true;
     if (!corridor || !exactCands.length || !sameTile(exactCands[0]?.node?.pos, sample.position)) {
       corridor = null;
     }
@@ -1731,9 +1757,19 @@ function createWalkerEngine(config, options = {}) {
     const { gen, window, ...step } = chainProposal;
     chainProposal = null;
     if (gen !== inputGen) return; // Descarta ACK tardio de geração já invalidada.
-    if (typeof ack?.minimized === 'boolean') {
-      windowMinimized = ack.minimized;
-      if (ack.minimized && window) window.minimized = true;
+    /* Estado da janela, defensivo para as duas gramaticas:
+     *   - `ack.minimized` booleano (backend novo);
+     *   - `ack.windowState` string 'minimized'|'focused'|'background' (backend
+     *     antigo, sem o booleano). Aceita os dois e prioriza o booleano quando
+     *     ambos vierem. Sem nenhum dos dois, o estado nao muda. */
+    const ackMinimized = typeof ack?.minimized === 'boolean'
+      ? ack.minimized
+      : (typeof ack?.windowState === 'string' ? ack.windowState === 'minimized' : null);
+    if (ackMinimized !== null) {
+      windowMinimized = ackMinimized;
+      if (typeof ack?.windowState === 'string') windowState = ack.windowState;
+      else windowState = ackMinimized ? 'minimized' : (windowState === 'minimized' ? 'background' : windowState);
+      if (ackMinimized && window) window.minimized = true;
     }
     if (accepted === null) {
       inputLog.push({ gen, dir: step.direcao, startedAtMs: step.enviadoEm, requestedAtMs: step.enviadoEm,
@@ -2099,6 +2135,7 @@ function createWalkerEngine(config, options = {}) {
         cursorEvent,
         executionState: chainState,
         windowMinimized,
+        windowState: windowState ?? (windowMinimized ? 'minimized' : null),
         sinkError,
       };
     },
@@ -2122,6 +2159,9 @@ function createWalkerEngine(config, options = {}) {
       cardinalOnlyStreak = 0;
       confirmedCardWindows = 0;
       windowMinimized = false;
+      windowState = null;
+      prevWindowMinimized = null;
+      postRestoreHold = false;
       sinkError = null;
       Object.assign(timing, timingInicial);
       obstaculos.clear();

@@ -138,3 +138,54 @@ test('linha corrompida no meio nao quebra a leitura', () => {
   assert.equal(resumo.travamento.idx, 10);
   assert.equal(resumo.travamento.repeticoes, 3);
 });
+
+
+/* ---------------------------------------------------------------------------
+ * FRENTE 2 — classificacao de janela minimizada e sinkError
+ * --------------------------------------------------------------------------- */
+
+test('camposDe expoe minimized/sinkError quando presentes e null quando ausentes (log legado)', () => {
+  const novo = JSON.parse(linha({ minimized: true, sinkError: 'Janela ocupada' }));
+  const campos = camposDe(novo);
+  assert.equal(campos.minimized, true);
+  assert.equal(campos.sinkError, 'Janela ocupada');
+  assert.ok(CAMPOS.includes('minimized'));
+  assert.ok(CAMPOS.includes('sinkError'));
+
+  const legado = JSON.parse(linha());
+  const antigos = camposDe(legado);
+  assert.equal(antigos.minimized, null, 'log legado sem minimized -> null');
+  assert.equal(antigos.sinkError, null, 'log legado sem sinkError -> null');
+});
+
+test('resumo separa congelamento real de janela minimizada e conta sinkError', () => {
+  const texto = [
+    /* bloco REAL (mais longo): idx 10 travado, janela visivel */
+    linha({ seq: 1, idx: 10, minimized: false }),
+    linha({ seq: 2, idx: 10, minimized: false }),
+    linha({ seq: 3, idx: 10, minimized: false }),
+    linha({ seq: 4, idx: 10, minimized: false }),
+    /* bloco MINIMIZADO: idx 11 travado, minimized true (throttling esperado) */
+    linha({ seq: 5, idx: 11, minimized: true, sinkError: 'Falha no envio do passo' }),
+    linha({ seq: 6, idx: 11, minimized: true, sinkError: 'Falha no envio do passo' }),
+    linha({ seq: 7, idx: 11, minimized: true, sinkError: 'Falha no envio do passo' }),
+  ].join('\n');
+  const { resumo } = extrairTravamento(texto);
+  assert.equal(resumo.travamento.minimized, false, 'travamento principal e o bloco real');
+  assert.equal(resumo.travamento.repeticoes, 4);
+  assert.ok(resumo.classificacao, 'resumo deve trazer classificacao');
+  assert.equal(resumo.classificacao.congelamentosReais, 1, 'uma sequencia real de idx travado');
+  assert.equal(resumo.classificacao.janelasMinimizadas, 1, 'uma sequencia travada em janela minimizada');
+  assert.equal(resumo.classificacao.sinkErrorNaoNulo, 3, 'tres linhas com sinkError');
+});
+
+test('log legado em que todos os blocos sao visiveis nao cria janela minimizada', () => {
+  const texto = linhas(
+    { seq: 1, idx: 10 }, { seq: 2, idx: 10 }, { seq: 3, idx: 10 },
+    { seq: 4, idx: 11 }, { seq: 5, idx: 11 }, { seq: 6, idx: 11 },
+  );
+  const { resumo } = extrairTravamento(texto);
+  assert.equal(resumo.classificacao.janelasMinimizadas, 0);
+  assert.equal(resumo.classificacao.congelamentosReais, 2);
+  assert.equal(resumo.classificacao.sinkErrorNaoNulo, 0);
+});
