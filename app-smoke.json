@@ -2,30 +2,24 @@
   "state": {
     "title": "Menu",
     "tabs": [
-      "Scripts",
-      "Targeting",
+      "Combate",
       "Healer",
-      "Walker",
+      "CaveBot",
       "CAPTURE",
       "Alertas",
       "Hoenn",
       "Tools"
     ],
     "profile": "Default",
-    "formFields": 3,
-    "body": "PKA TOOLS\nAGUARDANDO\nSCRIPTS\nTARGETING\nHEALER\nWALKER\nCAPTURE\nALERTAS\nHOENN\nTOOLS\nScripts\n\nBiblioteca de scripts e macros\n\nPerfil:\nDefault\nSalvo\nPausar tudo\nModo desempenho\nAtualização\nAguardando cliente\nReconstrução parcial: perfis locais disponíveis. A automação no jogo está desativada nesta versão.\n×\nDetalhes do Script\nNome do Script\nIntervalo (ms)\nCódigo Lua\nSalvar\nLimpar\nScripts Salvos\n\nExecução Lua descontinuada. Sua biblioteca pode ser consultada, editada e exportada com o perfil.\n\nPKA Tools · 3.3.1 / reconstrucao local"
+    "formFields": 29,
+    "body": "PKA TOOLS\nAGUARDANDO\nCOMBATE\nHEALER\nCAVEBOT\nCAPTURE\nALERTAS\nHOENN\nTOOLS\nCombate\n\nSeleção de alvos, combo e posicionamento\n\nPerfil:\nDefault\nSalvo\nPausar tudo\nModo desempenho\nAtualização\nAguardando cliente\nReconstrução parcial: perfis locais disponíveis. A automação no jogo está desativada nesta versão.\n×\nIgnorar criaturas\nNomes separados por vírgula\nAdicionar monstro\nNome do monstro (* = qualquer)\nSkill sem combo (mX)\nUsar a skill com o alvo até HP %\nAlcance (SQM)\nPrioridade\nMin Count (parar com)\nMovimento\nChase · segue o monstro\nStand · fica parado\nKite · mantém distância\nRandom · alterna os de baixo\n+ Adicionar\nLimpar\nCombo\nDesligado\nSequência (mX)\nAutoCombo do cliente\n\nCombo desligado: o Target só ataca o monstro, sem combo e sem Revive depois dele.\n\nMarcar alvo no combo: ON\nEspera antes do 1º combo (ms)\nAntes do combo\nPokeStop: OFF\nMedicine antes: OFF\nMedicine em debuff: OFF\nHotkey Medicine\nEspera após Medicine (ms)\nPosicionamento\nPostura automática: OFF\nBest Tile: OFF\nPerfect lure: OFF\nPerfect: soltar com HP até %\nAlcance do Perfect (SQM)\nRebox: OFF\nDesenhar área da skill\nRevive e fim do combate\nRevive: OFF\nRevive seguro: OFF\nHotkey Revive\nEspera após última skill (ms)\nDeixar Shiny: OFF\nParar com até (monstros)\n\nDeixar Shiny desligado: bate Revive e comba até matar todo o lure (0 monstros vivos).\n\nEmergência HP do Pokémon %\n\nNa action bar do jogo: Medicine em “Usar no Pokémon” e Revive em “Auto Revive”. Informe as hotkeys acima.\n\nSkills do Pokémon\nCura: OFF\nSkill (mX)\nHP %\nBuff: OFF\nSkills (mX)\nHP %\n1. LURAR\n2. COMBO\n3. REVIVE\n4. ANDAR\n\nParado. Inicie o Target e o Walker para caçar.\n\nIniciar Target\n\nInício bloqueado · 2 ajustes pendentes.\n\nVerifique antes de iniciar\n\nSelecione um cliente na conexão, no topo do menu.\n\nVer conexão\n\nConfira Combate > Criaturas configuradas: adicione pelo menos uma criatura usando + Adicionar.\n\nIr ao ajuste\nPrioridade Shiny\n★ Atacar Shiny primeiro: OFF\nTempo humano\nVariação de cadência (anti-detec): OFF\nMonstros configurados · 0\n\nAdicione as criaturas no formulário ao lado.\n\nPKA Tools · 3.3.1 / reconstrucao local"
   },
   "checks": {
     "tabs": [
       {
-        "name": "Scripts",
-        "fields": 3,
-        "text": 179
-      },
-      {
-        "name": "Targeting",
+        "name": "Combate",
         "fields": 29,
-        "text": 1871
+        "text": 1869
       },
       {
         "name": "Healer",
@@ -33,7 +27,7 @@
         "text": 727
       },
       {
-        "name": "Walker",
+        "name": "CaveBot",
         "fields": 17,
         "text": 1491
       },

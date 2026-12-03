@@ -43,7 +43,7 @@ async function runLiveAudit(window, runtime, getSessions) {
     fs.writeFileSync(path.join(root, screenshot), (await window.webContents.capturePage()).toPNG());
     report.tabs.push({ title, status: 'ui-rendered-only', screenshot, ...state });
   }
-  const walkerIndex = tabs.findIndex(title => /^walker$/i.test(title));
+  const walkerIndex = tabs.findIndex(title => /^(?:walker|cavebot)$/i.test(title));
   if (walkerIndex < 0) { report.walker.reason = 'Walker tab missing.'; return report; }
   await evaluate('document.querySelectorAll("#tabs button")[' + walkerIndex + '].click();true');
   await delay(400);

@@ -1099,7 +1099,7 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
     fs.writeFileSync(path.join(root, 'app-smoke.png'), image.toPNG());
     fs.writeFileSync(path.join(root, 'app-smoke.json'), JSON.stringify({ state, checks, failures }, null, 2) + '\n');
     console.log(JSON.stringify({ state, checks, failures }));
-    app.exit(failures.length || state.tabs.length !== 8 || state.profile !== 'Default' ? 1 : 0);
+    app.exit(failures.length || state.tabs.length !== 7 || state.profile !== 'Default' ? 1 : 0);
   }
   if (audit) {
     await new Promise(resolve => setTimeout(resolve, 1200));

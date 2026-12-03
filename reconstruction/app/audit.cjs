@@ -48,7 +48,7 @@ async function runAudit(window) {
     return passed === true;
   };
   const status = () => evaluate('window.pkaDiag.status()');
-  const clickTab = index => evaluate(`document.querySelectorAll("#tabs button")[${index}].click();true`);
+  const clickTab = tabKey => evaluate('document.querySelector(' + JSON.stringify(`#tabs button[data-tab="${tabKey}"]`) + ').click();true');
   const clickButton = regex => evaluate(
     '(()=>{const b=[...document.querySelectorAll("button")].find(n=>' + regex + '.test(n.textContent));if(!b)return null;b.click();return b.textContent.trim();})()');
   // Starts the module only if it is not already running (the auto-healer may have
@@ -94,7 +94,7 @@ async function runAudit(window) {
     record('manual.move', after.x > before.x, { from: before, to: after });
 
     // 4. Walker: record a point, walk away, start, expect convergence.
-    await clickTab(3);
+    await clickTab('walker');
     await sleep(300);
     await clickButton('/Gravar|Parar grava/');
     await sleep(400);
@@ -109,7 +109,7 @@ async function runAudit(window) {
       }
       return position.position;
     })();
-    await clickTab(3);
+    await clickTab('walker');
     await sleep(200);
     const walkerEnabled = await evaluate('!document.getElementById("run-module").disabled');
     let walkerOk = false;
@@ -129,7 +129,7 @@ async function runAudit(window) {
       id: 9001 + index, name: 'Wild', type: 1, is_player: false, canAttack: true, healthPercent: 100,
       pos: { x: 3318 + (index % 4), y: 2262 + Math.floor(index / 4), z: 9 } }));
     await simulate({ health: 100, creatures: wilds });
-    await clickTab(1);
+    await clickTab('target');
     await sleep(300);
     /* Combo nativo: a UI expoe a hotkey do AutoCombo no modo nativo e esconde a
      * sequencia manual. O perfil antigo (`n`) tambem vale. */
@@ -155,7 +155,7 @@ async function runAudit(window) {
 
     // 6. Heal cast: low HP + configured healer -> a heal skill is accepted.
     await simulate({ health: 100 });
-    await clickTab(2);
+    await clickTab('healer');
     await sleep(300);
     await setLabelNumber('Curar abaixo de', 80);
     const healMoveSlot = 1;
@@ -165,7 +165,7 @@ async function runAudit(window) {
     await setIdValue('healer-returnPokemonName', 'Charizard');
     await sleep(1200); // autosave settles
     await simulate({ health: 40 });
-    await clickTab(2);
+    await clickTab('healer');
     await sleep(200);
     const healReady = await evaluate('!document.getElementById("run-module").disabled');
     let healCast = null;
@@ -182,7 +182,7 @@ async function runAudit(window) {
 
     // 7. Switch confirmation: switch out, healer switches back, client confirms it.
     await simulate({ health: 100, activeSlot: 1 });
-    await clickTab(2);
+    await clickTab('healer');
     await sleep(300);
     await setLabelNumber('Curar abaixo de', 0);
     await setIdValue('healer-returnPokemonName', 'Charizard');
@@ -195,7 +195,7 @@ async function runAudit(window) {
       if ((await status()).activeSlot === 2) { switchedOut = true; break; }
       await sleep(150);
     }
-    await clickTab(2);
+    await clickTab('healer');
     await sleep(200);
     const switchReady = await evaluate('!document.getElementById("run-module").disabled');
     let switchBack = false;
@@ -210,7 +210,7 @@ async function runAudit(window) {
 
     // 8. Alerts monitor reaches the enabled state (observable event).
     await evaluate('window.__auditAlertState=[];try{window.pka.onAlertState(function(v){window.__auditAlertState.push(v);});}catch(e){}true');
-    await clickTab(5);
+    await clickTab('alerts');
     await sleep(300);
     const monitorReady = await evaluate('!document.getElementById("monitor").disabled');
     if (monitorReady) {

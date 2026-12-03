@@ -11,9 +11,13 @@ async function runSmoke(window, store, showStatus) {
     throw Error('Smoke condition timed out: ' + expression);
   };
   const tabs = [];
-  for (let index = 0; index < 8; index++) {
+  const tabCount = await evaluate('document.querySelectorAll("#tabs button").length');
+  assert.equal(tabCount, 7);
+  for (let index = 0; index < tabCount; index++) {
     tabs.push(await evaluate('(() => {const button=document.querySelectorAll("#tabs button")[' + index + '];button.click();return {name:button.textContent,fields:document.querySelectorAll("#settings input,#settings select,#settings textarea").length,text:document.querySelector("#settings").textContent.length};})()'));
   }
+  assert.equal(tabs[0].name, 'Combate');
+  assert.equal(tabs.some(tab => /^scripts$/i.test(tab.name)), false);
   assert(tabs.every(tab => tab.text > 0));
   await evaluate('document.getElementById("profile-name").value="Smoke Integration";document.getElementById("profile-create").dispatchEvent(new Event("submit",{bubbles:true,cancelable:true}));true');
   await waitFor('document.getElementById("profile-current").textContent==="Smoke Integration"');

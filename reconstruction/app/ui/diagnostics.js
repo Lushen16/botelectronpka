@@ -21,7 +21,7 @@
     if (isChain) {
       const configIssues = issues.filter(issue => issue.action !== 'connection').map(issue => (
         issue.path === 'target.combo.usePokeStop'
-          ? { ...issue, message: 'Confira Targeting > Combo > PokeStop: no modo chain o estado do PokeStop não é lido; desative PokeStop em Antes do combo.' }
+          ? { ...issue, message: 'Confira Combate > Combo > PokeStop: no modo chain o estado do PokeStop não é lido; desative PokeStop em Antes do combo.' }
           : issue
       ));
       if (!(telemetry?.nativeVerified && telemetry?.pulseVersion === 3 && telemetry?.position)) {
