@@ -95,6 +95,7 @@ module.exports = { createDiagnosticApis, diagnosticsEnabled };
 
 const exposed=createRendererApis(ipcRenderer);
 contextBridge.exposeInMainWorld('pka',exposed.pka);
+contextBridge.exposeInMainWorld('pkaApp',{relaunch:()=>ipcRenderer.invoke('pka-app:relaunch')});
 if(typeof process!=='undefined'&&Array.isArray(process.argv)&&diagnosticsEnabled(process.env||{},process.argv)){
   contextBridge.exposeInMainWorld('pkaDiag',createDiagnosticApis(ipcRenderer).pkaDiag);
 }

@@ -23,6 +23,8 @@ button.danger { color: #edc0c9; background: #632638; border-color: #813447; }
 button.on, button.walker-start, button.target-start { background: #1a5c30; border-color: #28653d; color: #dceee2; }
 button.target-start:hover:not(:disabled), button.walker-start:hover:not(:disabled), button.on:hover:not(:disabled) { background: #236e3e; }
 button.walker-stop { background: #8c2030; border-color: #9d3544; }
+button.reload-update { background: #1d6fe8; border-color: #3b88f5; color: #f2f7ff; font-weight: 600; }
+button.reload-update:hover:not(:disabled) { background: #2b7df5; border-color: #60a5fa; }
 input, select, textarea { width: 100%; min-width: 0; min-height: 25px; padding: 4px 6px; color: #c5cdd9; background: #16181b; border: 1px solid #35212b; border-radius: 0; }
 input:focus, select:focus, textarea:focus { outline: 1px solid #cc3366; outline-offset: 0; }
 input[type=checkbox] { width: 13px; height: 13px; min-height: 13px; margin: 0; accent-color: #cc3366; cursor: pointer; }

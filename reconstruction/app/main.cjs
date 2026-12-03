@@ -37,6 +37,7 @@ const os = require('node:os');
 const { OtmmReader } = require('../otmm.cjs');
 const { createPathPlanner } = require('../pathfinder.cjs');
 const { createShortcutManager } = require('./shortcuts.cjs');
+const { acquireSingleInstanceLock, createRelaunchHandler } = require('./relaunch.cjs');
 const root = path.resolve(__dirname, '../..');
 require(path.join(root, 'extracted_v3.3.1/bytecode-runtime.cjs'));
 const configSharing = require(path.join(root, 'extracted_v3.3.1/lib/config-sharing.jsc'));
@@ -52,7 +53,7 @@ const dataRoot = path.join(root, smoke ? 'smoke-data' : audit ? 'audit-data' : '
 app.setPath('userData', path.join(dataRoot, 'electron'));
 const hasSingleInstanceLock = (smoke || audit || process.env.PKA_ALLOW_MULTI_INSTANCE === '1')
   ? true
-  : app.requestSingleInstanceLock();
+  : acquireSingleInstanceLock(app, process.argv);
 if (!hasSingleInstanceLock) {
   console.error('[pka] Outra instancia ja esta em execucao; encaminhando foco e encerrando.');
   app.exit(0);
@@ -955,6 +956,25 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
   });
   ipcMain.on('pka-look:close', event => {
     if (lookWindow && !lookWindow.isDestroyed() && event.sender === lookWindow.webContents) lookWindow.hide();
+  });
+  const relaunchApp = createRelaunchHandler({
+    app,
+    session,
+    onBeforeClose: () => { closing = true; },
+    unregisterShortcuts: () => { globalShortcut.unregisterAll(); },
+    closeLook: () => { lookWindow?.destroy(); },
+    closeMonitor: () => { monitor?.close(); },
+    closeRuntime: () => engineRuntime?.close(),
+    stopProviders: () => stopLiveProvider(),
+    getWindow: () => window,
+  });
+  ipcMain.handle('pka-app:relaunch', async event => {
+    if (!window || window.isDestroyed()) return { accepted: false };
+    if (event.sender !== window.webContents ||
+        event.senderFrame !== window.webContents.mainFrame ||
+        event.senderFrame.url !== 'pka://app/index.html') throw Error('Origem IPC nao permitida.');
+    if (smoke || audit) return { accepted: true, skipped: true };
+    return await relaunchApp();
   });
   await window.loadURL('pka://app/index.html');
   if (!smoke && !audit) {
