@@ -1549,6 +1549,154 @@ test('windowState-only (backend sem booleano minimized) tambem e tratado como mi
     'ack.windowState=minimized deve marcar windowMinimized mesmo sem ack.minimized');
 });
 
+test('restauracao apos minimizado com obstaculo real: tolera 2 janelas e volta a promover obstacle sem deadlock', async t => {
+  const client = { minimized: false, x: 100, y: 100 };
+  let blockedX = null;
+  let seq = 0;
+  const s = await setup(t, {
+    config: { walker: { loop: false, stepIntervalMs: 400, continuousInput: true, waypoints: [point(180)] } },
+    sink: {
+      stepAsync(dir) {
+        if (!client.minimized) {
+          const [dx, dy] = deltas[dir];
+          const nx = client.x + dx;
+          const ny = client.y + dy;
+          if (!(blockedX !== null && nx === blockedX && ny === 100)) {
+            client.x = nx;
+            client.y = ny;
+          }
+        }
+        return { accepted: true, minimized: client.minimized };
+      },
+      releaseWalk() { return true; },
+    },
+  });
+  const drive = async (from, until) => { for (let ms = from; ms < until; ms += 50) await s.at(ms); };
+  const pub = (at) => s.publish(++seq, at, pos(client.x, client.y));
+
+  pub(10000); await drive(10000, 15000);
+  assert.ok(client.x > 100);
+
+  client.minimized = true;
+  pub(15000); await drive(15000, 20000);
+  pub(20000); await drive(20000, 25000);
+  assert.equal(s.runtime.state.walker.windowMinimized, true);
+
+  /* Restaura diante de um obstaculo real logo a leste (blockedX, 100). */
+  blockedX = client.x + 1;
+  client.minimized = false;
+  pub(25000); await drive(25000, 30000);
+  pub(30000); await drive(30000, 35000);
+  assert.equal(s.runtime.state.walker.obstacles.length, 0, '1a janela visivel pos-restore ainda sob tolerancia');
+  pub(35000); await drive(35000, 40000);
+  assert.equal(s.runtime.state.walker.obstacles.length, 0, '2a janela visivel pos-restore ainda sob tolerancia');
+
+  /* A partir da 3a e 4a janelas visiveis, a deteccao de obstaculo volta a operar e contorna. */
+  pub(40000); await drive(40000, 45000);
+  pub(45000); await drive(45000, 50000);
+  assert.ok(s.runtime.state.walker.obstacles.length >= 1,
+    'deve voltar a promover obstaculo real apos estourar a tolerancia pos-minimizado');
+  pub(50000); await drive(50000, 55000);
+  assert.ok(client.x > blockedX, 'deve contornar o obstaculo e continuar avancando: x=' + client.x + ' blockedX=' + blockedX);
+});
+
+test('ordem nao-walk com keepWalk no mesmo tick nao consome settleChainStep do walk', async t => {
+  const chamadas = [];
+  const s = await setup(t, {
+    config: { walker: { loop: false, stepIntervalMs: 400, continuousInput: true, waypoints: [point(140)] } },
+    sink: {
+      potion(hotkey) {
+        chamadas.push({ kind: 'potion', hotkey });
+        return { accepted: true };
+      },
+      stepAsync(dir) {
+        chamadas.push({ kind: 'walk', dir });
+        return { accepted: true, minimized: true, windowState: 'minimized', heldDirection: dir };
+      },
+      releaseWalk() { return true; },
+    },
+  });
+  const origTick = s.runtime.frameAutomation.tick.bind(s.runtime.frameAutomation);
+  let injetado = false;
+  s.runtime.frameAutomation.tick = (frame, now) => {
+    const decision = origTick(frame, now);
+    if (!injetado && decision.phase === 'walker' && decision.pauseWalker === false) {
+      injetado = true;
+      decision.orders.push({ name: 'potion', parameter: 'F8' });
+    }
+    return decision;
+  };
+
+  s.publish(1, 10000, pos(100));
+  const res = await s.at(10000);
+  assert.deepEqual(chamadas.map(c => c.kind), ['potion', 'walk']);
+  assert.equal(res.faults.length, 0);
+  assert.equal(s.runtime.state.walker.windowMinimized, true,
+    'ACK do potion nao pode consumir settleChainStep e descartar minimized do walk');
+  assert.equal(s.runtime.state.walker.windowState, 'minimized');
+  /* Janela minimizada: a projecao NAO avanca no papel. A unica posicao honesta
+   * e' a origem observada da janela (`chainWindow.origin` = pos(100)), nunca o
+   * passo fantasma pos(101) que o jogo throttled nao executou. */
+  assert.deepEqual(s.runtime.state.walker.projectedPosition, pos(100),
+    'minimizado: projectedPosition deve ancorar na origem observada, nao avancar');
+});
+
+test('runFrameTick atualiza runtime.last antes de emitir change e preserva erro real/winMeta em falha de walk', async t => {
+  let modo = 'ok';
+  const capturasChange = [];
+  const s = await setup(t, {
+    config: { walker: { loop: false, stepIntervalMs: 400, continuousInput: true, waypoints: [point(140)] } },
+    sink: {
+      stepAsync() {
+        if (modo === 'throw-meta') {
+          throw Object.assign(Error('Timeout Win32 no passo'), {
+            minimized: true, focused: false, windowState: 'minimized',
+          });
+        }
+        if (modo === 'reject-adapter') {
+          return {
+            accepted: false,
+            error: 'PostMessageW rejeitado: Win32 error 5.',
+            minimized: false, focused: false, windowState: 'background',
+          };
+        }
+        return { accepted: true, minimized: false, focused: true, windowState: 'focused' };
+      },
+      releaseWalk() { return true; },
+    },
+  });
+
+  s.runtime.on('change', state => {
+    capturasChange.push({
+      last: s.runtime.last ? structuredClone(s.runtime.last) : null,
+      walker: state.walker ? structuredClone(state.walker) : null,
+    });
+  });
+
+  s.publish(1, 10000, pos(100));
+  await s.at(10000);
+  const primeiro = capturasChange.at(-1);
+  assert.equal(primeiro.last?.walk?.action, 'move',
+    'runtime.last ja deve refletir o tick corrente dentro do evento change');
+  assert.equal(primeiro.walker?.windowState, 'focused');
+
+  modo = 'throw-meta';
+  await s.at(10500);
+  const erroCatch = capturasChange.at(-1);
+  assert.equal(erroCatch.walker?.sinkError, 'Timeout Win32 no passo',
+    'sinkError deve preservar erro real da excecao no catch do walk');
+  assert.equal(erroCatch.walker?.windowMinimized, true);
+  assert.equal(erroCatch.walker?.windowState, 'minimized');
+  assert.equal(erroCatch.last?.faults?.[0]?.error, 'Timeout Win32 no passo');
+
+  modo = 'reject-adapter';
+  s.publish(2, 15000, pos(100));
+  await s.at(15000);
+  const erroFatal = capturasChange.at(-1);
+  assert.equal(erroFatal.last?.status, 'error');
+  assert.equal(erroFatal.last?.error, 'PostMessageW rejeitado: Win32 error 5.');
+});
+
 test('amostra obsoleta (mesmo seq): nao despacha cegamente, nao corrompe timing/obstaculo e retoma', async t => {
   const client = { x: 100 };
   let seq = 0;
@@ -1580,4 +1728,886 @@ test('amostra obsoleta (mesmo seq): nao despacha cegamente, nao corrompe timing/
   const antes = client.x;
   pub(45000); await drive(45000, 50000);
   assert.ok(client.x > antes, 'progresso normal apos amostra fresca');
+});
+
+
+/* ---------------------------------------------------------------------------
+ * FRENTE DEEPSEEK — projecao honesta, diagonal saudavel, bolso de parede,
+ * obstaculo dinamico em diverged e folga de parede no pathfinder.
+ * --------------------------------------------------------------------------- */
+
+test('projecao ancorada na origem observada enquanto a janela esta minimizada', async t => {
+  let minimized = true;
+  const s = await setup(t, {
+    config: { walker: { loop: false, stepIntervalMs: 400, continuousInput: true,
+      waypoints: [point(160)] } },
+    sink: {
+      stepAsync() { return { accepted: true, minimized }; },
+      releaseWalk() { return true; },
+    },
+  });
+  s.publish(1, 10000, pos(100));
+  await s.drive(10000, 15000);
+  const diag = s.runtime.state.walker;
+  assert.equal(diag.windowMinimized, true);
+  /* Vários passos foram despachados, mas o jogo esta throttled: a projecao
+   * NAO pode avancar alem da origem observada. */
+  assert.deepEqual(diag.projectedPosition, pos(100),
+    'minimizado: projectedPosition deve ser a origem observada, nao passo fantasma');
+  assert.equal(diag.projectedIndex, diag.confirmedIndex);
+
+  /* Restaurar (minimized=false) volta a projetar sobre os passos da janela. */
+  minimized = false;
+  s.publish(2, 15000, pos(100));
+  await s.at(15000);
+  const depois = s.runtime.state.walker;
+  assert.equal(depois.windowMinimized, false);
+  assert.notDeepEqual(depois.projectedPosition, pos(100),
+    'restaurado: projecao volta a refletir os passos projetados');
+});
+
+test('janela mista diverged nao envenena diagonalStepMs; desvio lateral preserva diagonal', async t => {
+  /* Prepara historico cardinal (>= 2 janelas: 8 e 7 passos em 5s) mantendo
+   * cardinal < 600ms para o pathfinder usar diagonais no trecho seguinte. Na
+   * janela mista (115,100) -> (117,100) -> (120,103) -> (135,103), observar
+   * (118,102) gera desvio lateral curto (`offsetDirs.length === 1`,
+   * `shortfall === 5`, `motivo === 'diverged'`). No HEAD `diagonalStepMs`
+   * saltava ~817 -> 997; aqui `!onCorridor` bloqueia a calibracao da diagonal. */
+  const s = await setup(t, {
+    tile: () => free,
+    config: { walker: { loop: false, stepIntervalMs: 400, continuousInput: true,
+      waypoints: [
+        point(117),
+        { action: 'walk', pos: pos(120, 103) },
+        { action: 'walk', pos: pos(135, 103) },
+      ] } },
+    sink: {
+      stepAsync() { return { accepted: true }; },
+      releaseWalk() { return true; },
+    },
+  });
+  s.publish(1, 10000, pos(100));
+  await s.drive(10000, 15000);
+  s.publish(2, 15000, pos(108));
+  await s.drive(15000, 20000);
+  s.publish(3, 20000, pos(115));
+  await s.drive(20000, 25000);
+  const diagonalAntes = s.runtime.state.walker.timing.diagonalStepMs;
+  s.publish(4, 25000, pos(118, 102));
+  await s.at(25000);
+  const t2 = s.runtime.state.walker;
+  assert.equal(t2.trace.at(-1).motivo, 'diverged');
+  assert.ok(t2.timing.diagonalStepMs <= diagonalAntes + 1,
+    'janela mista diverged nao pode inflar diagonalStepMs: antes=' + diagonalAntes
+    + ' depois=' + t2.timing.diagonalStepMs);
+});
+
+test('diagonal nao medida acompanha a queda do cardinal (nao congela em 2.6x)', async t => {
+  /* Cliente rapido: cardinal converge < 400. Enquanto a diagonal nunca foi
+   * medida, ela deve acompanhar a proporcao inicial (~1.9x), nao ficar presa
+   * em 760 ms (2.6x) — que faria o pathfinder desligar diagonais. */
+  const comandos = [];
+  const s = await setup(t, {
+    config: {
+      walker: {
+        loop: true,
+        waypoints: [
+          { action: 'walk', param: '', pos: pos(100, 100) },
+          { action: 'walk', param: '', pos: pos(118, 100) },
+          { action: 'walk', param: '', pos: pos(118, 118) },
+          { action: 'walk', param: '', pos: pos(100, 118) },
+        ],
+      },
+    },
+    sink: {
+      stepAsync(dir, _guard, holdMs) {
+        comandos.push({ dir, holdMs: holdMs || 0 });
+        return { accepted: true, heldDirection: holdMs ? dir : undefined };
+      },
+      releaseWalk() { return true; },
+    },
+  });
+  let world = pos(100, 100);
+  let tecla = null;
+  let venceEm = -Infinity;
+  let proximo = 10000;
+  let seq = 1;
+  s.publish(seq, 10000, { ...world });
+  for (let ms = 10040; ms <= 35000; ms += 40) {
+    s.setNow(ms);
+    const antes = comandos.length;
+    await s.runtime.tick();
+    if (comandos.length > antes) {
+      const cmd = comandos.at(-1);
+      tecla = cmd.holdMs > 0 ? cmd.dir : null;
+      venceEm = cmd.holdMs > 0 ? ms + cmd.holdMs : -Infinity;
+    }
+    if (tecla !== null && ms >= venceEm) tecla = null;
+    if (tecla !== null && ms >= proximo) {
+      world = { x: world.x + deltas[tecla][0], y: world.y + deltas[tecla][1], z: 7 };
+      proximo = ms + (tecla < 4 ? 280 : 540);
+    }
+    if (ms % 5000 === 0) s.publish(++seq, ms, { ...world });
+  }
+  const timing = s.runtime.state.walker.timing;
+  assert.ok(timing.cardinalStepMs < 400, 'cardinal devia cair: ' + timing.cardinalStepMs);
+  assert.ok(timing.diagonalStepMs <= Math.round(timing.cardinalStepMs * 2.0),
+    'diagonal nao medida deve acompanhar o cardinal (<= ~2x): card=' + timing.cardinalStepMs
+    + ' diag=' + timing.diagonalStepMs);
+});
+
+
+test('salto grande para fora do corredor nao promove obstaculo apos uma unica janela estacionaria', async t => {
+  /* Reproducao do Achado 2: (100,100) -> salto para (100,115) -> (100,115) em
+   * 20s tem APENAS uma janela estacionaria no tile novo; so' na 2a janela
+   * estacionaria em (100,115) (25s) o obstaculo em (101,115) pode nascer. */
+  const s = await setup(t, {
+    config: { walker: { loop: false, stepIntervalMs: 400, continuousInput: true,
+      waypoints: [point(130)] } },
+    sink: {
+      stepAsync() { return { accepted: true }; },
+      releaseWalk() { return true; },
+    },
+  });
+  s.publish(1, 10000, pos(100));
+  await s.drive(10000, 15000);
+  s.publish(2, 15000, pos(100, 115));
+  await s.drive(15000, 20000);
+  s.publish(3, 20000, pos(100, 115));
+  await s.at(20000);
+  assert.equal(s.runtime.state.walker.obstacles.length, 0,
+    '1 janela estacionaria apos salto nao pode promover obstaculo no tile novo');
+
+  await s.drive(20050, 25000);
+  s.publish(4, 25000, pos(100, 115));
+  await s.at(25000);
+  const diag = s.runtime.state.walker;
+  assert.equal(diag.obstacles.length, 1);
+  assert.deepEqual(diag.obstacles[0].pos, pos(101, 115));
+});
+
+
+test('bolso de parede contem o hold da curva (real L-map): o passo que entra no vertice nao ganha o +200 de deadline', () => {
+  const { createWalkerEngine } = require('../reconstruction/engines/walker-engine.cjs');
+  const DEL = [[0, -1], [1, 0], [0, 1], [-1, 0], [1, -1], [1, 1], [-1, 1], [-1, -1]];
+  /* Mapa real em L: corredor leste por y=100 ate x=105, depois norte ate y=95.
+   * O bolso e' o tile IMEDIATAMENTE ao norte de overPos (106,100) => (106,99),
+   * que NAO faz parte do corredor: bloquea-lo so' afeta a sonda
+   * canStepKnown(overPos, norte) e liga wallPocketAhead sem mudar a rota. */
+  function mkPlanner(wallSet) {
+    const free = p => !wallSet.has(p.x + ',' + p.y);
+    function pathFrom(from, to) {
+      const dirs = []; let x = from.x, y = from.y;
+      while (x < to.x && free({ x: x + 1, y })) { dirs.push(1); x += 1; }
+      while (y > to.y && free({ x, y: y - 1 })) { dirs.push(0); y -= 1; }
+      return dirs;
+    }
+    const ok = (from, dir) => { const d = DEL[dir]; return free({ x: from.x + d[0], y: from.y + d[1] }); };
+    return {
+      hasMap: () => true, isTileUnknown: () => false, isTileBlocked: p => !free(p), terrainFactor: () => 1,
+      canStep: ok, canStepKnown: ok,
+      planTimed: (from, to) => { const dirs = pathFrom(from, to);
+        return dirs.length ? { direction: dirs[0], remaining: dirs.length - 1, directions: dirs }
+          : { direction: null, remaining: 0, directions: [] }; },
+      plan: (from, to) => { const d = pathFrom(from, to); return d.length ? { direction: d[0], remaining: d.length - 1 } : null; },
+    };
+  }
+  function drive(wallSet) {
+    const eng = createWalkerEngine({ walker: { loop: false, stepIntervalMs: 400, continuousInput: true, chainMinStepMs: 220,
+      waypoints: [{ action: 'walk', param: '', pos: pos(105, 100) }, { action: 'walk', param: '', pos: pos(105, 95) }] } },
+      { stepPlanner: mkPlanner(wallSet) });
+    const sent = []; const sink = { command(name, param, extra) { sent.push({ param, extra }); } };
+    const now = 10000, deadline = now + 5000;
+    const sample = { position: pos(100, 100), playerId: 1, mapId: 1, tick: 1, sampledAtMs: now };
+    if (!eng.openChainWindow(sample, now, 5000, null)) return null;
+    for (let k = 0; k < 12; k += 1) {
+      const t = now + 60 + k * 400;
+      const r = eng.stepChain(sample, sink, t); if (r.action !== 'move') break;
+      eng.settleChainStep(true, { delivered: true, status: 0, startedAtMs: t, requestedAtMs: t });
+    }
+    /* Ultimo passo LESTE (entra no vertice): eh o que o bolso contem. */
+    const leste = sent.filter(s => s.param === 1);
+    const ultimo = leste.at(-1);
+    return ultimo && Number.isFinite(ultimo.extra?.holdUntil) ? ultimo.extra.holdUntil - deadline : null;
+  }
+  const aberto = drive(new Set());
+  const bolso = drive(new Set(['106,99']));
+  assert.ok(Number.isFinite(aberto) && Number.isFinite(bolso),
+    'ambos os cenarios devem despachar o passo leste: aberto=' + aberto + ' bolso=' + bolso);
+  assert.ok(bolso < aberto,
+    'no bolso o hold da curva deve ser MENOR que na curva aberta (clamp remove o excesso): '
+    + 'aberto=' + aberto + 'ms bolso=' + bolso + 'ms');
+});
+
+
+test('obstaculo dinamico em diverged curto: mesma origem com desvio lateral promove na 2a janela', async t => {
+  /* Janela 1 em (100,100) tentando leste (101,100) fica parada -> suspectEdge.
+   * Janela 2 partindo da mesma origem (100,100) tentando leste desliza 1 tile
+   * ao sul (100,101) com shortfall>=5 e sem avancar leste -> promove (101,100). */
+  const s = await setup(t, {
+    config: { walker: { loop: false, stepIntervalMs: 400, continuousInput: true,
+      waypoints: [point(130)] } },
+    sink: {
+      stepAsync() { return { accepted: true }; },
+      releaseWalk() { return true; },
+    },
+  });
+  s.publish(1, 10000, pos(100));
+  await s.drive(10000, 15000);
+  s.publish(2, 15000, pos(100));
+  await s.drive(15000, 20000);
+  assert.equal(s.runtime.state.walker.obstacles.length, 0, '1a janela cria apenas suspeita');
+  s.publish(3, 20000, pos(100, 101));
+  await s.at(20000);
+  const diag = s.runtime.state.walker;
+  assert.equal(diag.obstacles.length, 1);
+  assert.deepEqual(diag.obstacles[0].pos, pos(101, 100));
+});
+
+test('laco terminal que revisita tile na mesma janela conclui sem obstaculo falso nem spike cardinal', async t => {
+  /* Achado 1 (wk_xatu): rota nao-loop que passa em (101,100) e fecha em
+   * (101,100) dentro da mesma janela deve pausar antes da ocorrencia repetida
+   * (ambiguousStopOcc) e concluir limpa sem falsos obstaculos nem inflar cardinal. */
+  const s = await setup(t, {
+    config: { walker: { loop: false, stepIntervalMs: 400, continuousInput: true,
+      waypoints: [
+        { action: 'walk', param: '', pos: pos(100, 100) },
+        { action: 'walk', param: '', pos: pos(103, 100) },
+        { action: 'walk', param: '', pos: pos(103, 101) },
+        { action: 'walk', param: '', pos: pos(101, 101) },
+        { action: 'walk', param: '', pos: pos(101, 100) },
+      ] } },
+    sink: {
+      stepAsync() { return { accepted: true }; },
+      releaseWalk() { return true; },
+    },
+  });
+  let world = pos(100, 100);
+  let seq = 1;
+  s.publish(seq, 10000, { ...world });
+  for (let ms = 10050; ms <= 30000; ms += 50) {
+    s.setNow(ms);
+    const res = await s.runtime.tick();
+    if (res?.walk?.expected) world = { ...res.walk.expected };
+    if (ms % 5000 === 0) s.publish(++seq, ms, { ...world });
+    if (s.runtime.automation.walker.state.finished) break;
+  }
+  assert.equal(s.runtime.automation.walker.state.finished, true);
+  assert.equal(s.runtime.state.walker.obstacles.length, 0);
+  assert.ok(s.runtime.state.walker.timing.cardinalStepMs <= 400,
+    'nao pode inflar cardinal em laco terminal: ' + s.runtime.state.walker.timing.cardinalStepMs);
+});
+
+test('reconciliacao com exactCands > 1 nao promove obstaculo nem infla cardinal', async t => {
+  /* Achado 1 (ambiguidade na reconciliacao): ida-e-volta com duas ocorrencias
+   * plausiveis do mesmo tile (exactCands.length > 1) nao promove obstaculo falso. */
+  const s = await setup(t, {
+    config: { walker: { loop: false, stepIntervalMs: 400, continuousInput: true,
+      waypoints: [point(102), point(100), point(120)] } },
+    sink: {
+      stepAsync() { return { accepted: true }; },
+      releaseWalk() { return true; },
+    },
+  });
+  s.publish(1, 10000, pos(100));
+  await s.drive(10000, 15000);
+  /* (101,100) aparece na ida (occ 1) e na volta (occ 3) da mesma janela. */
+  s.publish(2, 15000, pos(101));
+  await s.drive(15000, 20000);
+  s.publish(3, 20000, pos(101));
+  await s.at(20000);
+  assert.equal(s.runtime.state.walker.obstacles.length, 0);
+  assert.ok(s.runtime.state.walker.timing.cardinalStepMs <= 400);
+});
+
+test('erro fatal com minimized preservado em fault antes de notifySkipped', async t => {
+  /* Achado 3: rejeicao nao-transiente do sink dispara evento `fault` antes do
+   * `catch`. O EngineRuntime deve liquidar a proposta pendente ANTES de
+   * `notifySkipped()` para preservar `windowMinimized`, `windowState` e `sinkError`. */
+  const s = await setup(t, {
+    sink: {
+      stepAsync() {
+        return {
+          accepted: false,
+          minimized: true,
+          focused: false,
+          windowState: 'minimized',
+          error: 'PostMessageW rejeitado: Win32 error 5.',
+        };
+      },
+      releaseWalk() { return true; },
+    },
+  });
+  const changes = [];
+  s.runtime.on('change', st => changes.push(st));
+  s.publish(1, 10000, pos(100));
+  await s.at(10000);
+
+  const errChange = changes.find(c => c.status === 'error');
+  assert.ok(errChange, 'deve emitir change com status error');
+  assert.equal(errChange.walker.windowMinimized, true);
+  assert.equal(errChange.walker.windowState, 'minimized');
+  assert.equal(errChange.walker.sinkError, 'PostMessageW rejeitado: Win32 error 5.');
+  assert.equal(s.runtime.state.status, 'error');
+  assert.equal(s.runtime.state.walker.windowMinimized, true);
+  assert.equal(s.runtime.state.walker.windowState, 'minimized');
+  assert.equal(s.runtime.state.walker.sinkError, 'PostMessageW rejeitado: Win32 error 5.');
+});
+
+/* ---------------------------------------------------------------------------
+ * Frente DeepSeek (rodada 2) — bestReconn, foco, criatura distante, tentative.
+ * --------------------------------------------------------------------------- */
+
+test('bestReconn: rota compacta em loop nao salta para frente do searchMaxOcc nem uma volta inteira', async t => {
+  /* Subcaso A (searchMaxOcc): 5 waypoints; apos 2 passos (searchMaxOcc=2),
+   * sample (100,106) fica com dy=6 (> 2 -> fora de nearCands, entra em bestReconn)
+   * e a dist 1 de occ=15 (wp[3]=(100,105), candMinAbs=3 < wp.length-1).
+   * Sem clamp em searchMaxOcc, bestReconn pularia para wp[3]. */
+  const wpSearch = [
+    { action: 'walk', param: '', pos: pos(100, 100) },
+    { action: 'walk', param: '', pos: pos(105, 100) },
+    { action: 'walk', param: '', pos: pos(105, 105) },
+    { action: 'walk', param: '', pos: pos(100, 105) },
+    { action: 'walk', param: '', pos: pos(100, 103) },
+  ];
+  const sA = await setup(t, { config: { walker: { loop: true,
+    stepIntervalMs: 400, continuousInput: false, waypoints: wpSearch } } });
+  sA.publish(1, 10000, pos(100, 100));
+  await sA.drive(10000, 10500);
+  const absAntesA = sA.runtime.state.walker.confirmedAbs;
+  sA.publish(2, 15000, pos(100, 106));
+  await sA.at(15000);
+  assert.equal(sA.runtime.state.walker.confirmedAbs, absAntesA,
+    'sem clamp de searchMaxOcc pularia para wp[3] (100,105) mais proximo');
+
+  /* Subcaso B (trava de volta inteira): perimetro de 6 tiles (4 waypoints) com
+   * continuousInput ativo mantem activeMs/searchMaxOcc >= 6; sample (97,97) fica
+   * fora de nearCands e a dist 3 de occ=6 (100,100) na 2a volta (candMinAbs=4 =>
+   * 4-1 >= 3). Sem a trava `candMinAbs - absCursor >= wp.length - 1`, saltaria a
+   * volta inteira. */
+  const wpLoop = [
+    { action: 'walk', param: '', pos: pos(100, 100) },
+    { action: 'walk', param: '', pos: pos(102, 100) },
+    { action: 'walk', param: '', pos: pos(102, 101) },
+    { action: 'walk', param: '', pos: pos(100, 101) },
+  ];
+  const sB = await setup(t, {
+    config: { walker: { loop: true, stepIntervalMs: 400, continuousInput: true, waypoints: wpLoop } },
+    sink: { stepAsync(dir) { return { accepted: true, heldDirection: dir }; }, releaseWalk() { return true; } },
+  });
+  sB.publish(1, 10000, pos(100, 100));
+  await sB.drive(10000, 15000);
+  const absAntesB = sB.runtime.state.walker.confirmedAbs;
+  sB.publish(2, 15000, pos(97, 97));
+  await sB.at(15000);
+  const absDepoisB = sB.runtime.state.walker.confirmedAbs;
+  assert.ok(absDepoisB - absAntesB < wpLoop.length - 1,
+    'nao pode avancar uma volta inteira (' + (wpLoop.length - 1) + '): antes=' + absAntesB + ' depois=' + absDepoisB);
+});
+
+test('transicao de foco background -> focused nao infla cardinalStepMs nem promove obstaculo', async t => {
+  let estado = 'background';
+  let change = false;
+  const s = await setup(t, {
+    config: { walker: { loop: false, stepIntervalMs: 400, continuousInput: true, waypoints: [point(400)] } },
+    sink: {
+      stepAsync() { return { accepted: true, windowState: estado, windowStateChanged: change }; },
+      releaseWalk() { return true; },
+    },
+  });
+  /* janela 1: background, movimento normal. */
+  s.publish(1, 10000, pos(100));
+  await s.drive(10000, 15000);
+  /* janela 2: troca para FOCUSED (windowStateChanged) e o despacho desta janela
+   * ja' sai com o estado 'focused'. O cliente congela em (101) nesta janela e na
+   * seguinte, simulando o throttle de 1-2 janelas apos a troca de foco. */
+  estado = 'focused'; change = true;
+  s.publish(2, 15000, pos(101));
+  await s.drive(15000, 20000);
+  const cardAntes = s.runtime.state.walker.timing.cardinalStepMs;
+  /* janela 3: cliente AINDA em (101) -> reconcilia a janela 2 (win.focusChanged
+   * =true) -> NAO infla cardinalStepMs nem promove obstaculo. */
+  change = false;
+  s.publish(3, 20000, pos(101));
+  await s.drive(20000, 25000);
+  const diag = s.runtime.state.walker;
+  assert.equal(diag.windowState, 'focused', 'windowState deve refletir o ACK');
+  assert.ok(diag.timing.cardinalStepMs < 700,
+    'troca de foco nao pode inflar cardinalStepMs para 700+: ' + diag.timing.cardinalStepMs
+    + ' (antes=' + cardAntes + ')');
+  assert.equal(diag.obstacles.length, 0, 'troca de foco nao promove obstaculo: ' + JSON.stringify(diag.obstacles));
+  /* janela 4+: cliente volta a andar normalmente, sem congelar no obstaculo falso. */
+  s.publish(4, 25000, pos(102));
+  await s.drive(25000, 30000);
+  s.publish(5, 30000, pos(103));
+  await s.at(30000);
+  assert.ok(s.runtime.state.walker.confirmedIndex >= 0, 'retoma o percurso sem congelar');
+});
+
+test('criatura a 12 tiles (fora do <=5 antigo) ja e contornada no corredor desde a Janela 1', async t => {
+  /* Corpo em (100,100), waypoint (130,100), criatura parada em (112,100): 12
+   * tiles de distancia. Com o raio expandido (10..16 escalado ao passo) o
+   * corredor DESVIA em Y antes de encostar; com o antigo raio fixo 5 a linha
+   * seguia reta ate' (111,100) e so' congelaria ao encostar. */
+  const s = await setup(t, {
+    config: { walker: { loop: false, stepIntervalMs: 400, continuousInput: true, waypoints: [point(130)] } },
+    sink: { stepAsync() { return { accepted: true }; }, releaseWalk() { return true; } },
+  });
+  s.publish(1, 10000, pos(100), { creatures: [{ id: 9, type: 1, name: 'Wild', healthPercent: 100, pos: pos(112, 100) }] });
+  await s.drive(10000, 15000);
+  const diag = s.runtime.state.walker;
+  const proj = diag.projectedPosition;
+  assert.ok(proj, 'deve haver projecao do corredor');
+  assert.notEqual(proj.y, 100,
+    'criatura a 12 tiles deve provocar desvio em Y (contorno), nao linha reta ate encostar: ' + JSON.stringify(proj));
+});
+
+test('desvio tentativo: batida seca no meio do corredor desvia em 5 s sem inflar cardinalStepMs', async t => {
+  /* Mapa livre; obstaculo dinamico em (116,100) fora do OTMM.
+   * Janela 1 (10000->15000): calibracao limpa 100 -> 112 (confirmedCardWindows >= 1).
+   * Janela 2 (15000->20000): anda 3 tiles 112 -> 115 e trava em (116,100) ate 20000.
+   * Na Janela 3 (20000): ja deve desviar de (116,100) na primeira direcao, com
+   * cardinalStepMs <= 450 e obstacles ainda vazio (so 1 janela). */
+  const s = await setup(t, {
+    config: { walker: { loop: false, stepIntervalMs: 400, continuousInput: true, waypoints: [point(130)] } },
+    sink: {
+      stepAsync(dir) { return { accepted: true, heldDirection: dir }; },
+      releaseWalk() { return true; },
+    },
+  });
+  s.publish(1, 10000, pos(100));
+  await s.drive(10000, 15000);
+  s.publish(2, 15000, pos(112));
+  await s.drive(15000, 20000);
+  s.publish(3, 20000, pos(115));
+  const desvio = await s.at(20000);
+  const diag = s.runtime.state.walker;
+  assert.notEqual(desvio.walk.direction, 1,
+    'batida seca pos-calibracao deve desviar ja na janela seguinte (5 s): ' + JSON.stringify(desvio.walk));
+  assert.notDeepEqual(desvio.walk.expected, pos(116));
+  assert.equal(diag.obstacles.length, 0, 'tentativo nao deve poluir obstacles antes da 2a confirmacao');
+  assert.ok(diag.timing.cardinalStepMs <= 450,
+    'tentativo nao deve inflar cardinalStepMs com batida no obstaculo: ' + diag.timing.cardinalStepMs);
+});
+
+test('desvio tentativo em gargalo de 1 tile faz fallback sem map-unconfirmed e sem chain-escape', async t => {
+  /* Corredor com parede em y != 100: (116,100) e gargalo unico.
+   * Na Janela 3 (t=20000), buildCorridor tenta primeiro COM tentative (116,100)
+   * e ao falhar faz fallback SEM tentativos (excluindo chain-escape e mantendo
+   * avanco para alem de x=116 na janela seguinte). */
+  const planCalls = [];
+  let gravar = false;
+  const s = await setup(t, {
+    tile: ({ y }) => y === 100 ? free : wall,
+    onPlan: (_from, _goal, _timing, extraBlocked) => {
+      if (gravar) planCalls.push((extraBlocked || []).map(p => `${p.x},${p.y}`));
+    },
+    config: { walker: { loop: false, stepIntervalMs: 400, continuousInput: true, waypoints: [point(130)] } },
+    sink: {
+      stepAsync(dir) { return { accepted: true, heldDirection: dir }; },
+      releaseWalk() { return true; },
+    },
+  });
+  s.publish(1, 10000, pos(100));
+  await s.drive(10000, 15000);
+  s.publish(2, 15000, pos(112));
+  await s.drive(15000, 20000);
+  gravar = true;
+  s.publish(3, 20000, pos(115));
+  const passo = await s.at(20000);
+  assert.ok(planCalls.length >= 2, 'Janela 3 deve tentar com tentativo e cair no fallback sem tentativo: ' + JSON.stringify(planCalls));
+  assert.ok(planCalls[0].includes('116,100'), '1a busca deve tentar desviar de (116,100): ' + JSON.stringify(planCalls));
+  assert.ok(!planCalls[1].includes('116,100'), '2a busca (fallback) deve remover (116,100): ' + JSON.stringify(planCalls));
+  assert.equal(passo.walk.action, 'move', 'gargalo deve manter movimento via fallback: ' + JSON.stringify(passo.walk));
+  assert.equal(passo.walk.direction, 1);
+  assert.equal(passo.walk.reason, undefined, 'deve sair pelo corredor reconstruido, nao por chain-escape: ' + JSON.stringify(passo.walk));
+  await s.drive(20050, 22000);
+  assert.ok(s.runtime.state.walker.projectedPosition.x > 116,
+    'apos fallback em gargalo, projecao deve cruzar (116,100): ' + JSON.stringify(s.runtime.state.walker.projectedPosition));
+});
+
+test('EngineRuntime togglePause limpa pendingStairs ao re-selecionar em outro ponto com startNearestWaypoint', async t => {
+  const waypoints = [
+    { action: 'stairs', param: 'east', pos: pos(100, 100) },
+    { action: 'walk', param: '', pos: pos(200, 200) },
+  ];
+  const s = await setup(t, {
+    config: { walker: { loop: true, startNearestWaypoint: true, stepIntervalMs: 400, continuousInput: true, waypoints } },
+    sink: {
+      stepAsync(dir) { return { accepted: true, heldDirection: dir }; },
+      releaseWalk() { return true; },
+    },
+  });
+  s.publish(1, 10000, pos(100, 100));
+  const entraEscada = await s.at(10000);
+  assert.equal(entraEscada.walk.reason, 'stairs-stepping');
+  await s.runtime.togglePause();
+  s.publish(2, 20000, pos(199, 199));
+  await s.runtime.togglePause();
+  const retomada = await s.at(20000);
+  assert.equal(retomada.walk.action, 'move', 'nao deve travar em stairs-timeout ao retomar longe da escada: ' + JSON.stringify(retomada.walk));
+  assert.notEqual(retomada.walk.reason, 'stairs-timeout');
+  assert.equal(s.runtime.state.walker.confirmedIndex, 1);
+});
+
+test('EngineRuntime togglePause e setModules re-selecionam waypoint apenas com startNearestWaypoint ligado', async t => {
+  for (const enabled of [true, false]) {
+    const waypoints = [point(100), point(120), point(140)];
+    const s = await setup(t, {
+      config: { walker: { loop: false, startNearestWaypoint: enabled, stepIntervalMs: 400, continuousInput: true, waypoints } },
+      sink: {
+        stepAsync(dir) { return { accepted: true, heldDirection: dir }; },
+        releaseWalk() { return true; },
+      },
+    });
+    s.publish(1, 10000, pos(100));
+    await s.drive(10000, 10500);
+    await s.runtime.togglePause();
+    assert.equal(s.runtime.state.paused, true);
+    await s.runtime.togglePause();
+    s.publish(2, 15000, pos(139));
+    await s.at(15000);
+    if (enabled) {
+      assert.equal(s.runtime.state.walker.confirmedIndex, 2,
+        'togglePause com startNearestWaypoint deve re-selecionar wp[2] mais proximo');
+    } else {
+      assert.ok(s.runtime.state.walker.confirmedIndex < 2,
+        'togglePause com startNearestWaypoint desligado preserva o cursor antigo');
+    }
+  }
+
+  const cfg = { walker: { loop: false, startNearestWaypoint: true, stepIntervalMs: 400, continuousInput: true,
+    waypoints: [point(100), point(120), point(140)] } };
+  const r = await setup(t, { config: cfg, sink: {
+    stepAsync(dir) { return { accepted: true, heldDirection: dir }; },
+    releaseWalk() { return true; },
+  } });
+  r.publish(1, 10000, pos(100));
+  await r.drive(10000, 10500);
+  await r.runtime.setModules('walker', false, 77, { telemetry: { mode: 'chain', intervalMs: 5000 }, ...cfg });
+  await r.runtime.setModules('walker', true, 77, { telemetry: { mode: 'chain', intervalMs: 5000 }, ...cfg });
+  r.publish(2, 15000, pos(139));
+  await r.at(15000);
+  assert.equal(r.runtime.state.walker.confirmedIndex, 2,
+    'reativar modulo walker via setModules com startNearestWaypoint re-seleciona wp[2]');
+});
+
+test('EngineRuntime: phases, pokemonFollow e change refletem o estado de combate/acompanhamento', async t => {
+  const emits = [];
+  const s = await setup(t, {
+    module: 'walker',
+    config: { walker: { loop: false, stepIntervalMs: 400, continuousInput: true, waypoints: [point(140)] },
+      target: { monsters: [], luring: { enabled: true, maxDistance: 3 } } },
+    sink: { stepAsync(d) { return { accepted: true, heldDirection: d }; }, releaseWalk() { return true; } },
+  });
+  /* Ativa target junto (frameAutomation multi-modulo). */
+  await s.runtime.setModules('target', true, 77, { telemetry: { mode: 'chain', intervalMs: 5000 },
+    walker: { loop: false, stepIntervalMs: 400, continuousInput: true, waypoints: [point(140)] },
+    target: { monsters: [], luring: { enabled: true, maxDistance: 3 } } });
+  s.runtime.on('change', state => emits.push(state));
+  /* Pokemon longe: holdWalker true -> pokemonFollow exposto no state. */
+  s.publish(1, 10000, pos(100), { creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(120) }] });
+  await s.at(10000);
+  const st = s.runtime.state;
+  assert.ok(st.phases && typeof st.phases === 'object', 'phases deve existir');
+  assert.ok('walker' in st.phases && 'target' in st.phases, 'phases.walker/target presentes');
+  assert.ok(st.pokemonFollow, 'pokemonFollow exposto no state');
+  assert.equal(st.pokemonFollow.holdWalker, true, 'Pet longe segura o walker (distance)');
+  assert.ok(st.creaturesAvailable === true);
+  assert.ok(emits.length >= 1, 'change emitido quando pokemonFollow/estado muda');
+  /* Pokemon perto: solta. */
+  s.publish(2, 15000, pos(100), { creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(101) }] });
+  await s.at(15000);
+  const st2 = s.runtime.state;
+  assert.equal(st2.pokemonFollow.holdWalker, false, 'Pet perto solta o walker');
+  assert.ok(emits.length >= 2, 'change emitido na transicao de acompanhamento');
+});
+
+test('EngineRuntime: frame repetido (5s) nao anda via stepChain enquanto holdWalker ou fighting estiverem ativos, e retoma ao liberar', async t => {
+  const s1 = await setup(t, {
+    config: {
+      walker: { loop: false, stepIntervalMs: 400, continuousInput: true, waypoints: [point(140)] },
+      target: { monsters: [], luring: { enabled: true, maxDistance: 3 } },
+    },
+  });
+  await s1.runtime.setModules('target', true, 77, {
+    telemetry: { mode: 'chain', intervalMs: 5000 },
+    walker: { loop: false, stepIntervalMs: 400, continuousInput: true, waypoints: [point(140)] },
+    target: { monsters: [], luring: { enabled: true, maxDistance: 3 } },
+  });
+  s1.publish(1, 10000, pos(100), {
+    creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(120) }],
+  });
+  await s1.drive(10000, 12000);
+  assert.equal(s1.steps.length, 0, 'nao pode andar em frames repetidos enquanto holdWalker estiver ativo');
+  s1.publish(2, 15000, pos(100), {
+    creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(101) }],
+  });
+  await s1.at(15000);
+  assert.ok(s1.steps.length >= 1, 'deve retomar caminhada assim que ownPokemon voltar ao raio');
+
+  const combatCfg = {
+    walker: { loop: false, stepIntervalMs: 400, continuousInput: true, waypoints: [point(140)] },
+    target: {
+      monsters: ['*'],
+      maxDistance: 4,
+      luring: { enabled: false, maxDistance: 3 },
+      combo: { enabled: true, sequenceText: 'm1,m2', stepDelay: 500, lureDelay: 0, useNativeSequence: false },
+      autoRevive: { enabled: false },
+    },
+  };
+  const s2 = await setup(t, { config: combatCfg });
+  await s2.runtime.setModules('target', true, 77, { telemetry: { mode: 'chain', intervalMs: 5000 }, ...combatCfg });
+  s2.publish(1, 10000, pos(100), {
+    creatures: [
+      { id: 2, name: 'Rat', hp: 100, type: 1, canAttack: true, pos: pos(101) },
+      { id: 8, name: 'Pet', hp: 80, type: 3, ownPokemon: true, pos: pos(100) },
+    ],
+  });
+  await s2.at(10000);
+  assert.deepEqual(s2.sideEffects, ['attack', 'talk']);
+  await s2.at(10200);
+  assert.equal(s2.steps.length, 0, 'nao pode escapar andando em frame repetido entre stepDelay de combo');
+  await s2.at(10600);
+  assert.deepEqual(s2.sideEffects, ['attack', 'talk', 'talk'], 'segunda skill sai no mesmo seq apos stepDelay');
+  assert.equal(s2.steps.length, 0);
+});
+
+test('B4: EngineRuntime.state.phases emite apenas strings validas compativeis com PkaMessages', async t => {
+  const msgs = require('../reconstruction/app/ui/messages.js');
+  const bare = new EngineRuntime({ mapProvider: () => ({ tile: () => free }) });
+  assert.deepEqual(bare.state.phases, {}, 'sem modulos/frameAutomation mantem {}');
+  bare.close();
+  const fullCfg = {
+    walker: { loop: false, stepIntervalMs: 400, continuousInput: true, waypoints: [point(140)] },
+    target: {
+      monsters: ['*'], maxDistance: 4,
+      luring: { enabled: true, maxDistance: 3 },
+      combo: { enabled: true, sequenceText: 'm1,m2', stepDelay: 500, useNativeSequence: false },
+      autoRevive: { enabled: true, hotkey: 'F', interval: 500, waitForPokemon: true },
+    },
+    healer: { healPokemonName: 'Pet', healHpPercent: 50, healMoveSlot: 4 },
+  };
+  const s = await setup(t, { config: fullCfg });
+  await s.runtime.setModules('all', true, 77, { telemetry: { mode: 'chain', intervalMs: 5000 }, ...fullCfg });
+
+  const assertPhasesValid = (label) => {
+    const { phases } = s.runtime.state;
+    for (const [k, v] of Object.entries(phases)) {
+      assert.equal(typeof v, 'string', `${label}: phases.${k} deve ser string`);
+      assert.ok(v.length > 0, `${label}: phases.${k} nao pode ser vazia`);
+      const translated = msgs.message(v);
+      assert.notEqual(translated, 'Não foi possível concluir. Tente novamente.',
+        `${label}: phases.${k}=${v} nao pode cair no fallback de erro`);
+    }
+    return phases;
+  };
+
+  s.publish(1, 10000, pos(100), { creatures: [{ id: 8, hp: 90, type: 3, ownPokemon: true, name: 'Pet', pos: pos(120) }] });
+  await s.at(10000);
+  assert.match(assertPhasesValid('follow-hold').walker, /Lure de Acompanhamento: aguardando Pokémon/u);
+
+  s.publish(2, 15000, pos(100), { creatures: [
+    { id: 2, name: 'Rat', hp: 100, type: 1, canAttack: true, pos: pos(101) },
+    { id: 8, hp: 90, type: 3, ownPokemon: true, name: 'Pet', pos: pos(100) },
+  ] });
+  await s.at(15000);
+  const combatPh = assertPhasesValid('combat');
+  assert.match(combatPh.target, /Combo em andamento/u);
+  assert.match(combatPh.walker, /Walker: aguardando combate do Target/u);
+
+  s.publish(3, 20000, pos(100), { creaturesAvailable: false, creatures: [] });
+  await s.at(20000);
+  const blindPh = assertPhasesValid('blind');
+  assert.match(blindPh.target, /Blind/u);
+});
+
+test('EngineRuntime Dynamic Lure: limita passos por janela (lure-pace), envia follow keepWalk, agrupa em 5 SQM e libera em 3 SQM', async t => {
+  const ordered = [];
+  let releases = 0;
+  const fullCfg = {
+    walker: { loop: false, stepIntervalMs: 400, continuousInput: true, waypoints: [point(140)] },
+    target: {
+      monsters: [],
+      luring: { enabled: false, frontEnabled: true, maxDistance: 3, frontRegroupMargin: 5, frontRegroupSteps: 3 },
+    },
+  };
+  const s = await setup(t, {
+    config: fullCfg,
+    sink: {
+      stepAsync(d, _can, holdMs) { s.steps.push({ direction: d, holdMs }); return { accepted: true, heldDirection: d }; },
+      orderTile(dx, dy) { ordered.push({ dx, dy }); return { accepted: true, queuedAtMs: 50 }; },
+      releaseWalk() { releases += 1; return true; },
+    },
+  });
+  await s.runtime.setModules('all', true, 77, { telemetry: { mode: 'chain', intervalMs: 5000 }, ...fullCfg });
+
+  // Seq 1: player (100,100), pet (101,100) -> dist 1 <= 3 -> maxSteps = 7; follow order emitido sem interromper walk
+  s.publish(1, 10000, pos(100), { creatures: [{ id: 8, hp: 90, type: 3, ownPokemon: true, name: 'Pet', pos: pos(101) }] });
+  await s.drive(10000, 14950);
+  assert.equal(s.steps.length, 7, 'Dynamic Lure limita janela 5s ao teto de passos para nao telar o Pokemon');
+  assert.equal(ordered.length >= 1, true, 'Dynamic Lure envia follow order durante a caminhada');
+  assert.equal(ordered[0].dx > 0 && ordered[0].dx <= 3, true);
+  assert.equal(releases >= 1, true, 'lure-pace solta a seta antes do proximo frame');
+
+  // Seq 2: player (106,100), pet (101,100) -> dist = 5 (>= Recuperar 5): segura walker e ordena reagrupamento
+  const stepsBeforeHold = s.steps.length;
+  const ordersBeforeHold = ordered.length;
+  s.publish(2, 15000, pos(106), { creatures: [{ id: 8, hp: 90, type: 3, ownPokemon: true, name: 'Pet', pos: pos(101) }] });
+  await s.at(15000);
+  assert.equal(s.steps.length, stepsBeforeHold, 'dist >= 5 segura o walker');
+  assert.equal(s.runtime.state.pokemonFollow.holdWalker, true);
+  assert.equal(s.runtime.state.pokemonFollow.status, 'regroup');
+  assert.ok(ordered.length > ordersBeforeHold, 'regroup deve emitir order para puxar o Pokemon');
+  assert.ok(ordered.at(-1).dx < 0 && Math.abs(ordered.at(-1).dx) <= 2, 'order de regroup aponta entre player e pet');
+
+  // Seq 3: player (106,100), pet (102,100) -> dist = 4 (> Liberar 3): histerese mantem parado
+  s.publish(3, 20000, pos(106), { creatures: [{ id: 8, hp: 90, type: 3, ownPokemon: true, name: 'Pet', pos: pos(102) }] });
+  await s.at(20000);
+  assert.equal(s.runtime.state.pokemonFollow.status, 'holding-front');
+  assert.equal(s.runtime.state.pokemonFollow.holdWalker, true);
+  assert.equal(s.steps.length, stepsBeforeHold);
+
+  // Seq 4: player (106,100), pet (103,100) -> dist = 3 (<= Liberar 3): libera e retoma caminhada
+  s.publish(4, 25000, pos(106), { creatures: [{ id: 8, hp: 90, type: 3, ownPokemon: true, name: 'Pet', pos: pos(103) }] });
+  await s.at(25000);
+  assert.equal(s.runtime.state.pokemonFollow.status, 'in-range');
+  assert.equal(s.runtime.state.pokemonFollow.holdWalker, false);
+  assert.ok(s.steps.length > stepsBeforeHold, 'deve retomar caminhada ao atingir distancia de Liberar');
+});
+
+test('EngineRuntime retoma caminhada no mesmo frame apos revive-finished final e apos release de Dynamic Lure', async t => {
+  // Parte A: revive-finished com finishedCombat=true em seq=2 retoma walker sem esperar seq=3
+  const combatCfg = {
+    walker: { loop: false, stepIntervalMs: 400, continuousInput: true, waypoints: [point(140)] },
+    target: {
+      monsters: [{ name: '*', range: 15, minCount: 1 }],
+      maxDistance: 15,
+      combo: {
+        enabled: true, useNativeSequence: true, nativeHotkey: 'c', lureDelay: 0,
+        bestTileEnabled: false, perfectingLureEnabled: false,
+      },
+      autoRevive: { enabled: true, hotkey: 'f', interval: 1000, waitForPokemon: false },
+    },
+  };
+  const s1 = await setup(t, {
+    config: combatCfg,
+    sink: {
+      stepAsync(d) { s1.steps.push(d); return { accepted: true, heldDirection: d }; },
+      attackTile() { return { accepted: true }; },
+      potion() { return { accepted: true }; },
+      releaseWalk() { return true; },
+    },
+  });
+  await s1.runtime.setModules('target', true, 77, { telemetry: { mode: 'chain', intervalMs: 5000 }, ...combatCfg });
+  s1.publish(1, 10000, pos(100), {
+    creatures: [
+      { id: 8, hp: 90, type: 3, ownPokemon: true, name: 'Diglett', pos: pos(100) },
+      { id: 101, hp: 100, type: 1, name: 'Rat', pos: pos(101) },
+    ],
+  });
+  await s1.at(10000);
+  assert.equal(s1.steps.length, 0);
+
+  // seq=2 chega com 0 monstros e revive dispara em 11200; logo depois em 11300 revive-finished libera e anda na hora dentro de seq=2
+  s1.publish(2, 11200, pos(100), {
+    creatures: [{ id: 8, hp: 90, type: 3, ownPokemon: true, name: 'Diglett', pos: pos(100) }],
+  });
+  await s1.at(11200);
+  assert.equal(s1.runtime.state.status, 'revive');
+  await s1.at(11300);
+  assert.equal(s1.runtime.state.status, 'revive-finished');
+  assert.ok(s1.steps.length >= 1, 'deve abrir janela e andar no mesmo frame ao finalizar combate');
+
+  // Parte B: Dynamic Lure release apos 8s em quadro repetido retoma caminhada imediatamente sem esperar proximo seq
+  const dynCfg = {
+    walker: { loop: false, stepIntervalMs: 400, continuousInput: true, waypoints: [point(140)] },
+    target: {
+      monsters: [],
+      luring: { enabled: false, frontEnabled: true, frontRegroupMargin: 4, frontRegroupSteps: 3 },
+    },
+  };
+  const s2 = await setup(t, {
+    config: dynCfg,
+    sink: {
+      stepAsync(d) { s2.steps.push(d); return { accepted: true, heldDirection: d }; },
+      orderTile() { return { accepted: true }; },
+      releaseWalk() { return true; },
+    },
+  });
+  await s2.runtime.setModules('target', true, 77, { telemetry: { mode: 'chain', intervalMs: 5000 }, ...dynCfg });
+  s2.publish(1, 10000, pos(105), { creatures: [{ id: 8, hp: 90, type: 3, ownPokemon: true, name: 'Pet', pos: pos(100) }] });
+  await s2.at(10000);
+  assert.equal(s2.runtime.state.pokemonFollow.status, 'regroup');
+  assert.equal(s2.steps.length, 0);
+
+  // Em seq=2 (t=15000..18000): as 18000 ms (8s desde t=10000) entra em release dentro da janela restante (~2000ms) e anda!
+  s2.publish(2, 15000, pos(105), { creatures: [{ id: 8, hp: 90, type: 3, ownPokemon: true, name: 'Pet', pos: pos(100) }] });
+  await s2.at(15000);
+  assert.equal(s2.steps.length, 0);
+  await s2.at(18000);
+  assert.equal(s2.runtime.state.pokemonFollow.status, 'release');
+  assert.ok(s2.steps.length >= 1, 'release mid-window deve abrir janela restante e caminhar sem esperar seq=3');
+});
+
+test('phases.walker nunca exibe "aguardando combate" em await-frame/lure-pace e togglePause retoma na hora no mesmo seq', async t => {
+  const cfg = {
+    walker: { loop: false, stepIntervalMs: 400, continuousInput: true, waypoints: [point(180)] },
+    target: {
+      monsters: ['*'],
+      maxDistance: 15,
+      luring: { enabled: false, frontEnabled: true, frontRegroupMargin: 5, frontRegroupSteps: 3 },
+      combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c' },
+    },
+  };
+  const s = await setup(t, {
+    config: cfg,
+    sink: {
+      stepAsync(d) { s.steps.push(d); return { accepted: true, heldDirection: d }; },
+      orderTile() { return { accepted: true }; },
+      releaseWalk() { return true; },
+    },
+  });
+  await s.runtime.setModules('target', true, 77, { telemetry: { mode: 'chain', intervalMs: 5000 }, ...cfg });
+
+  // Seq 1 com 0 monstros: caminha ate atingir lure-pace (allowMovement=false em await-frame), mas NAO esta em combate
+  s.publish(1, 10000, pos(100), { creatures: [{ id: 8, hp: 90, type: 3, ownPokemon: true, name: 'Pet', pos: pos(101) }] });
+  await s.drive(10000, 13400);
+  assert.equal(s.runtime.state.phases.target, 'Target: aguardando alvos');
+  assert.doesNotMatch(s.runtime.state.phases.walker, /aguardando combate/u);
+  assert.match(s.runtime.state.phases.walker, /^Walker · WP 1\/1 · walk$/u);
+
+  // Pausa e religa via togglePause na mesma amostra (seq=1): nao re-projeta em cima do seq=1 desatualizado
+  // (contrato de seguranca), mas NAO pode exibir "aguardando combate do Target", e retoma no seq=2.
+  await s.runtime.pause();
+  const s2 = await setup(t, {
+    config: {
+      walker: { loop: false, stepIntervalMs: 400, continuousInput: true, waypoints: [point(180)] },
+      target: { monsters: ['*'], maxDistance: 15, luring: { enabled: false, frontEnabled: false } },
+    },
+    sink: {
+      stepAsync(d) { s2.steps.push(d); return { accepted: true, heldDirection: d }; },
+      releaseWalk() { return true; },
+    },
+  });
+  await s2.runtime.setModules('target', true, 77, {
+    telemetry: { mode: 'chain', intervalMs: 5000 },
+    walker: { loop: false, stepIntervalMs: 400, continuousInput: true, waypoints: [point(180)] },
+    target: { monsters: ['*'], maxDistance: 15, luring: { enabled: false, frontEnabled: false } },
+  });
+  s2.publish(1, 10000, pos(100), { creatures: [{ id: 8, hp: 90, type: 3, ownPokemon: true, name: 'Pet', pos: pos(101) }] });
+  await s2.at(10000);
+  const stepsBeforePause = s2.steps.length;
+  assert.ok(stepsBeforePause >= 1);
+  await s2.runtime.pause();
+  s2.setNow(11500);
+  await s2.runtime.togglePause();
+  await s2.at(11500);
+  assert.equal(s2.steps.length, stepsBeforePause, 'nao deve re-projetar no seq=1 apos pause/togglePause');
+  assert.doesNotMatch(s2.runtime.state.phases.walker, /aguardando combate/u);
+
+  s2.publish(2, 15000, pos(101), { creatures: [{ id: 8, hp: 90, type: 3, ownPokemon: true, name: 'Pet', pos: pos(101) }] });
+  await s2.at(15000);
+  assert.ok(s2.steps.length > stepsBeforePause, 'retoma caminhada imediatamente quando chega seq=2');
+  assert.match(s2.runtime.state.phases.walker, /^Walker · WP 1\/1 · walk$/u);
 });

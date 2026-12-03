@@ -4,7 +4,9 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { createAutomation, createRecorder, createProtocolSink, gateReason } = require('../reconstruction/automation.cjs');
 const { createWalkerEngine } = require('../reconstruction/engines/walker-engine.cjs');
-const { createTargetEngine } = require('../reconstruction/engines/target-engine.cjs');
+const { createPathPlanner } = require('../reconstruction/pathfinder.cjs');
+const { createTargetEngine, findBestTile, countFreeSurrounding, effectiveFinishThreshold, isShiny } = require('../reconstruction/engines/target-engine.cjs');
+const { pickLureOrderTile } = require('../reconstruction/engines/lure-engine.cjs');
 const { createHealerEngine } = require('../reconstruction/engines/healer-engine.cjs');
 const { DIRECTIONS } = require('../reconstruction/engines/shared.cjs');
 const { mergeCreatureSnapshot, createCreatureSource } = require('../tools/creature_bridge.cjs');
@@ -152,6 +154,134 @@ test('walking out of sync targets the nearest waypoint', () => {
   const result = engine.step({ position: { x: 100, y: 100, z: 7 } }, recorder, 0);
   assert.equal(result.index, 1);
   assert.deepEqual(result.emitted, [['walk', DIRECTIONS.east]]);
+});
+
+test('startNearest: desempate Euclidiano prefere o waypoint ABERTO (nao o atras do pilar)', () => {
+  /* (2968,2304): wp[8]=(2971,2305) atras de pilar (Euclidiana 3.16);
+   * wp[9]=(2968,2301) aberto (Euclidiana 3.00). Chebyshev empatava em 3 e o
+   * `<` pegava o atras da parede. SEM mapa (fallback Euclidiano) deve escolher 9. */
+  const engine = createWalkerEngine(config({ walker: { startNearestWaypoint: true, loop: true, waypoints: [
+    { action: 'walk', pos: { x: 2900, y: 2300, z: 7 } },
+    { action: 'walk', pos: { x: 2900, y: 2310, z: 7 } },
+    { action: 'walk', pos: { x: 2900, y: 2320, z: 7 } },
+    { action: 'walk', pos: { x: 2900, y: 2330, z: 7 } },
+    { action: 'walk', pos: { x: 2900, y: 2340, z: 7 } },
+    { action: 'walk', pos: { x: 2900, y: 2350, z: 7 } },
+    { action: 'walk', pos: { x: 2900, y: 2360, z: 7 } },
+    { action: 'walk', pos: { x: 2900, y: 2370, z: 7 } },
+    { action: 'walk', pos: { x: 2971, y: 2305, z: 7 } }, // atras do pilar
+    { action: 'walk', pos: { x: 2968, y: 2301, z: 7 } }, // aberto
+  ] } }));
+  const recorder = createRecorder();
+  const result = engine.step({ position: { x: 2968, y: 2304, z: 7 } }, recorder, 0);
+  assert.equal(result.index, 9, 'deve escolher o waypoint aberto (2968,2301), nao o atras do pilar (2971,2305)');
+});
+
+test('startNearest com mapa A*: rota bloqueada (parede) descarta o waypoint atras dela', () => {
+  /* Sem mapa, wp[8]=(2970,2304) tem distancia Euclidiana 2.0 vs 5.0 de
+   * wp[9]=(2968,2299) e vence. Com o planejador A* real e um anel de parede
+   * isolando (2970,2304), o mapa descarta 8 (inalcancavel) e escolhe 9. */
+  const blocked = { x: 2970, y: 2304, z: 7 };
+  const isRingWall = p => p.z === 7
+    && !(p.x === blocked.x && p.y === blocked.y)
+    && Math.abs(p.x - blocked.x) <= 1 && Math.abs(p.y - blocked.y) <= 1;
+  const map = { tile: p => (isRingWall(p) ? { seen: true, walkable: false } : { seen: true, walkable: true, speed: 10 }) };
+  const waypoints = [
+    { action: 'walk', pos: { x: 2900, y: 2300, z: 7 } },
+    { action: 'walk', pos: { x: 2900, y: 2310, z: 7 } },
+    { action: 'walk', pos: { x: 2900, y: 2320, z: 7 } },
+    { action: 'walk', pos: { x: 2900, y: 2330, z: 7 } },
+    { action: 'walk', pos: { x: 2900, y: 2340, z: 7 } },
+    { action: 'walk', pos: { x: 2900, y: 2350, z: 7 } },
+    { action: 'walk', pos: { x: 2900, y: 2360, z: 7 } },
+    { action: 'walk', pos: { x: 2900, y: 2370, z: 7 } },
+    { action: 'walk', pos: blocked }, // mais perto em linha reta (2.0), mas cercado por parede
+    { action: 'walk', pos: { x: 2968, y: 2299, z: 7 } }, // aberto (Euclidiana 5.0)
+  ];
+  const noMapEngine = createWalkerEngine(config({ walker: { startNearestWaypoint: true, loop: true, waypoints } }));
+  assert.equal(noMapEngine.step({ position: { x: 2968, y: 2304, z: 7 } }, createRecorder(), 0).index, 8,
+    'sem mapa, o menor Euclidiano (2.0) deve apontar para wp[8]');
+
+  const planner = createPathPlanner({ getMap: () => map });
+  const mapEngine = createWalkerEngine(config({ walker: { startNearestWaypoint: true, loop: true, waypoints } }), { stepPlanner: planner });
+  const result = mapEngine.step({ position: { x: 2968, y: 2304, z: 7 } }, createRecorder(), 0);
+  assert.equal(result.index, 9, 'com mapa A*, o waypoint cercado por parede deve ser descartado');
+});
+
+test('startNearest com mapa A*: custo temporal do terreno vence menos passos em tile lento', () => {
+  /* (100,100,7): wp[0]=(102,100,7) fica a apenas 2 passos, mas sobre piso lento
+   * (speed=20 => fator 2 => 1600 ms). wp[1]=(100,103,7) fica a 3 passos rapidos
+   * (speed=10 => fator 1 => 1200 ms). Exige `timed.cost` real de `pathfinder.cjs`. */
+  const planner = createPathPlanner({
+    getMap: () => ({
+      tile: p => {
+        if (p.z !== 7) return { seen: true, walkable: false };
+        if (p.x >= 101 && p.x <= 103 && (p.y === 99 || p.y === 101)) return { seen: true, walkable: false };
+        if (p.x === 103 && p.y === 100) return { seen: true, walkable: false };
+        if ((p.x === 101 || p.x === 102) && p.y === 100) return { seen: true, walkable: true, speed: 20 };
+        return { seen: true, walkable: true, speed: 10 };
+      },
+    }),
+  });
+  const timedSlow = planner.planTimed({ x: 100, y: 100, z: 7 }, { x: 102, y: 100, z: 7 }, { cardinalStepMs: 400, diagonalStepMs: 600 });
+  const timedFast = planner.planTimed({ x: 100, y: 100, z: 7 }, { x: 100, y: 103, z: 7 }, { cardinalStepMs: 400, diagonalStepMs: 600 });
+  assert.ok(Number.isFinite(timedSlow?.cost) && Number.isFinite(timedFast?.cost), 'pathfinder.planTimed deve expor cost');
+  assert.ok(timedSlow.cost > timedFast.cost, `custo lento (${timedSlow.cost}) deve superar rapido (${timedFast.cost})`);
+
+  const engine = createWalkerEngine(config({ walker: { startNearestWaypoint: true, loop: true, stepIntervalMs: 400, waypoints: [
+    { action: 'walk', pos: { x: 102, y: 100, z: 7 } },
+    { action: 'walk', pos: { x: 100, y: 103, z: 7 } },
+  ] } }), { stepPlanner: planner });
+  const result = engine.step({ position: { x: 100, y: 100, z: 7 } }, createRecorder(), 0);
+  assert.equal(result.index, 1, 'deve escolher wp[1] de menor custo temporal (1200 ms vs 1600 ms)');
+});
+
+test('startNearest prioriza waypoint no MESMO andar z antes de outros andares', () => {
+  const engine = createWalkerEngine(config({ walker: { startNearestWaypoint: true, loop: true, waypoints: [
+    { action: 'walk', pos: { x: 100, y: 100, z: 8 } }, // mesmo (x,y), andar ERRADO, mais perto em plano
+    { action: 'walk', pos: { x: 104, y: 100, z: 7 } }, // andar CORRETO, um pouco mais longe
+  ] } }));
+  const recorder = createRecorder();
+  const result = engine.step({ position: { x: 100, y: 100, z: 7 } }, recorder, 0);
+  assert.equal(result.index, 1, 'deve escolher o waypoint do andar do personagem (z=7), nao o z=8');
+});
+
+test('reselectNearest reinicia o cursor e mantem timing calibrado', () => {
+  const engine = createWalkerEngine(config({ walker: { startNearestWaypoint: true, loop: true, waypoints: [
+    { action: 'walk', pos: { x: 130, y: 100, z: 7 } },
+    { action: 'walk', pos: { x: 200, y: 200, z: 7 } },
+  ] } }));
+  const recorder = createRecorder();
+  engine.step({ position: { x: 100, y: 100, z: 7 } }, recorder, 0);
+  assert.equal(engine.reselectNearest(), true, 'reselectNearest deve agir com startNearestWaypoint');
+  const result = engine.step({ position: { x: 199, y: 199, z: 7 } }, recorder, 100);
+  assert.equal(result.index, 1, 'apos reselect, inicia no waypoint mais proximo (200,200)');
+});
+
+test('reselectNearest e no-op quando startNearestWaypoint esta desligado', () => {
+  const engine = createWalkerEngine(config({ walker: { loop: true, waypoints: [
+    { action: 'walk', pos: { x: 130, y: 100, z: 7 } },
+  ] } }));
+  assert.equal(engine.reselectNearest(), false);
+});
+
+test('reselectNearest limpa pendingStairs, saidIndex e contadores ao retomar em outro ponto', () => {
+  const engine = createWalkerEngine(config({ walker: { startNearestWaypoint: true, loop: true, waypoints: [
+    { action: 'stairs', param: 'east', pos: { x: 100, y: 100, z: 7 } },
+    { action: 'walk', pos: { x: 200, y: 200, z: 7 } },
+  ] } }));
+  const recorder = createRecorder();
+  const enterStairs = engine.step({ position: { x: 100, y: 100, z: 7 } }, recorder, 0);
+  assert.equal(enterStairs.reason, 'stairs-stepping');
+  assert.ok(engine.state.pendingStairs, 'deve armar pendingStairs no waypoint stairs');
+
+  assert.equal(engine.reselectNearest(), true);
+  assert.equal(engine.state.pendingStairs, null, 'reselectNearest deve limpar pendingStairs');
+
+  const resumed = engine.step({ position: { x: 199, y: 199, z: 7 } }, recorder, 10000);
+  assert.equal(resumed.action, 'move');
+  assert.equal(resumed.index, 1);
+  assert.notEqual(resumed.reason, 'stairs-timeout');
 });
 
 test('target ignores non-attackable and blacklisted creatures and prioritises shiny', () => {
@@ -808,4 +938,428 @@ test('perfect lure timeout waits in box waypoints and opens outside them', () =>
   assert.deepEqual(recorder.events, []);
   assert.equal(engine.step(telemetry, recorder, 2500, { boxMode: false }).action, 'combo');
   assert.deepEqual(recorder.events.map(e => e.name), ['attack', 'talk']);
+});
+
+test('BestTile encontra SQM com 8/8 espacos livres evitando paredes, treinador e monstros e emite order mesmo com nativeHotkey', () => {
+  const blocked = new Set(['9,10,7', '9,9,7', '9,11,7']);
+  const map = {
+    tile(pos) {
+      if (!pos || pos.z !== 7) return null;
+      return { walkable: !blocked.has(`${pos.x},${pos.y},${pos.z}`) };
+    },
+  };
+  const ownPos = { x: 10, y: 10, z: 7 };
+  const playerPos = { x: 10, y: 12, z: 7 };
+  const pool = [creature(7, 13, 10, { name: 'Magnemite' })];
+
+  assert.equal(countFreeSurrounding(map, ownPos, playerPos), 5);
+  const evalMove = findBestTile(map, ownPos, playerPos, pool, 4);
+  assert.equal(evalMove.alreadyOptimal, false);
+  assert.equal(evalMove.free, 8);
+  assert.deepEqual(evalMove.pos, { x: 11, y: 10, z: 7 });
+
+  const optimal = findBestTile(map, { x: 11, y: 10, z: 7 }, { x: 11, y: 12, z: 7 }, pool, 4);
+  assert.equal(optimal.alreadyOptimal, true);
+
+  const engine = createTargetEngine(config({
+    target: {
+      monsters: [{ name: '*', range: 15, minCount: 1 }],
+      maxDistance: 15,
+      combo: {
+        enabled: true, useNativeSequence: true, nativeHotkey: 'c',
+        bestTileEnabled: true, perfectingLureEnabled: true, perfectingLureRange: 3, perfectingLureHpPercent: 30,
+      },
+    },
+    hoenn: { minWildsToEngage: 1, bestTile: false, bestTileRange: 4, bestTileMaxWaitMs: 2500, bestTileRetryMs: 700 },
+  }), { mapProvider: () => map });
+  const recorder = createRecorder();
+  const baseTel = (tick, petPos, wildPos, petHp = 100) => ({
+    tick,
+    position: playerPos,
+    playerName: 'Ash',
+    ownPokemon: { id: 99, pos: petPos, healthPercent: petHp },
+    healthPercent: 100,
+    pokemonName: 'Diglett',
+    creatures: [creature(7, wildPos.x, wildPos.y)],
+  });
+
+  const step1 = engine.step(baseTel(1, ownPos, { x: 13, y: 10, z: 7 }), recorder, 0);
+  assert.equal(step1.reason, 'best-tile-order');
+  assert.deepEqual(recorder.events, [{ name: 'order', parameter: { x: 11, y: 10, z: 7 } }]);
+
+  const step2 = engine.step(baseTel(2, { x: 11, y: 10, z: 7 }, { x: 13, y: 10, z: 7 }), recorder, 500);
+  assert.equal(step2.action, 'combo');
+  assert.equal(recorder.events.some(e => e.name === 'hotkey' && e.parameter === 'c'), true);
+});
+
+test('BestTile libera imediatamente quando HP do Pokemon cai abaixo ou igual ao limite do Perfect Lure', () => {
+  const blocked = new Set(['9,10,7', '9,9,7', '9,11,7']);
+  const map = { tile: pos => (pos?.z === 7 ? { walkable: !blocked.has(`${pos.x},${pos.y},${pos.z}`) } : null) };
+  const engine = createTargetEngine(config({
+    target: {
+      monsters: [{ name: '*', range: 15, minCount: 1 }],
+      maxDistance: 15,
+      combo: {
+        enabled: true, useNativeSequence: true, nativeHotkey: 'c',
+        bestTileEnabled: true, perfectingLureEnabled: true, perfectingLureRange: 1, perfectingLureHpPercent: 30,
+      },
+    },
+    hoenn: { minWildsToEngage: 1, bestTile: false, perfectLure: false, perfectLureMinHp: 60 },
+  }), { mapProvider: () => map });
+  const recorder = createRecorder();
+  const res = engine.step({
+    tick: 1,
+    position: { x: 10, y: 12, z: 7 },
+    playerName: 'Ash',
+    ownPokemon: { id: 99, pos: { x: 10, y: 10, z: 7 }, healthPercent: 30 },
+    healthPercent: 100,
+    pokemonName: 'Diglett',
+    creatures: [creature(7, 15, 10)],
+  }, recorder, 0);
+  assert.equal(res.action, 'combo');
+  assert.equal(recorder.events.some(e => e.name === 'order'), false);
+  assert.equal(recorder.events.some(e => e.name === 'hotkey' && e.parameter === 'c'), true);
+});
+
+test('Perfect Lure com hoenn.perfectLure false espera TODOS no raio usando perfectingLureHpPercent=30 e reseta entre ciclos', () => {
+  const engine = createTargetEngine(config({
+    target: {
+      monsters: [{ name: '*', range: 15, minCount: 1 }],
+      maxDistance: 15,
+      combo: {
+        enabled: true, useNativeSequence: true, nativeHotkey: 'c',
+        perfectingLureEnabled: true, perfectingLureRange: 3, perfectingLureHpPercent: 30,
+      },
+    },
+    hoenn: { perfectLure: false, minWildsToEngage: 1, perfectLureMinHp: 60, perfectLureTimeoutMs: 10000 },
+  }));
+  const makeTel = (tick, wildXs, petHp = 50) => ({
+    tick,
+    position: { x: 100, y: 100, z: 7 },
+    playerName: 'Ash',
+    ownPokemon: { id: 99, pos: { x: 100, y: 100, z: 7 }, healthPercent: petHp },
+    healthPercent: 100,
+    pokemonName: 'Diglett',
+    creatures: wildXs.map((x, idx) => creature(idx + 1, x, 100)),
+  });
+
+  // 2 monstros no raio 3 e 2 fora (dist 6), pet HP 50% (abaixo de hoenn 60, acima de combo 30): DEVE ESPERAR todos os 4!
+  const rWait = engine.step(makeTel(1, [101, 102, 106, 106], 50), createRecorder(), 0);
+  assert.equal(rWait.reason, 'waiting-perfect-lure');
+  assert.equal(rWait.inBox, 2);
+  assert.equal(rWait.needed, 4);
+
+  // Todos os 4 entram no raio <= 3: comba ciclo 1
+  const rec1 = createRecorder();
+  const rCombo1 = engine.step(makeTel(2, [101, 102, 103, 103], 50), rec1, 200);
+  assert.equal(rCombo1.action, 'combo');
+  assert.equal(rec1.events.some(e => e.name === 'hotkey' && e.parameter === 'c'), true);
+
+  // Apos revive (>10s depois), lure nao finalizou (3 monstros longe): finishCombo reseta timers e ciclo 2 ESPERA de novo!
+  const telPostRevive = makeTel(3, [106, 106, 107], 90);
+  assert.equal(engine.finishCombo(telPostRevive), false);
+  const rec2 = createRecorder();
+  const rCycle2Wait = engine.step(telPostRevive, rec2, 12000);
+  assert.equal(rCycle2Wait.reason, 'waiting-perfect-lure');
+  assert.equal(rCycle2Wait.inBox, 0);
+  assert.equal(rCycle2Wait.needed, 3);
+  assert.deepEqual(rec2.events, []);
+
+  // Limite de HP do Perfect (30%) libera imediatamente mesmo com monstros longe
+  const recHp = createRecorder();
+  const rHp = engine.step(makeTel(4, [106, 106, 107], 30), recHp, 12200);
+  assert.equal(rHp.action, 'combo');
+  assert.equal(recHp.events.some(e => e.name === 'hotkey' && e.parameter === 'c'), true);
+
+  // Capacidade fisica da box: range 1 suporta 8 tiles; 10 monstros no pool exige 8 (nao trava em 10)
+  const capEngine = createTargetEngine(config({
+    target: {
+      monsters: [{ name: '*', range: 15, minCount: 1 }],
+      maxDistance: 15,
+      combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c', perfectingLureEnabled: true, perfectingLureRange: 1, perfectingLureHpPercent: 30 },
+    },
+  }));
+  const around8 = [
+    [99, 99], [100, 99], [101, 99],
+    [99, 100],            [101, 100],
+    [99, 101], [100, 101], [101, 101],
+    [108, 100], [109, 100],
+  ].map(([x, y], idx) => creature(idx + 1, x, y));
+  const recCap = createRecorder();
+  const rCap = capEngine.step({
+    tick: 1,
+    position: { x: 100, y: 100, z: 7 },
+    playerName: 'Ash',
+    ownPokemon: { id: 99, pos: { x: 100, y: 100, z: 7 }, healthPercent: 100 },
+    healthPercent: 100,
+    pokemonName: 'Diglett',
+    creatures: around8,
+  }, recCap, 0);
+  assert.equal(rCap.action, 'combo');
+});
+
+test('Perfect Lure com minCount=8 e range=15 nao trava esperando selvagens a 10+ SQM e libera apos atingir cota ou ciclo', () => {
+  const engine = createTargetEngine(config({
+    target: {
+      monsters: [{ name: '*', range: 15, minCount: 8 }],
+      maxDistance: 15,
+      combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c', perfectingLureEnabled: true, perfectingLureRange: 3, perfectingLureHpPercent: 30 },
+    },
+    hoenn: { perfectLure: false, minWildsToEngage: 1, perfectLureTimeoutMs: 10000 },
+  }));
+  const mkTel = (tick, coords) => ({
+    tick,
+    position: { x: 100, y: 100, z: 7 },
+    playerName: 'Ash',
+    ownPokemon: { id: 99, pos: { x: 100, y: 100, z: 7 }, healthPercent: 90 },
+    healthPercent: 100,
+    pokemonName: 'Diglett',
+    creatures: coords.map(([x, y], i) => creature(i + 1, x, y)),
+  });
+
+  // 8 monstros na box (<=3) + 4 monstros longe a 11..14 SQM (fora da scope 7): comba imediatamente!
+  const boxed8 = [[101, 100], [99, 100], [100, 101], [100, 99], [102, 100], [98, 100], [100, 102], [103, 100]];
+  const far4 = [[111, 100], [112, 100], [113, 100], [114, 100]];
+  const r1 = engine.step(mkTel(1, [...boxed8, ...far4]), createRecorder(), 0);
+  assert.equal(r1.action, 'combo');
+
+  // Apos combo #1, em combate ativo (inCombat: true), sobram 2 perto na box e 3 longe (dist 12..14): nao trava 10s esperando os distantes
+  engine.finishCombo(mkTel(2, [[101, 100], [99, 100], ...far4.slice(0, 3)]));
+  const r2 = engine.step(mkTel(2, [[101, 100], [99, 100], ...far4.slice(0, 3)]), createRecorder(), 1000, { inCombat: true });
+  assert.equal(r2.action, 'combo');
+
+  // Se houver monstro proximo em puxada ativa (dist 5 <= lureScope 7) fora da box 3, continua esperando ele colar
+  engine.finishCombo(mkTel(3, [[101, 100], [99, 100], [105, 100]]));
+  const r3 = engine.step(mkTel(3, [[101, 100], [99, 100], [105, 100]]), createRecorder(), 2000, { inCombat: true });
+  assert.equal(r3.reason, 'waiting-perfect-lure');
+});
+
+test('Trocar de targetId com comboIndex === 0 preserva BestTile, Perfect Lure e lureDelay', () => {
+  const blocked = new Set(['9,10,7', '9,9,7', '9,11,7']);
+  const map = { tile: pos => (pos?.z === 7 ? { walkable: !blocked.has(`${pos.x},${pos.y},${pos.z}`) } : null) };
+  const engine = createTargetEngine(config({
+    target: {
+      monsters: [{ name: '*', range: 15, minCount: 1 }],
+      maxDistance: 15,
+      combo: {
+        enabled: true, useNativeSequence: true, nativeHotkey: 'c', lureDelay: 1000,
+        bestTileEnabled: true, perfectingLureEnabled: true, perfectingLureRange: 3, perfectingLureHpPercent: 30,
+      },
+    },
+    hoenn: { minWildsToEngage: 1, bestTileMaxWaitMs: 2500, perfectLureTimeoutMs: 1200 },
+  }), { mapProvider: () => map });
+
+  const frame = (tick, creatures, petPos = { x: 10, y: 10, z: 7 }) => ({
+    tick, position: { x: 10, y: 12, z: 7 }, playerName: 'Ash',
+    ownPokemon: { id: 99, pos: petPos, healthPercent: 90 }, healthPercent: 100, pokemonName: 'Diglett', creatures,
+  });
+
+  // t=0: alvo id=1, BestTile ordena (11,10)
+  const s1 = engine.step(frame(1, [creature(1, 13, 10)]), createRecorder(), 0);
+  assert.equal(s1.reason, 'best-tile-order');
+
+  // t=500: pet chega em (11,10) -> bestTileDone=true, espera perfect lure (monstro em x=16, dist=5)
+  const s2 = engine.step(frame(2, [creature(1, 16, 10)], { x: 11, y: 10, z: 7 }), createRecorder(), 500, { inCombat: true });
+  assert.equal(s2.reason, 'waiting-perfect-lure');
+
+  // t=800: id=1 sai e outro monstro (id=2) assume targetId=2; nao pode zerar bestTileDone, perfectLureSince (500) nem targetSince (0)!
+  const s3 = engine.step(frame(3, [creature(2, 15, 10), creature(3, 16, 10)], { x: 11, y: 10, z: 7 }), createRecorder(), 800, { inCombat: true });
+  assert.equal(s3.reason, 'waiting-perfect-lure');
+  assert.equal(engine.state.targetId, 2);
+
+  // t=1700 (= 500 + 1200 timeout de Perfect Lure e >= 1000 lureDelay desde t=0): comba imediatamente sem refazer BestTile nem lureDelay!
+  const rec = createRecorder();
+  const s4 = engine.step(frame(4, [creature(2, 16, 10), creature(3, 16, 10)], { x: 11, y: 10, z: 7 }), rec, 1700, { inCombat: true });
+  assert.equal(s4.action, 'combo');
+  assert.equal(rec.events.some(e => e.name === 'hotkey' && e.parameter === 'c'), true);
+});
+
+test('targetCreaturesEnabled false pula attack sem bloquear BestTile/Perfect Lure/Combo e findBestTile respeita viewport dy<=5', () => {
+  const walls = new Set(['9,10,7', '9,9,7', '9,11,7', '11,9,7', '11,10,7', '11,11,7']);
+  const map = { tile: pos => (pos?.z === 7 ? { walkable: !walls.has(`${pos.x},${pos.y},${pos.z}`) } : null) };
+  const candidate = findBestTile(map, { x: 10, y: 10, z: 7 }, { x: 10, y: 4, z: 7 }, [], 4);
+  if (candidate && !candidate.alreadyOptimal) {
+    assert.ok(Math.abs(candidate.pos.y - 4) <= 5, 'BestTile nunca excede |dy| <= 5 do player');
+    assert.ok(Math.abs(candidate.pos.x - 10) <= 7, 'BestTile nunca excede |dx| <= 7 do player');
+  }
+
+  const engine = createTargetEngine(config({
+    target: {
+      monsters: [{ name: '*', range: 10, minCount: 1 }],
+      maxDistance: 10,
+      combo: {
+        enabled: true, useNativeSequence: true, nativeHotkey: 'c',
+        targetCreaturesEnabled: false, bestTileEnabled: false, perfectingLureEnabled: true, perfectingLureRange: 3,
+      },
+    },
+  }));
+  const rec = createRecorder();
+  const res = engine.step({
+    tick: 1, position: { x: 10, y: 10, z: 7 }, playerName: 'Ash',
+    ownPokemon: { id: 99, pos: { x: 10, y: 10, z: 7 }, healthPercent: 90 }, healthPercent: 100,
+    pokemonName: 'Diglett', creatures: [creature(1, 11, 10)],
+  }, rec, 0);
+  assert.equal(res.action, 'combo');
+  assert.equal(rec.events.some(e => e.name === 'attack'), false);
+  assert.equal(rec.events.some(e => e.name === 'hotkey' && e.parameter === 'c'), true);
+});
+
+test('pickLureOrderTile escolhe tile livre em regroup e acompanha corredor em follow', () => {
+  const blocked = new Set(['101,100,7', '101,99,7']);
+  const map = { tile: pos => (pos?.z === 7 ? { walkable: !blocked.has(`${pos.x},${pos.y},${pos.z}`) } : null) };
+  const player = { x: 100, y: 100, z: 7 };
+  const petFar = { x: 106, y: 100, z: 7 };
+  const wilds = [{ pos: { x: 101, y: 101, z: 7 }, healthPercent: 100 }];
+
+  const reg = pickLureOrderTile(map, player, petFar, { mode: 'regroup', wilds });
+  assert.ok(reg, 'deve encontrar tile livre em volta do player');
+  assert.notEqual(`${reg.pos.x},${reg.pos.y}`, '101,100', 'nao pode clicar em parede');
+  assert.notEqual(`${reg.pos.x},${reg.pos.y}`, '101,101', 'nao pode clicar em tile ocupada por selvagem');
+  assert.equal(Math.max(Math.abs(reg.dx), Math.abs(reg.dy)) <= 2, true);
+
+  const corridor = [{ x: 101, y: 100, z: 7 }, { x: 102, y: 100, z: 7 }, { x: 103, y: 100, z: 7 }];
+  const openMap = { tile: () => ({ walkable: true }) };
+  const follow = pickLureOrderTile(openMap, player, { x: 99, y: 100, z: 7 }, {
+    mode: 'follow', corridorAhead: corridor, range: 1, releaseDist: 3, maxAhead: 3,
+  });
+  assert.deepEqual(follow.pos, { x: 103, y: 100, z: 7 });
+  assert.deepEqual({ dx: follow.dx, dy: follow.dy }, { dx: 3, dy: 0 });
+
+  const lag = pickLureOrderTile(openMap, player, { x: 96, y: 100, z: 7 }, {
+    mode: 'follow', corridorAhead: corridor, range: 4, releaseDist: 3, maxAhead: 3,
+  });
+  assert.ok(lag && Math.max(Math.abs(lag.dx), Math.abs(lag.dy)) <= 2, 'na faixa > releaseDist puxa para perto do treinador');
+  assert.ok(lag.dx <= 1);
+});
+
+test('effectiveFinishThreshold e isShiny por nome respeitam Deixar Shiny ligado/desligado e legado', () => {
+  assert.deepEqual(effectiveFinishThreshold({ leaveShinyEnabled: false, leaveShinyCount: 2, finishRemainingCount: 2 }), {
+    count: 0, ignoreShiny: false, active: false,
+  });
+  assert.deepEqual(effectiveFinishThreshold({ leaveShinyEnabled: true, leaveShinyCount: 2, finishIgnoreShiny: false }), {
+    count: 2, ignoreShiny: false, active: true,
+  });
+  assert.deepEqual(effectiveFinishThreshold({ finishRemainingCount: 1, finishIgnoreShiny: true }), {
+    count: 1, ignoreShiny: true, active: true,
+  });
+  assert.equal(isShiny({ name: 'Shiny Electabuzz' }), true);
+  assert.equal(isShiny({ name: 'shiny alakazam' }), true);
+  assert.equal(isShiny({ name: 'Electabuzz' }), false);
+});
+
+test('BestTile garante alcançabilidade sem atravessar parede, desvia de monstros, rejeita notPathable e prefere arena 5x5 aberta', () => {
+  // Parede vertical continua em x=11 (y=0..20) divide o mapa em dois lados; (13,10) e' 8/8 mas inalcançavel.
+  const wallX11 = new Set();
+  for (let y = 0; y <= 20; y += 1) wallX11.add(`11,${y},7`);
+  const splitMap = {
+    tile: pos => (pos?.z === 7 ? { walkable: !wallX11.has(`${pos.x},${pos.y},${pos.z}`) } : null),
+  };
+  // ownPos (10,10) tem apenas 5/8 por causa da parede em x=11; lado alcancavel (x<=10) tem (9,10) e (8,10) 8/8.
+  const reachEval = findBestTile(splitMap, { x: 10, y: 10, z: 7 }, { x: 10, y: 12, z: 7 }, [], 4);
+  assert.equal(reachEval.alreadyOptimal, false);
+  assert.equal(reachEval.free, 8);
+  assert.ok(reachEval.pos.x <= 9, 'nunca pode escolher SQM 8/8 atras de parede intransponivel');
+
+  // Rejeita notPathable/blocked mesmo se walkable=true
+  const npMap = {
+    tile: pos => {
+      if (pos?.z !== 7) return null;
+      if (pos.x === 9 && pos.y === 10) return { walkable: true, notPathable: true };
+      return { walkable: true };
+    },
+  };
+  assert.equal(countFreeSurrounding(npMap, { x: 10, y: 10, z: 7 }, null), 7);
+  const npEval = findBestTile(npMap, { x: 10, y: 10, z: 7 }, { x: 10, y: 12, z: 7 }, [], 4);
+  assert.equal(npEval.free, 8);
+  assert.ok(npEval.pos.x >= 11, 'tile com vizinho notPathable deve buscar centro 8/8 realmente livre');
+
+  // Caminho livre de monstros vence caminho bloqueado por monstros; e arena 5x5 mais aberta (outerFree maior) vence corredor estreito
+  // ownPos=(10,10), player=(10,11) -> (10,10) tem free=7 por causa do player; no anel 1, (9,9) e (10,9) tem free=8 e bfsSteps=1.
+  // Paredes em (12,7..11) deixam (10,9) com outerFree=11 (e bloqueiam 11,9 abaixo de 8), enquanto (9,9) tem outerFree=16:
+  // mesmo com petSqDist maior (2 vs 1), (9,9) deve vencer por outerFree (arena 5x5 aberta).
+  const pinchedWalls = new Set(['12,7,7', '12,8,7', '12,9,7', '12,10,7', '12,11,7']);
+  const openVsPinchMap = {
+    tile: pos => (pos?.z === 7 ? { walkable: !pinchedWalls.has(`${pos.x},${pos.y},${pos.z}`) } : null),
+  };
+  const openPick = findBestTile(openVsPinchMap, { x: 10, y: 10, z: 7 }, { x: 10, y: 11, z: 7 }, [], 4);
+  assert.equal(openPick.free, 8);
+  assert.equal(openPick.outerFree, 16);
+  assert.equal(openPick.pathClear, true);
+  assert.deepEqual(openPick.pos, { x: 9, y: 9, z: 7 });
+
+  // Parede em (10,9) e player em (10,11); se houver monstro bloqueando (9,10), caminho ate (9,9) via (9,10)/(10,9) fica obstruido:
+  // pathClear=true favorece o lado sem monstros.
+  const midWalls = new Set(['10,9,7', '13,8,7', '13,9,7', '13,10,7']);
+  const pathMap = {
+    tile: pos => (pos?.z === 7 ? { walkable: !midWalls.has(`${pos.x},${pos.y},${pos.z}`) } : null),
+  };
+  const pathPick = findBestTile(pathMap, { x: 10, y: 10, z: 7 }, { x: 10, y: 12, z: 7 }, [
+    creature(1, 9, 10, { name: 'Rat' }),
+  ], 4);
+  assert.equal(pathPick.free, 8);
+  assert.equal(pathPick.pathClear, true);
+  assert.notEqual(pathPick.pos.x, 9, 'evita tile bloqueado ou com caminho obstruido por monstro');
+});
+
+test('BestTile nao refaz posicionamento no segundo combo da mesma luta quando targetCreaturesEnabled !== false', () => {
+  const blocked = new Set(['9,10,7', '9,9,7', '9,11,7']);
+  const map = { tile: pos => (pos?.z === 7 ? { walkable: !blocked.has(`${pos.x},${pos.y},${pos.z}`) } : null) };
+  const engine = createTargetEngine(config({
+    target: {
+      monsters: [{ name: '*', range: 15, minCount: 1 }],
+      maxDistance: 15,
+      combo: {
+        enabled: true, useNativeSequence: true, nativeHotkey: 'c', lureDelay: 0,
+        bestTileEnabled: true, perfectingLureEnabled: false, targetCreaturesEnabled: true,
+      },
+    },
+    hoenn: { minWildsToEngage: 1 },
+  }), { mapProvider: () => map });
+
+  const mk = (tick, petPos, wildsList) => ({
+    tick,
+    position: { x: 10, y: 12, z: 7 },
+    playerName: 'Ash',
+    ownPokemon: { id: 99, pos: petPos, healthPercent: 100 },
+    healthPercent: 100,
+    pokemonName: 'Diglett',
+    creatures: wildsList,
+  });
+
+  // Combo 1: emite best-tile-order para (11,10), depois chega e comba
+  const r1 = engine.step(mk(1, { x: 10, y: 10, z: 7 }, [creature(1, 13, 10)]), createRecorder(), 0);
+  assert.equal(r1.reason, 'best-tile-order');
+  const r2 = engine.step(mk(2, { x: 11, y: 10, z: 7 }, [creature(1, 13, 10)]), createRecorder(), 500);
+  assert.equal(r2.action, 'combo');
+
+  // Revive termina mas ainda ha monstro vivo -> finishCombo retorna false
+  const f3 = mk(3, { x: 10, y: 10, z: 7 }, [creature(1, 13, 10)]);
+  assert.equal(engine.finishCombo(f3), false);
+
+  // Combo 2: mesmo que ownPos tenha encostado de novo em parede/treinador, NAO perde 5s refazendo BestTile na mesma luta
+  const rec3 = createRecorder();
+  const r3 = engine.step(f3, rec3, 1000, { inCombat: true });
+  assert.notEqual(r3.reason, 'best-tile-order');
+  assert.equal(r3.action, 'combo');
+  assert.equal(rec3.events.some(e => e.name === 'order'), false);
+});
+
+test('pickLureOrderTile prefere SQM aberto 8/8 ao acompanhar corredor perto de parede e lado do pet no regroup', () => {
+  // Parede em y=99 abaixo do corredor (y=100), lado norte (y>=101) totalmente aberto
+  const wallY99 = new Set(['101,99,7', '102,99,7', '103,99,7', '104,99,7']);
+  const edgeMap = {
+    tile: pos => (pos?.z === 7 ? { walkable: !wallY99.has(`${pos.x},${pos.y},${pos.z}`) } : null),
+  };
+  const corridor = [{ x: 101, y: 100, z: 7 }, { x: 102, y: 100, z: 7 }, { x: 103, y: 100, z: 7 }];
+  const openFollow = pickLureOrderTile(edgeMap, { x: 100, y: 100, z: 7 }, { x: 100, y: 101, z: 7 }, {
+    mode: 'follow', corridorAhead: corridor, range: 1, releaseDist: 3, maxAhead: 3,
+  });
+  assert.equal(openFollow.pos.y, 101, 'deve deslocar 1 SQM para y=101 (8/8 livre) em vez de encostar na parede em y=100');
+
+  // Regroup com releaseDist=2 respeita anel <= 2 e escolhe lado voltado para o Pokemon
+  const reg = pickLureOrderTile(edgeMap, { x: 100, y: 102, z: 7 }, { x: 106, y: 102, z: 7 }, {
+    mode: 'regroup', releaseDist: 2, wilds: [],
+  });
+  assert.equal(reg.dx > 0 && reg.dx <= 2, true);
+  assert.deepEqual(reg.pos, { x: 102, y: 102, z: 7 });
 });

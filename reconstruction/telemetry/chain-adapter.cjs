@@ -37,7 +37,7 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
   const sink = givenSink || createLiveSink({ pid });
   const events = new EventEmitter();
   let latest = null;
-  const BASE_COMMANDS = ['walk', 'attack', 'talk', 'combo', 'potion', 'hotkey', 'stop'];
+  const BASE_COMMANDS = ['walk', 'attack', 'order', 'talk', 'combo', 'potion', 'hotkey', 'stop'];
   const itemsAvailable = () => latest?.itemsAvailable === true && Array.isArray(latest.items);
   const currentCommands = () => ((wantItems || itemsAvailable()) ? [...BASE_COMMANDS, 'useWith'] : [...BASE_COMMANDS]);
 
@@ -56,8 +56,18 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
       const creaturesAvailable = latest?.creaturesAvailable === true
         && Array.isArray(latest.creatures);
       const creatures = creaturesAvailable ? latest.creatures.map((c) => {
-        const own = c.ownPokemon === true || (c.id >>> 28) === 8;
-        return own ? { ...structuredClone(c), ownPokemon: true } : structuredClone(c);
+        const ctype = c.type ?? c.creatureType;
+        const own = c.ownPokemon === true || c.isOwnPokemon === true || (c.id >>> 28) === 8 || ctype === 3;
+        const isPlayer = ctype === 0 || c.is_player === true || (player && c.id === player.id) || (c.id >>> 28) === 1;
+        const hp = c.hp ?? c.healthPercent;
+        const cloned = structuredClone(c);
+        if (own) {
+          cloned.ownPokemon = true;
+        } else if (typeof cloned.struct_va === 'string' && ctype === 1 && !isPlayer
+            && (hp === null || hp === undefined || hp > 0)) {
+          cloned.canAttack = true;
+        }
+        return cloned;
       }) : [];
       const hasItems = itemsAvailable();
       const items = hasItems ? structuredClone(latest.items) : [];
@@ -65,6 +75,39 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
       const maxAgeMs = Math.max(2000, intervalMs + Math.min(1500, Math.max(500, Math.round(intervalMs * 0.2))));
       const stale = !latest?.sampledAtMs || ageMs > maxAgeMs;
       const pos = player ? player.pos : null;
+      const healthPercent = player ? (player.hp ?? null) : null;
+      const ownCreature = creatures.find((c) => {
+        const ctype = c.type ?? c.creatureType;
+        return c.ownPokemon === true || c.isOwnPokemon === true || (c.id >>> 28) === 8 || ctype === 3;
+      }) || null;
+      const rawOwn = latest?.ownPokemon && typeof latest.ownPokemon === 'object' ? latest.ownPokemon : null;
+      const ownPokemon = rawOwn
+        ? {
+            name: rawOwn.name ?? ownCreature?.name ?? null,
+            healthPercent: Number.isFinite(rawOwn.healthPercent)
+              ? rawOwn.healthPercent
+              : (Number.isFinite(rawOwn.hp) ? rawOwn.hp : (ownCreature?.hp ?? ownCreature?.healthPercent ?? null)),
+            pos: rawOwn.pos ?? ownCreature?.pos ?? null,
+          }
+        : (ownCreature
+            ? {
+                name: ownCreature.name ?? null,
+                healthPercent: Number.isFinite(ownCreature.healthPercent)
+                  ? ownCreature.healthPercent
+                  : (Number.isFinite(ownCreature.hp) ? ownCreature.hp : null),
+                pos: ownCreature.pos ?? null,
+              }
+            : null);
+      const roster = Array.isArray(latest?.roster)
+        ? structuredClone(latest.roster)
+        : (ownPokemon ? [structuredClone(ownPokemon)] : []);
+      const pokemonName = latest?.pokemonName ?? ownPokemon?.name ?? null;
+      const playerId = latest?.playerId ?? player?.id ?? null;
+      const wildCount = Number.isFinite(latest?.wildCount)
+        ? latest.wildCount
+        : (creaturesAvailable
+            ? creatures.filter((c) => !c.ownPokemon && (c.type ?? c.creatureType) === 1 && (c.hp ?? c.healthPercent ?? 0) > 0).length
+            : 0);
       return {
         pid,
         online: !!player && !latest?.error,
@@ -73,14 +116,20 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
         paused: latest?.paused === true,
         ageMs,
         runtimeReady: !!player && latest?.runtimeReady !== false,
+        healthPercent,
         telemetry: {
           nativeVerified: true,
           pulseVersion: 3,
           mode: 'chain',
           intervalMs,
           position: pos,
-          healthPercent: player ? player.hp : null,
+          healthPercent,
           playerName: player ? player.name : null,
+          playerId,
+          pokemonName,
+          ownPokemon,
+          roster,
+          wildCount,
           captureVersion: null,
           itemInspectorAvailable: false,
           player,
@@ -110,12 +159,14 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
           ...(typeof result.minimized === 'boolean' ? { minimized: result.minimized } : {}),
           ...(typeof result.focused === 'boolean' ? { focused: result.focused } : {}),
           ...(typeof result.windowState === 'string' ? { windowState: result.windowState } : {}),
+          ...(typeof result.windowStateChanged === 'boolean' ? { windowStateChanged: result.windowStateChanged } : {}),
         };
         if (result.busy || result.transient) {
           return { status: 0, delivered: false, transient: true, error: result.error, ...winMeta };
         }
         if (!result.accepted) {
           const error = Error(result.error || 'walk rejeitado');
+          Object.assign(error, winMeta);
           if (events.listenerCount('fault')) events.emit('fault', error);
           throw error;
         }
@@ -137,6 +188,16 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
           if (typeof sink.attackTile === 'function') {
             const result = sink.attackTile(dx, dy);
             if (!result.accepted) {
+              if (result.minimized === true || result.outOfViewport === true) {
+                return {
+                  status: 0,
+                  delivered: false,
+                  transient: true,
+                  error: result.error || 'attack indisponivel no viewport',
+                  ...(result.minimized === true ? { minimized: true } : {}),
+                  ...(result.outOfViewport === true ? { outOfViewport: true } : {}),
+                };
+              }
               if (events.listenerCount('fault')) events.emit('fault', Error(result.error || 'attack rejeitado'));
               return { status: 0, delivered: false, error: result.error || 'click rejeitado' };
             }
@@ -164,6 +225,44 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
           return { status: 0, delivered: false, error: result.error || 'click rejeitado' };
         }
         return { status: 0, delivered: true, transport: 'PostMessageW', queuedAtMs: result.queuedAtMs };
+      }
+      if (name === 'order') {
+        let dx, dy;
+        if (parameter && typeof parameter === 'object' && Number.isInteger(parameter.dx) && Number.isInteger(parameter.dy)) {
+          dx = parameter.dx;
+          dy = parameter.dy;
+        } else {
+          const tile = parameter && typeof parameter === 'object' ? (parameter.pos || parameter.tile || parameter) : null;
+          if (!tile) return { status: 0, delivered: false, error: 'order exige pos' };
+          const player = latest?.player;
+          if (!player?.pos) return { status: 0, delivered: false, error: 'sem posicao do player' };
+          dx = Number(tile.x) - player.pos.x;
+          dy = Number(tile.y) - player.pos.y;
+        }
+        if (!Number.isInteger(dx) || !Number.isInteger(dy)) {
+          return { status: 0, delivered: false, error: 'coordenada de tile invalida' };
+        }
+        if (typeof sink.orderTileAsync === 'function' || typeof sink.orderTile === 'function') {
+          const result = typeof sink.orderTileAsync === 'function'
+            ? await sink.orderTileAsync(dx, dy)
+            : sink.orderTile(dx, dy);
+          if (!result.accepted) {
+            if (result.minimized === true || result.outOfViewport === true) {
+              return {
+                status: 0,
+                delivered: false,
+                transient: true,
+                error: result.error || 'order indisponivel no viewport',
+                ...(result.minimized === true ? { minimized: true } : {}),
+                ...(result.outOfViewport === true ? { outOfViewport: true } : {}),
+              };
+            }
+            if (events.listenerCount('fault')) events.emit('fault', Error(result.error || 'order rejeitado'));
+            return { status: 0, delivered: false, error: result.error || 'order rejeitado' };
+          }
+          return { status: 0, delivered: true, transport: 'PostMessageW', queuedAtMs: result.queuedAtMs };
+        }
+        return { status: 0, delivered: false, unsupported: true, transient: true };
       }
       if (name === 'talk' || name === 'combo') {
         const text = typeof parameter === 'string' ? parameter : (parameter && parameter.text);

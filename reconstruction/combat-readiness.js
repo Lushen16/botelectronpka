@@ -76,9 +76,34 @@
     }
     const movimento = movementIssues(config);
 
-    if (options.blocked || options.apiAvailable === false || session?.source !== 'rpm'
-        || !session.online || session.stale || session.ageMs > 1000 || session.error
+    if (options.blocked || options.apiAvailable === false || !session?.online || session.stale || session.error
         || session.authExpired || session.telemetryError) return merge(movimento, issues);
+
+    const telemetry = session.telemetry;
+    const isChain = session.source === 'chain' || telemetry?.source === 'chain' || telemetry?.mode === 'chain';
+    if (isChain) {
+      const configIssues = issues.filter(issue => issue.action !== 'connection').map(issue => (
+        issue.path === 'target.combo.usePokeStop'
+          ? { ...issue, message: 'Confira Targeting > Combo > PokeStop: no modo chain o estado do PokeStop não é lido; desative PokeStop em Antes do combo.' }
+          : issue
+      ));
+      if (!(telemetry?.nativeVerified && telemetry?.pulseVersion === 3 && telemetry?.position)) {
+        return merge(movimento, [{
+          action: 'connection',
+          message: 'Posição do personagem indisponível no chain. Entre no mapa e aguarde a atualização da conexão.',
+        }, ...configIssues]);
+      }
+      if (telemetry?.creaturesAvailable === false) {
+        return merge(movimento, [{
+          action: 'connection',
+          message: 'Modo chain (Blind): leitura de criaturas indisponível neste build; '
+            + 'o Target não consegue detectar monstros nem acompanhar o Pokémon até a cadeia de criaturas estar configurada.',
+        }, ...configIssues]);
+      }
+      return merge(movimento, configIssues);
+    }
+
+    if (session.source !== 'rpm' || session.ageMs > 1000) return merge(movimento, issues);
     if (session.capabilities?.targetKeyboard === true) return merge(movimento, applicable(issues));
     if (session.capabilities?.targetKeyboardIssue) return merge(movimento, [{ action: 'connection', message: 'Target RPM: '
       + session.capabilities.targetKeyboardIssue }, ...applicable(issues)]);

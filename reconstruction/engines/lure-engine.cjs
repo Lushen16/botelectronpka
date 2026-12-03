@@ -1,6 +1,6 @@
 'use strict';
 
-const { distance, ignoredNames, isIgnored, Cooldown } = require('./shared.cjs');
+const { distance, ignoredNames, isIgnored, Cooldown, isPosition } = require('./shared.cjs');
 const { nativeRandomDeadline } = require('./native-random.cjs');
 
 const HOLD_TIMEOUT_MS = 8000;
@@ -17,8 +17,8 @@ function normalizeLuring(config) {
     enabled: source.enabled === true,
     maxDistance: clamp(source.maxDistance, 1, 16, 3),
     frontEnabled: source.frontEnabled === true,
-    frontRegroupMargin: clamp(source.frontRegroupMargin, 4, 8, 5),
-    frontRegroupSteps: clamp(source.frontRegroupSteps, 1, 4, 3),
+    frontRegroupMargin: clamp(source.frontRegroupMargin, 2, 8, 5),
+    frontRegroupSteps: clamp(source.frontRegroupSteps, 1, 7, 3),
     randomEnabled: source.randomEnabled === true,
     randomMinSeconds: clamp(source.randomMinSeconds, 5, 3600, 45),
     randomMaxSeconds: clamp(source.randomMaxSeconds, 5, 3600, 100),
@@ -81,8 +81,8 @@ function createLureEngine(config, options = {}) {
     }
 
     if (luring.mode === 'dynamic') {
-      const accept = luring.maxDistance + luring.frontRegroupSteps;
-      const hold = luring.maxDistance + luring.frontRegroupMargin;
+      const accept = Math.min(luring.frontRegroupSteps, luring.frontRegroupMargin - 1);
+      const hold = luring.frontRegroupMargin;
       if (!Number.isFinite(range) || range <= accept) {
         const emitted = state.chaseState === 1 ? emit(sink, 'chase', 0) : [];
         state.chaseState = 0;
@@ -121,4 +121,122 @@ function createLureEngine(config, options = {}) {
   };
 }
 
-module.exports = { createLureEngine, normalizeLuring, HOLD_TIMEOUT_MS, RELEASE_MS };
+function pickLureOrderTile(map, anchorPos, petPos, options = {}) {
+  if (!isPosition(anchorPos) || !isPosition(petPos) || anchorPos.z !== petPos.z) return null;
+  const mode = options.mode === 'follow' ? 'follow' : 'regroup';
+  const wilds = Array.isArray(options.wilds) ? options.wilds : [];
+  const maxAhead = Number.isInteger(options.maxAhead) && options.maxAhead >= 1 ? options.maxAhead : 3;
+  const releaseDist = Number.isFinite(options.releaseDist) ? options.releaseDist : 3;
+  const range = Number.isFinite(options.range) ? options.range : distance(anchorPos, petPos);
+  const isWalkable = pos => {
+    if (!map || typeof map.tile !== 'function') return true;
+    const tile = map.tile(pos);
+    return Boolean(tile && tile.walkable === true && tile.notPathable !== true && tile.blocked !== true);
+  };
+  const inViewport = pos => Math.abs(pos.x - anchorPos.x) <= 7 && Math.abs(pos.y - anchorPos.y) <= 5;
+  const isWild = pos => wilds.some(w => w?.pos && w.pos.z === pos.z && w.pos.x === pos.x && w.pos.y === pos.y
+    && w.healthPercent !== 0);
+  const freeNeighbors = pos => {
+    let count = 0;
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dy = -1; dy <= 1; dy += 1) {
+        if (dx === 0 && dy === 0) continue;
+        const n = { x: pos.x + dx, y: pos.y + dy, z: pos.z };
+        if (n.x === anchorPos.x && n.y === anchorPos.y) continue;
+        if (isWalkable(n)) count += 1;
+      }
+    }
+    return count;
+  };
+  const maxRing = Math.max(1, Math.min(2, Math.floor(releaseDist)));
+  const pickRegroupTile = (chosenMode = 'regroup') => {
+    let best = null;
+    for (let dx = -maxRing; dx <= maxRing; dx += 1) {
+      for (let dy = -maxRing; dy <= maxRing; dy += 1) {
+        if (dx === 0 && dy === 0) continue;
+        const cand = { x: anchorPos.x + dx, y: anchorPos.y + dy, z: anchorPos.z };
+        if (cand.x === petPos.x && cand.y === petPos.y && cand.z === petPos.z) continue;
+        if (!inViewport(cand) || !isWalkable(cand) || isWild(cand)) continue;
+        const anchorDist = Math.max(Math.abs(dx), Math.abs(dy));
+        const petSq = (cand.x - petPos.x) ** 2 + (cand.y - petPos.y) ** 2;
+        const free = freeNeighbors(cand);
+        const manhattan = Math.abs(dx) + Math.abs(dy);
+        if (!best
+            || petSq < best.petSq
+            || (petSq === best.petSq && free > best.free)
+            || (petSq === best.petSq && free === best.free && anchorDist < best.anchorDist)
+            || (petSq === best.petSq && free === best.free && anchorDist === best.anchorDist && manhattan < best.manhattan)) {
+          best = { pos: cand, dx, dy, anchorDist, petSq, free, manhattan };
+        }
+      }
+    }
+    return best ? { pos: best.pos, dx: best.dx, dy: best.dy, mode: chosenMode } : null;
+  };
+
+  if (mode === 'regroup') return pickRegroupTile('regroup');
+
+  const corridorAhead = Array.isArray(options.corridorAhead) ? options.corridorAhead : [];
+  const ahead = corridorAhead.filter(p => isPosition(p) && p.z === anchorPos.z
+    && distance(anchorPos, p) >= 1 && distance(anchorPos, p) <= maxAhead
+    && inViewport(p) && isWalkable(p) && !isWild(p));
+
+  if (!options.repeated && range > releaseDist) {
+    const stepOne = ahead.find(p => distance(anchorPos, p) === 1 && distance(petPos, p) < range);
+    if (stepOne) {
+      return { pos: { ...stepOne }, dx: stepOne.x - anchorPos.x, dy: stepOne.y - anchorPos.y, mode: 'follow' };
+    }
+    if (ahead.length) {
+      const lead = ahead[0];
+      return { pos: { ...lead }, dx: lead.x - anchorPos.x, dy: lead.y - anchorPos.y, mode: 'follow' };
+    }
+    return pickRegroupTile('follow');
+  }
+
+  if (ahead.length) {
+    let chosen = ahead[ahead.length - 1];
+    if (map && typeof map.tile === 'function' && freeNeighbors(chosen) < 8) {
+      const seenKeys = new Set([`${chosen.x},${chosen.y}`]);
+      const alts = [...ahead.slice(0, -1)];
+      for (let dx = -1; dx <= 1; dx += 1) {
+        for (let dy = -1; dy <= 1; dy += 1) {
+          if (dx === 0 && dy === 0) continue;
+          alts.push({ x: chosen.x + dx, y: chosen.y + dy, z: chosen.z });
+        }
+      }
+      let bestAlt = null;
+      const baseFree = freeNeighbors(chosen);
+      for (const cand of alts) {
+        if (!isPosition(cand) || cand.z !== anchorPos.z) continue;
+        const key = `${cand.x},${cand.y}`;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        if (!inViewport(cand) || !isWalkable(cand) || isWild(cand)) continue;
+        const anchorDist = distance(anchorPos, cand);
+        if (anchorDist < 2 || anchorDist > maxAhead) continue;
+        const free = freeNeighbors(cand);
+        if (free <= baseFree) continue;
+        const alt = {
+          pos: { ...cand },
+          free,
+          shiftDist: distance(cand, chosen),
+          anchorDist,
+          petSq: (cand.x - petPos.x) ** 2 + (cand.y - petPos.y) ** 2,
+        };
+        if (!bestAlt
+            || alt.free > bestAlt.free
+            || (alt.free === bestAlt.free && alt.shiftDist < bestAlt.shiftDist)
+            || (alt.free === bestAlt.free && alt.shiftDist === bestAlt.shiftDist && alt.anchorDist > bestAlt.anchorDist)
+            || (alt.free === bestAlt.free && alt.shiftDist === bestAlt.shiftDist && alt.anchorDist === bestAlt.anchorDist && alt.petSq < bestAlt.petSq)) {
+          bestAlt = alt;
+        }
+      }
+      if (bestAlt) chosen = bestAlt.pos;
+    }
+    if (!options.repeated && distance(petPos, chosen) === 0) return null;
+    return { pos: { ...chosen }, dx: chosen.x - anchorPos.x, dy: chosen.y - anchorPos.y, mode: 'follow' };
+  }
+  if (range >= 2) return pickRegroupTile('follow');
+  return null;
+}
+
+module.exports = { createLureEngine, normalizeLuring, pickLureOrderTile, HOLD_TIMEOUT_MS, RELEASE_MS };

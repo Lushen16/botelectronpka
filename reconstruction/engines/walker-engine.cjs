@@ -72,6 +72,10 @@ const CHAIN_MAX_STEPS = 20;
 const CHAIN_CARDINAL_MIN_MS = 220;
 const CHAIN_CARDINAL_MAX_MS = 1200;
 const CHAIN_DIAGONAL_RATIO_INIT = 1.9;
+/* Teto de CRESCIMENTO por janela da diagonal auto-calibrada. Um residuo
+ * temporal de UMA janela desalinhada nao pode dobrar/levar a diagonal a 2x o
+ * cardinal: so' ajusta 25% por janela confirmada. Ver calibrarCorredor. */
+const CHAIN_DIAG_RISE_CAP = 1.25;
 const CHAIN_STEP_CLAMP_MAX_MS = 2400;
 const CHAIN_CALIBRATE_ALPHA = 0.8;
 /* Peso do retorno ao ritmo ideal quando a chegada confirmou TODOS os passos. */
@@ -79,6 +83,14 @@ const CHAIN_RELAX_ALPHA = 0.05;
 /* Ring buffer de janelas para diagnostico (sem I/O). */
 const CHAIN_TRACE_WINDOWS = 8;
 const CHAIN_OBSTACLE_TTL_MS = 25000;
+/* Desvio TENTATIVO: obstaculo detectado numa unica janela forte (batida seca
+ * no meio do corredor / desvio lateral curto), antes da 2a janela que promove
+ * a `obstaculos`. TTL curto; nao entra em `chainDiagnostics().obstacles`. */
+const CHAIN_TENTATIVE_OBSTACLE_TTL_MS = 7500;
+/* Limite de janelas visiveis de tolerancia apos restaurar janela minimizada
+ * (throttling do DirectX saindo). Evita deadlock infinito se houver um
+ * obstaculo real logo na tile de restauracao. */
+const CHAIN_POST_RESTORE_GRACE_WINDOWS = 2;
 /**
  * Folga do hold contínuo sobre o prazo da janela.
  *
@@ -99,6 +111,14 @@ const CHAIN_HOLD_OVERLAP_MS = 140;
 const CHAIN_KEY_REPEAT_MS = 45;
 const THRESHOLD_OWN_SUMMON = 8;
 const chainTileKey = ({ x, y, z }) => x + ',' + y + ',' + z;
+/* Chave de bloqueios do corredor. DEVE ser identica entre `buildCorridor` (que
+ * grava) e `openChainWindow` (que compara ao reutilizar): se uma inclui
+ * `tentativos` e a outra nao, `"#" !== "##"` e o corredor valido e' descartado
+ * em TODA janela (bug do teste 28: rebuild -> useTurnTie -> estouro de nos). */
+const makeBlockedKey = (persistentes, tentativos, ocupadas) =>
+  persistentes.map(chainTileKey).join('|') + '#'
+  + (tentativos || []).map(chainTileKey).join('|') + '#'
+  + ocupadas.map(chainTileKey).join('|');
 
 /**
  * Amostras consecutivas SEM melhorar a distancia ao waypoint antes de declarar
@@ -257,12 +277,23 @@ function createWalkerEngine(config, options = {}) {
    * pode promover obstaculo nem calibrar enquanto o cliente ainda esta parado
    * (throttling do DirectX saindo). Ver `restorationLag` em reconcileChain. */
   let prevWindowMinimized = null;
+  /* Estado de janela da reconciliacao ANTERIOR ('focused'|'background'|
+   * 'minimized'). Serve para reconhecer troca de foco (background<->focused)
+   * como transicao: a janela seguinte congela/infla timing e promove falso
+   * obstaculo, entao e' tratada como `restorationLag`. Zerado em reset/sessao. */
+  let prevWindowState = null;
   let sinkError = null;
-  /* Recuperacao pos-minimizado: depois de uma janela minimizada, as janelas
-   * seguintes so' podem voltar a promover obstaculo/calibrar quando houve
-   * PROGRESSO REAL. Sem isso o cliente ainda em throttle (parado por 1-2
-   * janelas apos restaurar) vira `obstacle` falso na primeira tile. */
-  let postRestoreHold = false;
+  /* Recuperacao pos-minimizado: depois de uma janela minimizada, tolera ate'
+   * CHAIN_POST_RESTORE_GRACE_WINDOWS janelas visiveis paradas (cliente ainda
+   * saindo do throttle do DirectX) sem promover obstaculo nem calibrar;
+   * relaxa imediatamente no primeiro movimento real. */
+  let postRestoreGraceWindows = 0;
+  /* Recuperacao pos-troca-de-foco (background<->focused): o throttle dura 1-2
+   * janelas; protege enquanto nao houver progresso real, igual ao restore. */
+  let focusGraceWindows = 0;
+  /* Desvios tentativos (1 janela): nao promovem `obstaculos` (esse exige 2
+   * janelas independentes), mas o corredor ja' os evita. Expira em TTL curto. */
+  const tentativeObstaculos = new Map();
   let chainWindow = null;
   let chainProposal = null;
   let chainNextAt = -Infinity;
@@ -323,14 +354,69 @@ function createWalkerEngine(config, options = {}) {
     }
   }
 
+  /* Escolhe o waypoint mais proximo REAL (nao Chebyshev cego).
+   *
+   * BUG medido: `wp[8]=(2971,2305)` atras de pilar (Euclidiana 3.16) empatava
+   * em Chebyshev 3 com `wp[9]=(2968,2301)` aberto (Euclidiana 3.00) e o `<`
+   * escolhia o atras da parede. Correcao:
+   *   1) so' candidatos do MESMO andar (`z`); outros andares so' se nenhum
+   *      tiver `z === position.z`;
+   *   2) distancia EUCLIDIANA (`Math.hypot`) para pre-selecionar;
+   *   3) com mapa, avalia os ate' 12 mais proximos por CUSTO REAL de caminho
+   *      (`planTimed`/`plan`) e escolhe o alcancavel mais barato; fallback
+   *      Euclidiana se nenhum tiver rota.
+   */
   function nearestIndex(position) {
-    let best = 0;
-    let bestDistance = Infinity;
-    for (let index = 0; index < waypoints.length; index += 1) {
-      const current = planeDistance(position, waypoints[index].pos);
-      if (current < bestDistance) { bestDistance = current; best = index; }
+    if (!waypoints.length) return 0;
+    const euclidean = wp => Math.hypot(wp.pos.x - position.x, wp.pos.y - position.y);
+    let pool = waypoints.map((wp, i) => ({ i, wp, d: euclidean(wp) }))
+      .filter(entry => entry.wp.pos.z === position.z);
+    if (!pool.length) pool = waypoints.map((wp, i) => ({ i, wp, d: euclidean(wp) }));
+    pool.sort((a, b) => a.d - b.d || a.i - b.i);
+    if (planner?.hasMap?.()) {
+      const blocked = [...obstaculos.values()].map(item => item.pos);
+      const custoRota = entry => {
+        if (sameTile(position, entry.wp.pos)) return 0;
+        try {
+          const timed = planner.planTimed?.(position, entry.wp.pos, timing, blocked);
+          if (timed) {
+            if (Number.isFinite(timed.cost)) return timed.cost;
+            if (Array.isArray(timed.directions)) {
+              let cursor = { ...position };
+              let sum = 0;
+              for (const dir of timed.directions) {
+                cursor = stepPos(cursor, dir);
+                if (!cursor) {
+                  sum = timed.directions.length;
+                  break;
+                }
+                const terrain = planner.terrainFactor?.(cursor) ?? 1;
+                sum += (dir < 4 ? timing.cardinalStepMs : timing.diagonalStepMs) * terrain;
+              }
+              return sum;
+            }
+            if (Number.isInteger(timed.direction) || timed.direction === null) {
+              return 0;
+            }
+          }
+          const plain = planner.plan?.(position, entry.wp.pos);
+          if (plain && Number.isFinite(plain.remaining)) return plain.remaining + 1;
+        } catch { /* sem rota: ignora */ }
+        return null;
+      };
+      let melhor = null;
+      for (const entry of pool.slice(0, 12)) {
+        const custo = custoRota(entry);
+        if (custo === null) continue;
+        if (!melhor || custo < melhor.custo
+            || (custo === melhor.custo && (entry.d < melhor.entry.d
+              || (entry.d === melhor.entry.d && entry.i < melhor.entry.i)))) {
+          melhor = { entry, custo };
+        }
+      }
+      if (melhor) return melhor.entry.i;
     }
-    return best;
+    return pool[0].i;
   }
 
   function advance() {
@@ -547,6 +633,7 @@ function createWalkerEngine(config, options = {}) {
     const mapa = JSON.stringify([sample.playerId, sample.mapId, sample.position.z]);
     if (mapaObservado !== mapa) {
       obstaculos.clear();
+      tentativeObstaculos.clear();
       criaturasAnteriores.clear();
       suspectEdge = null;
       corridor = null;
@@ -560,12 +647,22 @@ function createWalkerEngine(config, options = {}) {
         if (corridor) corridor = null;
       }
     }
+    for (const [chave, item] of tentativeObstaculos) {
+      if (item.venceEm <= now || sameTile(item.pos, sample.position)
+          || obstaculos.has(chave)) {
+        tentativeObstaculos.delete(chave);
+        if (corridor) corridor = null;
+      }
+    }
     if (suspectEdge && sameTile(suspectEdge.to, sample.position)) suspectEdge = null;
     const criaturas = new Map();
     for (const c of sample.creatures || []) {
       if (!c || !isPosition(c.pos) || c.pos.z !== sample.position.z || (c.healthPercent ?? c.hp) === 0) continue;
       const anterior = criaturasAnteriores.get(c.id);
-      if (anterior && !sameTile(anterior, c.pos)) obstaculos.delete(chainTileKey(c.pos));
+      if (anterior && !sameTile(anterior, c.pos)) {
+        obstaculos.delete(chainTileKey(c.pos));
+        tentativeObstaculos.delete(chainTileKey(c.pos));
+      }
       criaturas.set(c.id, c.pos);
     }
     criaturasAnteriores = criaturas;
@@ -575,6 +672,21 @@ function createWalkerEngine(config, options = {}) {
     const sorted = [...values].sort((a, b) => a - b);
     const mid = Math.floor(sorted.length / 2);
     return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  }
+
+  /* Mantem a diagonal PROPORCIONAL ao cardinal ENQUANTO ela nunca foi medida
+   * (`timingHistory.diagonalStepMs` vazio). Sem isso, quando o cardinal cai
+   * (400 -> ~300 num cliente rapido) a diagonal ficava congelada no valor
+   * inicial (760 ms = 2.6x o cardinal), o pathfinder desligava diagonais
+   * (>= 2x cardinal) e o percurso virava canto de 90 graus. SO' reduz, nunca
+   * sobe: se o cardinal subir, a diagonal medida-presumida nao infla. */
+  function trackUnmeasuredDiagonal() {
+    if (timingHistory.diagonalStepMs.length !== 0) return;
+    /* Enquanto a diagonal nunca foi medida, acompanha a proporcao inicial do
+     * cardinal (so' reduz). Sem isso o cardinal cai (400 -> ~310) e a diagonal
+     * congela em 760 ms (2.6x), e o pathfinder desliga diagonais. */
+    const alvo = Math.round(timing.cardinalStepMs * CHAIN_DIAGONAL_RATIO_INIT);
+    timing.diagonalStepMs = Math.min(timing.diagonalStepMs, alvo);
   }
 
   function pushTimingSample(modo, measured, minimo, maximo, highConfidence = false) {
@@ -596,6 +708,7 @@ function createWalkerEngine(config, options = {}) {
       timing[modo] = Math.max(minimo, Math.min(maximo, prev * boundedRatio));
     }
     timing.diagonalStepMs = Math.max(Math.round(timing.cardinalStepMs * 1.4), timing.diagonalStepMs);
+    if (modo === 'cardinalStepMs') trackUnmeasuredDiagonal();
   }
 
   /**
@@ -682,12 +795,15 @@ function createWalkerEngine(config, options = {}) {
             && timing.cardinalStepMs < 380 && timing.cardinalStepMs > 310;
           if (elapsedMix < predictedMs * 0.88) {
             const scale = Math.max(0.65, elapsedMix / (predictedMs * 1.02));
+            const diagBefore = timing.diagonalStepMs;
             pushTimingSample('cardinalStepMs', timing.cardinalStepMs * scale, pisoCadencia, CHAIN_CARDINAL_MAX_MS, false);
-            pushTimingSample('diagonalStepMs', timing.diagonalStepMs * scale,
+            timing.diagonalStepMs = Math.max(Math.round(timing.cardinalStepMs * 1.4), diagBefore);
+            pushTimingSample('diagonalStepMs', diagBefore * scale,
               Math.round(timing.cardinalStepMs * 1.65), CHAIN_STEP_CLAMP_MAX_MS, false);
           } else if (fastBelow400 && shortfallSteps < 0) {
             timing.cardinalStepMs = Math.max(pisoCadencia, timing.cardinalStepMs * 0.88);
             timing.diagonalStepMs = Math.max(Math.round(timing.cardinalStepMs * 1.65), timing.diagonalStepMs * 0.88);
+            trackUnmeasuredDiagonal();
           }
         }
         return;
@@ -705,17 +821,28 @@ function createWalkerEngine(config, options = {}) {
           }
         }
       }
+      /* Envenenamento da diagonal: em janela `diverged` (`!onCorridor`) o
+       * residuo `diagElapsed` acumula tambem o atraso de um desvio lateral que
+       * NAO e' passo diagonal — jogar tudo sobre `diagUnits` poucas vezes
+       * (ex.: `seq 46: 638->831`) infla a diagonal sem base. So' calibra a
+       * diagonal por residuo quando ela foi OBSERVADA no corredor
+       * (`onCorridor && diagUnits >= 2`) e limita o salto por janela
+       * (`CHAIN_DIAG_RISE_CAP`). A escala proporcional de partida fria
+       * (`cardinalStepMs.length < 2`) continua habilitada no ramo `else if`. */
       if ((canMixedSlow || (canMixedLagged && diagUnits >= 2)) && timingHistory.cardinalStepMs.length >= 2) {
+        if (!onCorridor || diagUnits < 2) return;
         const diagElapsed = elapsedMix - cardUnits * timing.cardinalStepMs;
         const predictedDiagMs = diagUnits * timing.diagonalStepMs;
         const diagThresh = canMixedSlow ? 1.12 : 1.08;
         if (!Number.isFinite(diagElapsed) || diagElapsed <= predictedDiagMs * diagThresh) return;
         const diagFloor = Math.round(pisoCadencia * 1.4);
-        const measuredDiag = Math.min(timing.diagonalStepMs * 1.5, diagElapsed / (diagUnits + 0.55));
+        const diagCap = Math.min(timing.diagonalStepMs * 1.5,
+          timing.diagonalStepMs * CHAIN_DIAG_RISE_CAP);
+        const measuredDiag = Math.min(diagCap, diagElapsed / (diagUnits + 0.55));
         if (measuredDiag > timing.diagonalStepMs) {
           pushTimingSample('diagonalStepMs', measuredDiag, diagFloor, CHAIN_STEP_CLAMP_MAX_MS, diagUnits >= 2);
         }
-      } else if (cardUnits + diagUnits >= 3) {
+      } else if (timingHistory.cardinalStepMs.length < 2 && cardUnits + diagUnits >= 3) {
         const predictedMs = cardUnits * timing.cardinalStepMs + diagUnits * timing.diagonalStepMs;
         if (!Number.isFinite(elapsedMix) || predictedMs <= 0) return;
         const threshold = canMixedSlow ? 1.25 : 1.15;
@@ -723,7 +850,9 @@ function createWalkerEngine(config, options = {}) {
           const scale = Math.min(1.75, elapsedMix / predictedMs);
           const cardTarget = timing.cardinalStepMs * scale;
           const diagTarget = Math.min(cardTarget * 1.85, timing.diagonalStepMs * scale);
+          const diagBefore = timing.diagonalStepMs;
           pushTimingSample('cardinalStepMs', cardTarget, pisoCadencia, CHAIN_CARDINAL_MAX_MS, true);
+          timing.diagonalStepMs = Math.max(Math.round(timing.cardinalStepMs * 1.4), diagBefore);
           pushTimingSample('diagonalStepMs', diagTarget, Math.round(pisoCadencia * 1.4), CHAIN_STEP_CLAMP_MAX_MS, true);
         }
       }
@@ -776,6 +905,7 @@ function createWalkerEngine(config, options = {}) {
         const fastTarget = Math.max(modoFloor, timing[modo] * 0.94);
         timing[modo] = fastTarget;
         timing.diagonalStepMs = Math.max(Math.round(timing.cardinalStepMs * 1.4), timing.diagonalStepMs);
+        if (modo === 'cardinalStepMs') trackUnmeasuredDiagonal();
         return;
       }
       sequenciaLimpa[modo] = (sequenciaLimpa[modo] || 0) + 1;
@@ -787,6 +917,7 @@ function createWalkerEngine(config, options = {}) {
         const relaxed = Math.max(empiricalFloor, timing[modo] * factor);
         timing[modo] = Math.abs(relaxed - empiricalFloor) <= 5 ? empiricalFloor : relaxed;
         timing.diagonalStepMs = Math.max(Math.round(timing.cardinalStepMs * 1.4), timing.diagonalStepMs);
+        if (modo === 'cardinalStepMs') trackUnmeasuredDiagonal();
       }
       return;
     }
@@ -841,7 +972,13 @@ function createWalkerEngine(config, options = {}) {
     return ocupadoAdjacente || semRota;
   }
 
-  function buildCorridor(startPos, startAbs, persistentes, ocupadas) {
+  function buildCorridor(startPos, startAbs, persistentes, ocupadas, tentativos = []) {
+    /* Raio de evitacao de criaturas/jogadores ao planejar o corredor. Antes era
+     * fixo em 5 tiles: uma criatura a 6..12 tiles so' congelava ao encostar
+     * (`chain-occupied`). Calculado AQUI (nao congelado no valor inicial) para
+     * acompanhar a calibracao dinamica de `timing.cardinalStepMs`. Clamp 10..16. */
+    const creatureAvoidRadius = Math.max(10,
+      Math.min(16, Math.ceil(5000 / Math.max(220, timing.cardinalStepMs))));
     let baseAbs = startAbs;
     for (let guard = 0; guard < waypoints.length; guard++) {
       if (!loop && baseAbs >= waypoints.length) break;
@@ -916,9 +1053,17 @@ function createWalkerEngine(config, options = {}) {
       const colinearApproach = wp.action === 'walk' && nextWp && CHAIN_APPROACH_ACTIONS.includes(nextWp.action)
         && sameTile(wp.pos, nextWp.pos);
 
-      const bloqueios = persistentes.concat(ocupadas.filter(p => !sameTile(p, wp.pos)
-        && planeDistance(startPos, p) <= 5));
-      const plano = planner.planTimed(cursorPos, wp.pos, timing, bloqueios);
+      const bloqueios = persistentes.concat(tentativos, ocupadas.filter(p => !sameTile(p, wp.pos)
+        && planeDistance(startPos, p) <= creatureAvoidRadius));
+      let plano = planner.planTimed(cursorPos, wp.pos, timing, bloqueios);
+      if (!plano?.directions?.length && tentativos.length > 0) {
+        /* Gargalo de 1 tile: se so' os TENTATIVOS bloqueiam a rota, tenta de
+         * novo sem eles antes de aceitar `map-unconfirmed` (evita falso
+         * travamento quando o desvio tentativo fechou o unico caminho). */
+        const semTentativos = persistentes.concat(ocupadas.filter(p => !sameTile(p, wp.pos)
+          && planeDistance(startPos, p) <= creatureAvoidRadius));
+        plano = planner.planTimed(cursorPos, wp.pos, timing, semTentativos);
+      }
       if (!plano?.directions?.length) {
         if (leg === 0 && wp.action === 'walk') noRouteAtAbs = wpIdx;
         barrierOcc = nodes.length - 1;
@@ -1014,7 +1159,7 @@ function createWalkerEngine(config, options = {}) {
       uturnTips,
       segments,
       noRouteAtAbs,
-      blockedKey: persistentes.map(chainTileKey).join('|') + '#' + ocupadas.map(chainTileKey).join('|'),
+      blockedKey: makeBlockedKey(persistentes, tentativos, ocupadas),
     };
   }
 
@@ -1107,6 +1252,7 @@ function createWalkerEngine(config, options = {}) {
       corridor = null;
       suspectEdge = null;
       obstaculos.clear();
+      tentativeObstaculos.clear();
       inputLog.length = 0;
       tentativasSemRota = 0;
       chainProposal = null;
@@ -1114,7 +1260,9 @@ function createWalkerEngine(config, options = {}) {
       cursorEvent = 'reanchor';
       chainState = CHAIN_STATES.FOLLOW;
       prevWindowMinimized = null;
-      postRestoreHold = false;
+      prevWindowState = null;
+      postRestoreGraceWindows = 0;
+      focusGraceWindows = 0;
       return null;
     }
 
@@ -1234,8 +1382,17 @@ function createWalkerEngine(config, options = {}) {
     } else {
       // Ausência de correspondência no corredor: tenta reconexão curta até ocorrência futura permitida.
       let bestReconn = null;
-      const futuroLimite = Math.min(nodes.length - 1, win.corridorBarrierOcc ?? nodes.length - 1);
+      /* `futuroLimite` PRECISA incluir `searchMaxOcc`: sem ele a reconexão
+       * buscava até o fim do corredor e, no log real (`seq 11`), casou em
+       * `occ=48` — uma volta inteira à frente no loop — saltando `absCursor`
+       * de 11 para 21 e pulando 10 waypoints. */
+      const futuroLimite = Math.min(nodes.length - 1, win.corridorBarrierOcc ?? nodes.length - 1, searchMaxOcc);
       for (let occ = searchMinOcc + 1; occ <= futuroLimite; occ++) {
+        /* Em rota curta em LOOP, pular candidato que represente uma volta
+         * inteira adiante (`minFutureAbs - absCursor >= waypoints.length-1`):
+         * reconexão é salto curto, nunca "volta completa". */
+        const candMinAbs = occ > 0 ? nodes[occ - 1].completedAbs : absCursor;
+        if (loop && waypoints.length > 2 && candMinAbs - absCursor >= waypoints.length - 1) continue;
         const dirs = knownPathBetween(sample.position, nodes[occ].pos, 4);
         if (dirs && (!bestReconn || dirs.length < bestReconn.dist)) {
           bestReconn = { occ, node: nodes[occ], dist: dirs.length };
@@ -1276,25 +1433,50 @@ function createWalkerEngine(config, options = {}) {
     }
 
     // 2. Detecção de obstáculo em 2 janelas independentes com oportunidade real de movimento.
-    /* Recuperacao pos-minimizado (postRestoreHold): entrou-se numa janela
+    /* Recuperacao pos-minimizado (postRestoreGraceWindows): entrou-se numa janela
      * visivel vinda de uma janela minimizada. O cliente saiu do throttle do
      * DirectX mas pode passar 1-2 janelas ainda parado antes de o render
-     * voltar a processar input. Enquanto NAO houver PROGRESSO REAL (a posicao
-     * sair do `win.origin`), `stalledEdge` seria congestao do throttle, nao
-     * parede; promover `suspectEdge` a `obstacle` ou calibrar aqui cria
-     * obstaculo/timing falsos. O guard relaxa no primeiro movimento real. */
-    if (prevWindowMinimized === true && !win.minimized) postRestoreHold = true;
-    if (!sameTile(win.origin, sample.position)) postRestoreHold = false;
-    const restorationLag = postRestoreHold;
+     * voltar a processar input. Tolera ate' CHAIN_POST_RESTORE_GRACE_WINDOWS
+     * janelas sem promover `suspectEdge` a `obstacle` nem calibrar, relaxando
+     * imediatamente no primeiro movimento real (evita deadlock se houver um
+     * obstaculo real logo na tile de restauracao). */
+    if (win.minimized) {
+      postRestoreGraceWindows = 0;
+    } else if (prevWindowMinimized === true) {
+      postRestoreGraceWindows = CHAIN_POST_RESTORE_GRACE_WINDOWS;
+    }
+    if (!sameTile(win.origin, sample.position)) postRestoreGraceWindows = 0;
+    const restorationLag = postRestoreGraceWindows > 0;
+    if (postRestoreGraceWindows > 0) postRestoreGraceWindows -= 1;
+    /* Troca de foco (background<->focused): sofre o MESMO lag de throttle que a
+     * restauracao. A Janela 1 apos a troca congela (`confirmados:0`, shortfall
+     * alto) e inflaria timing/obstaculo. Detecta pelo flag do ACK
+     * (`win.focusChanged`) ou pela diferenca entre o estado da janela anterior
+     * e o atual. Transicoes com `minimized` ficam por conta do
+     * `restorationLag` (que ja cobre min->visible); aqui tratamos o caso
+     * background<->focused, que antes atravessava sem protecao. */
+    const hadFocusSwap = win.focusChanged === true
+      || (prevWindowState !== null && windowState !== null && prevWindowState !== windowState
+        && (prevWindowState === 'focused' || windowState === 'focused')
+        && prevWindowState !== 'minimized' && windowState !== 'minimized');
+    if (win.minimized) {
+      focusGraceWindows = 0;
+    } else if (hadFocusSwap && prevWindowMinimized !== true) {
+      focusGraceWindows = 1;
+    }
+    if (!sameTile(win.origin, sample.position)) focusGraceWindows = 0;
+    const focusTransition = hadFocusSwap || focusGraceWindows > 0;
+    if (!hadFocusSwap && focusGraceWindows > 0) focusGraceWindows -= 1;
+    const exactAmbiguous = exactCands.length > 1;
     let stalledEdge = null;
-    if (naOrigem) {
+    if (naOrigem && !exactAmbiguous) {
       const primeiroPasso = win.steps[win.herdados] || win.steps[0];
       const alvo = primeiroPasso?.position;
       const teveMadura = entradasValidas.some(e => sampledAtMs - e.startedAtMs >= timing.cardinalStepMs * 0.9);
       if (teveMadura && alvo && !sameTile(win.origin, alvo)) {
         stalledEdge = { from: win.origin, to: alvo };
       }
-    } else if (exactCands.length > 0 && matchedNode && matchedNode.occ < (lastStep.occ ?? searchMinOcc)) {
+    } else if (exactCands.length === 1 && matchedNode && matchedNode.occ < (lastStep.occ ?? searchMinOcc)) {
       const proxNode = nodes[matchedNode.occ + 1];
       const stepsAtePos = matchedNode.occ - searchMinOcc;
       const passouMaduro = proxNode && win.steps.some(s => s.occ >= proxNode.occ)
@@ -1304,9 +1486,47 @@ function createWalkerEngine(config, options = {}) {
       if (passouMaduro && proxNode?.pos && !sameTile(matchedNode.pos, proxNode.pos)) {
         stalledEdge = { from: matchedNode.pos, to: proxNode.pos };
       }
+    } else if (!naOrigem && exactCands.length === 0) {
+      /* OBSTACULO DINAMICO fora do corredor (reconciliacao `diverged`).
+       *
+       * Antes, `stalledEdge` so' existia em `naOrigem` ou com correspondencia
+       * exata. Como ~70% das janelas reais sao `diverged` (desvio lateral curto
+       * a partir de `win.origin`), um objeto dinamico no PRIMEIRO tile
+       * planejado nao acumulava suspeita.
+       *
+       * Regra: exige desvio curto a partir da origem (`planeDistance <= 2` —
+       * um salto de 15 tiles para outra regiao nao pode contar como tentativa
+       * contra o tile recem-observado), desfalque grande (`shortfall >= 5`),
+       * inputs MADUROS consistentes na direcao do primeiro passo planejado,
+       * ausencia de avanco NESSA direcao e o alvo conhecido-walkable no OTMM.
+       * Ancora na aresta realmente tentada (`win.origin -> primeiro.position`)
+       * para preservar a regra de duas oportunidades independentes. */
+      const primeiro = win.steps[win.herdados] || win.steps[0];
+      const plannedOcc = lastStep?.occ ?? win.originOcc;
+      const occAtual = matchedNode?.occ ?? searchMinOcc;
+      const shortfall = plannedOcc - occAtual;
+      const dirPlano = primeiro?.direcao;
+      const alvoOrigem = primeiro?.position;
+      if (shortfall >= 5 && dirPlano !== undefined && dirPlano !== null
+          && planeDistance(win.origin, sample.position) <= 2) {
+        if (alvoOrigem && !sameTile(win.origin, alvoOrigem)) {
+          const delta = STEP_DELTA[dirPlano];
+          const avancoNaDirecao = delta
+            ? (sample.position.x - win.origin.x) * delta[0] + (sample.position.y - win.origin.y) * delta[1]
+            : 0;
+          const madurosNaDirecao = entradasValidas.filter(e => e.dir === dirPlano
+            && sampledAtMs - e.startedAtMs >= timing.cardinalStepMs * 0.9);
+          const semAvancarNaDirecao = avancoNaDirecao <= 0;
+          const alvoDinamico = planner.canStepKnown(win.origin, dirPlano);
+          if (madurosNaDirecao.length >= 1 && semAvancarNaDirecao && alvoDinamico) {
+            stalledEdge = { from: { ...win.origin }, to: { ...alvoOrigem } };
+          }
+        }
+      }
     }
 
-    if (stalledEdge && !win.minimized && !restorationLag) {
+    let tentativeTriggered = false;
+    if (stalledEdge && !win.minimized && !restorationLag && !focusTransition) {
       const mesmoSuspeito = suspectEdge && sameTile(suspectEdge.from, stalledEdge.from)
         && sameTile(suspectEdge.to, stalledEdge.to) && suspectEdge.windowSeq < win.seq;
       if (mesmoSuspeito) {
@@ -1314,6 +1534,8 @@ function createWalkerEngine(config, options = {}) {
           const chave = chainTileKey(stalledEdge.to);
           if (obstaculos.size >= 64 && !obstaculos.has(chave)) obstaculos.delete(obstaculos.keys().next().value);
           obstaculos.set(chave, { pos: { ...stalledEdge.to }, venceEm: sampledAtMs + CHAIN_OBSTACLE_TTL_MS });
+          /* Promovido: o desvio tentativo do mesmo tile deixa de existir. */
+          tentativeObstaculos.delete(chave);
           bloqueio = { ...stalledEdge.to };
           motivo = 'obstacle';
         }
@@ -1321,13 +1543,66 @@ function createWalkerEngine(config, options = {}) {
         corridor = null;
       } else {
         suspectEdge = { from: { ...stalledEdge.from }, to: { ...stalledEdge.to }, windowSeq: win.seq };
+        /* DESVIO TENTATIVO em 1 janela: so' quando a janela PROVOU o cliente
+         * vivo e o corpo chegou a andar na direcao planejada antes de bater.
+         * NAO vale em `naOrigem` (parado na origem continua exigindo 2 janelas
+         * para separar lag de parede). */
+        if (!naOrigem && planner.canStepKnown(stalledEdge.from, direction(stalledEdge.from, stalledEdge.to))) {
+          const proxNode = matchedNode ? nodes[matchedNode.occ + 1] : null;
+          const saltoAtePos = matchedNode ? (matchedNode.occ - searchMinOcc) : 0;
+          const desfalqueAteFim = lastStep && matchedNode ? ((lastStep.occ ?? searchMinOcc) - matchedNode.occ) : 0;
+          const shortfallAtual = (lastStep?.occ ?? win.originOcc) - (matchedNode?.occ ?? searchMinOcc);
+          const dirPrimeiro = (win.steps[win.herdados] || win.steps[0])?.direcao;
+          const deltaPrimeiro = dirPrimeiro !== undefined && dirPrimeiro !== null ? STEP_DELTA[dirPrimeiro] : null;
+          const avancoDir = deltaPrimeiro
+            ? (sample.position.x - win.origin.x) * deltaPrimeiro[0] + (sample.position.y - win.origin.y) * deltaPrimeiro[1]
+            : 0;
+          /* (a) BATIDA SECA — regra fisica: o modo da direcao planejada JA' foi
+           * calibrado (senao um cliente a frio `400 -> 650 ms` parece obstaculo),
+           * o tempo real CALIBRADO percorrido ate' a posicao casada nao explica o
+           * `activeMs`, e o input da direcao estava maduro SEM avancar. */
+          const modoCalibrado = Boolean(proxNode)
+            && (timingHistory[proxNode.mode].length >= 1
+              || (proxNode.mode === 'cardinalStepMs' && confirmedCardWindows >= 1));
+          let tempoCaminhadoMs = 0;
+          for (let occ = searchMinOcc + 1; occ <= (matchedNode?.occ ?? searchMinOcc) && occ < nodes.length; occ++) {
+            const n = nodes[occ];
+            tempoCaminhadoMs += timing[n.mode] * (n.terrainFactor || 1);
+          }
+          const excessoMs = activeMs - tempoCaminhadoMs * 1.15;
+          const inputMaduro1_8 = proxNode && entradasValidas.some(e => e.dir === proxNode.dir
+            && sampledAtMs - Math.max(e.startedAtMs, win.openedAt + tempoCaminhadoMs * 0.8)
+              >= timing[proxNode.mode] * 1.8);
+          const batidaSeca = modoCalibrado && !naOrigem && exactCands.length === 1 && Boolean(matchedNode)
+            && Boolean(proxNode) && saltoAtePos >= 2 && desfalqueAteFim >= 3
+            && excessoMs >= Math.max(1800, timing[proxNode.mode] * 3.0)
+            && (activeMs / Math.max(1, saltoAtePos) >= timing[proxNode.mode] * 2.2)
+            && Boolean(inputMaduro1_8);
+          /* (b) DESVIO LATERAL curto com bloqueio frontal — criterio ja' validado
+           * pelo ramo `diverged` (shortfall>=5, sem avanco, input maduro) MAIS
+           * tempo ativo suficiente e um modo calibrado. */
+          const desvioLateral = !naOrigem && exactCands.length === 0
+            && planeDistance(win.origin, sample.position) <= 2
+            && shortfallAtual >= 5 && avancoDir <= 0
+            && activeMs >= Math.max(1800, timing.cardinalStepMs * 3.0)
+            && (timingHistory.cardinalStepMs.length >= 1 || confirmedCardWindows >= 1);
+          if (batidaSeca || desvioLateral) {
+            const chave = chainTileKey(stalledEdge.to);
+            if (tentativeObstaculos.size >= 32 && !tentativeObstaculos.has(chave)) {
+              tentativeObstaculos.delete(tentativeObstaculos.keys().next().value);
+            }
+            tentativeObstaculos.set(chave, { pos: { ...stalledEdge.to }, venceEm: sampledAtMs + CHAIN_TENTATIVE_OBSTACLE_TTL_MS });
+            tentativeTriggered = true;
+            corridor = null;
+          }
+        }
       }
-    } else if (!naOrigem || win.minimized || restorationLag) {
+    } else if (!naOrigem || exactAmbiguous || win.minimized || restorationLag || focusTransition) {
       suspectEdge = null;
     }
 
-    // 3. Calibração honesta sobre observação posterior elegível (ignora janela minimizada e a recuperacao pos-restore).
-    if (win.hold !== 'sample-expired' && !bloqueio && !win.minimized && !restorationLag) {
+    // 3. Calibração honesta sobre observação posterior elegível (ignora janela minimizada, recuperacao pos-restore, troca de foco e batida tentiva).
+    if (win.hold !== 'sample-expired' && !bloqueio && !tentativeTriggered && !win.minimized && !restorationLag && !focusTransition && !exactAmbiguous) {
       calibrarCorredor(win, matchedNode, sample.position, sampledAtMs, bloqueio, matchedOffsetDirs);
     }
 
@@ -1349,8 +1624,19 @@ function createWalkerEngine(config, options = {}) {
     traceWindow(win, confirmados, motivo, bloqueio);
     lastObsAtMs = sampledAtMs;
     /* Registra o estado de janela desta reconciliacao para a proxima detectar
-     * a transicao minimized -> visivel e segurar a promocao de obstaculo. */
+     * a transicao minimized -> visivel e as trocas de foco. `cameFromMinimized`
+     * e' capturado ANTES da sobrescrita para o teste de descarte do corredor
+     * logo abaixo nao ler um valor ja' atualizado (bug de ordem). */
+    const cameFromMinimized = prevWindowMinimized === true;
     prevWindowMinimized = win.minimized === true;
+    prevWindowState = windowState;
+    /* Na troca de foco ou restauracao, se a janela nao confirmou nenhum passo,
+     * joga o corredor fora: a proxima janela reancora na posicao observada
+     * real (evita arrastar corredor de uma geometria que nao vale mais). */
+    if ((focusTransition || restorationLag || win.minimized)
+        && (confirmados === 0 || cameFromMinimized)) {
+      corridor = null;
+    }
     if (!corridor || !exactCands.length || !sameTile(exactCands[0]?.node?.pos, sample.position)) {
       corridor = null;
     }
@@ -1366,8 +1652,10 @@ function createWalkerEngine(config, options = {}) {
     };
   }
 
-  function openChainWindow(sample, now, remainingMs, reconciliation) {
+  function openChainWindow(sample, now, remainingMs, reconciliation, windowOptions = {}) {
     if (!planner?.planTimed || !planner.hasMap() || state.pendingStairs || !waypoints.length) return false;
+    const lureStepCap = Number.isInteger(windowOptions?.maxSteps) && windowOptions.maxSteps >= 1
+      ? Math.min(CHAIN_MAX_STEPS, windowOptions.maxSteps) : null;
     if (!state.started) {
       state.started = true;
       if (startNearest) syncAbsCursor(nearestIndex(sample.position), 'init');
@@ -1376,6 +1664,7 @@ function createWalkerEngine(config, options = {}) {
     const ocupadas = (sample.creatures || []).filter(c => c && c.id !== sample.playerId && !isOwnSummon(c)
       && isPosition(c.pos) && c.pos.z === sample.position.z && (c.healthPercent ?? c.hp) !== 0).map(c => c.pos);
     const persistentes = [...obstaculos.values()].map(item => item.pos);
+    const tentativos = [...tentativeObstaculos.values()].map(item => item.pos);
 
     if (!loop && absCursor >= waypoints.length) {
       state.finished = true;
@@ -1389,7 +1678,7 @@ function createWalkerEngine(config, options = {}) {
     }
 
     // Reutiliza o corredor se origem/bloqueios/z seguem compatíveis; senão reconstrói a partir da posição observada.
-    const blockedKey = persistentes.map(chainTileKey).join('|') + '#' + ocupadas.map(chainTileKey).join('|');
+    const blockedKey = makeBlockedKey(persistentes, tentativos, ocupadas);
     let originOcc = 0;
     if (corridor && corridor.nodes.length && (corridor.noRouteAtAbs === null || corridor.noRouteAtAbs === undefined)
         && corridor.blockedKey === blockedKey && corridor.nodes[0].pos.z === sample.position.z) {
@@ -1405,7 +1694,7 @@ function createWalkerEngine(config, options = {}) {
     }
 
     if (!corridor) {
-      corridor = buildCorridor(sample.position, absCursor, persistentes, ocupadas);
+      corridor = buildCorridor(sample.position, absCursor, persistentes, ocupadas, tentativos);
       if (corridor.startAbs > absCursor) syncAbsCursor(corridor.startAbs);
       originOcc = 0;
       confirmedOcc = 0;
@@ -1438,6 +1727,23 @@ function createWalkerEngine(config, options = {}) {
     const passoObservado = corridor.unknownBarrierOcc === originOcc + 1 && Boolean(nextNode)
       && planner.isTileUnknown?.(nextNode.pos) && planner.canStep(sample.position, nextNode.dir);
 
+    let ambiguousStopOcc = null;
+    if (corridor.barrierOcc !== null && corridor.barrierOcc > originOcc && corridor.barrierOcc < corridor.nodes.length) {
+      const collidesEarlier = occ => {
+        const p = corridor.nodes[occ].pos;
+        const abs = corridor.nodes[occ].completedAbs;
+        for (let prev = originOcc; prev < occ; prev++) {
+          if (sameTile(corridor.nodes[prev].pos, p) && corridor.nodes[prev].completedAbs < abs) return true;
+        }
+        return false;
+      };
+      if (collidesEarlier(corridor.barrierOcc)) {
+        let cut = corridor.barrierOcc - 1;
+        while (cut > originOcc && collidesEarlier(cut)) cut -= 1;
+        if (cut > originOcc) ambiguousStopOcc = cut;
+      }
+    }
+
     chainState = CHAIN_STATES.FOLLOW;
     chainWindow = {
       seq: sample.tick,
@@ -1449,6 +1755,8 @@ function createWalkerEngine(config, options = {}) {
       deadline: now + remainingMs,
       corridorSnapshot: corridor.nodes,
       corridorBarrierOcc: corridor.barrierOcc,
+      ambiguousStopOcc,
+      lureStepCap,
       ocupadas,
       persistentes,
       waypointInicial: state.index,
@@ -1458,6 +1766,7 @@ function createWalkerEngine(config, options = {}) {
       herdados,
       hold: null,
       minimized: false,
+      focusChanged: false,
     };
     return true;
   }
@@ -1473,6 +1782,7 @@ function createWalkerEngine(config, options = {}) {
     const enviados = window.steps.length - window.herdados;
     if (window.passosObservados && enviados) return waitForSample('await-position-sample');
     if (window.steps.length >= CHAIN_MAX_STEPS || now >= window.deadline) return waitForSample('chain-budget');
+    if (window.lureStepCap != null && window.steps.length >= window.lureStepCap) return waitForSample('lure-pace');
     if (now < chainNextAt) return hold('cadence');
 
     const nodes = window.corridorSnapshot;
@@ -1482,6 +1792,9 @@ function createWalkerEngine(config, options = {}) {
     const curAbs = curNode?.completedAbs ?? absCursor;
     const index = publicIndexFromAbs(curAbs);
     let nextNode = nodes[estOcc + 1] ?? null;
+    if (window.ambiguousStopOcc != null && estOcc >= window.ambiguousStopOcc) {
+      return waitForSample('await-position-sample');
+    }
 
     if (!nextNode) {
       if (corridor?.barrierReason === 'chain-boundary' || corridor?.barrierReason === 'floor-change') {
@@ -1632,13 +1945,19 @@ function createWalkerEngine(config, options = {}) {
     // Calcula barreira à frente a partir de estOcc para teto absoluto do holdUntil (deadline + graceMs).
     const tetoJanela = window.deadline + CHAIN_WINDOW_GRACE_MS;
     const horizonMs = Math.max(duracao, tetoJanela - now);
+    const capRemaining = window.lureStepCap != null ? (window.lureStepCap - window.steps.length) : Infinity;
     let tempoAteBarreira = duracao;
     let tipoBarreira = 'livre';
     let cornerBlockedAhead = !planner.canStepKnown(target, move);
-    if (nextNode.mandatoryStop || nextNode.uturnTip
+    if (capRemaining <= 1) {
+      tipoBarreira = 'parada';
+    } else if (nextNode.mandatoryStop || nextNode.uturnTip
+        || (window.ambiguousStopOcc != null && estOcc + 1 === window.ambiguousStopOcc)
         || (!loop && nextNode.completedAbs >= waypoints.length && estOcc + 1 === nodes.length - 1)) {
       if (waypoints[publicIndexFromAbs(curAbs)]?.action !== 'walk') {
         tipoBarreira = 'approach';
+      } else if (window.ambiguousStopOcc != null && estOcc + 1 === window.ambiguousStopOcc) {
+        tipoBarreira = 'parada';
       } else if (nextNode.uturnTip && (loop || nextNode.completedAbs < waypoints.length)) {
         tipoBarreira = 'uturn';
       } else {
@@ -1660,6 +1979,14 @@ function createWalkerEngine(config, options = {}) {
         }
         const dStep = Math.max(pisoCadencia, Math.round(timing[n.mode] * n.terrainFactor));
         tempoAteBarreira += dStep;
+        if (occ - estOcc >= capRemaining) {
+          tipoBarreira = 'parada';
+          break;
+        }
+        if (window.ambiguousStopOcc != null && occ === window.ambiguousStopOcc) {
+          tipoBarreira = 'parada';
+          break;
+        }
         if (n.mandatoryStop || (!loop && n.completedAbs >= waypoints.length && occ === nodes.length - 1)) {
           tipoBarreira = waypoints[publicIndexFromAbs(curAbs)]?.action !== 'walk' ? 'approach' : 'parada';
           break;
@@ -1700,13 +2027,19 @@ function createWalkerEngine(config, options = {}) {
         const nextCornerNode = nodes[estOcc + 2];
         const overPos = stepPos(target, move);
         const cornerStepPos = (overPos && nextCornerNode) ? stepPos(overPos, nextCornerNode.dir) : null;
+        /* Bolso de parede a frente: a curva gira para uma direcao BLOQUEADA
+         * logo depois do vertice (`overPos`) ou do passo seguinte
+         * (`cornerStepPos`). Empurrar o hold ate' `deadline + 200` aqui faz o
+         * boneco deslizar 1-2 tiles alem do vertice e entrar no bolso
+         * (`(2955,2316)`, `(2972,2314)` no log ao vivo). */
+        const wallPocketAhead = Boolean(nextCornerNode && overPos
+          && (!planner.canStepKnown(overPos, nextCornerNode.dir)
+            || (cornerStepPos && !planner.canStepKnown(cornerStepPos, nextCornerNode.dir))));
         const pillarTrapAhead = tempoAteBarreira === duracao
           && modo === 'cardinalStepMs'
           && timingHistory.cardinalStepMs.length === 0
           && confirmedCardWindows < 2
-          && nextCornerNode && overPos
-          && (!planner.canStepKnown(overPos, nextCornerNode.dir)
-            || (cornerStepPos && !planner.canStepKnown(cornerStepPos, nextCornerNode.dir)));
+          && wallPocketAhead;
         if (pillarTrapAhead) {
           holdUntil = Math.min(tetoJanela, now + pisoCadencia);
           holdMs = Math.max(40, Math.min(CHAIN_HOLD_MAX_MS, Math.round(holdUntil - now)));
@@ -1729,14 +2062,26 @@ function createWalkerEngine(config, options = {}) {
            * da nova direção chegar. */
           const ateProximo = state.nextStepDelay + overlap;
           let curveCeiling = now + Math.max(ateProximo, tempoAteBarreira + overlap);
-          if (turnAnticipateSafe && !cornerBlockedAhead && now + tempoAteBarreira >= window.deadline - duracao) {
+          /* O bonus de cruzar `deadline` (+200) so' vale para curva ABERTA. Com
+           * bolso de parede a frente, cruzar a janela empurra alem do vertice
+           * para dentro do bolso — nesse caso o teto fica no proprio prazo. */
+          if (turnAnticipateSafe && !cornerBlockedAhead && !wallPocketAhead
+              && now + tempoAteBarreira >= window.deadline - duracao) {
             curveCeiling = Math.max(curveCeiling, window.deadline + 200);
+          }
+          if (wallPocketAhead) {
+            /* Remove o excesso de `+ overlap`/`+ 200`: contem em `deadline` (ou
+             * no piso `ateProximo`), mantendo o hold acima de `pisoCadencia`
+             * para nao regredir pillarTrap desarmado (teste de 400 ms). */
+            curveCeiling = Math.min(curveCeiling, Math.max(now + ateProximo, window.deadline));
           }
           holdUntil = Math.min(tetoJanela, curveCeiling);
           holdMs = Math.max(40, Math.min(CHAIN_HOLD_MAX_MS, Math.round(holdUntil - now)));
         }
       } else {
-        holdUntil = Math.min(tetoJanela, now + CHAIN_HOLD_MAX_MS);
+        holdUntil = window.lureStepCap != null
+          ? Math.min(tetoJanela, now + tempoAteBarreira)
+          : Math.min(tetoJanela, now + CHAIN_HOLD_MAX_MS);
         holdMs = Math.max(40, Math.min(CHAIN_HOLD_MAX_MS, Math.round(holdUntil - now)));
       }
     }
@@ -1765,11 +2110,27 @@ function createWalkerEngine(config, options = {}) {
     const ackMinimized = typeof ack?.minimized === 'boolean'
       ? ack.minimized
       : (typeof ack?.windowState === 'string' ? ack.windowState === 'minimized' : null);
+    /* Estado de janela anterior ao ACK, para detectar TROCA DE FOCO. */
+    const prevWs = windowState;
     if (ackMinimized !== null) {
       windowMinimized = ackMinimized;
       if (typeof ack?.windowState === 'string') windowState = ack.windowState;
       else windowState = ackMinimized ? 'minimized' : (windowState === 'minimized' ? 'background' : windowState);
       if (ackMinimized && window) window.minimized = true;
+    }
+    /* Troca de foco (background<->focused, ou qualquer ponta minimized) sofre
+     * throttling curto: a proxima janela congela/infla timing. Marca a janela
+     * para `reconcileChain` trata-la como transicao (sem calibrar/promover). */
+    const ackWindowState = typeof ack?.windowState === 'string'
+      ? ack.windowState
+      : (ackMinimized !== null ? (ackMinimized ? 'minimized'
+        : (prevWs === 'minimized' ? 'background' : prevWs)) : null);
+    if (window) {
+      const focusChanged = ack?.windowStateChanged === true
+        || (prevWs !== null && ackWindowState !== null && ackWindowState !== prevWs
+          && (prevWs === 'focused' || ackWindowState === 'focused')
+          && prevWs !== 'minimized' && ackWindowState !== 'minimized');
+      if (focusChanged) window.focusChanged = true;
     }
     if (accepted === null) {
       inputLog.push({ gen, dir: step.direcao, startedAtMs: step.enviadoEm, requestedAtMs: step.enviadoEm,
@@ -2118,8 +2479,18 @@ function createWalkerEngine(config, options = {}) {
     get chainStepPending() { return chainProposal !== null; },
     canSendChainStep(now) { return !!chainProposal && chainProposal.gen === inputGen && now < chainProposal.window.deadline; },
     get chainDiagnostics() {
-      const projected = chainWindow ? (chainWindow.steps.at(-1)?.position ?? chainWindow.origin) : null;
-      const projectedIndex = chainWindow ? (chainWindow.steps.at(-1)?.index ?? state.index) : state.index;
+      /* Quando a janela esta minimizada (throttle do DirectX), a projecao de
+       * `chainWindow.steps` avanca no papel mesmo com o jogo parado — vira
+       * posicao fantasma 2+ tiles a frente e a UI mostra coordenada errada.
+       * Nesse estado a unica posicao honesta e' a ultima observada: a origem
+       * da janela atual (`chainWindow.origin`) ou null se nao houver janela. */
+      const minimizedNow = windowMinimized === true || chainWindow?.minimized === true;
+      const projected = minimizedNow
+        ? (chainWindow ? { ...chainWindow.origin } : null)
+        : (chainWindow ? (chainWindow.steps.at(-1)?.position ?? chainWindow.origin) : null);
+      const projectedIndex = minimizedNow
+        ? state.index
+        : (chainWindow ? (chainWindow.steps.at(-1)?.index ?? state.index) : state.index);
       return {
         timing: { ...timing },
         trace: structuredClone(walkTrace),
@@ -2140,8 +2511,42 @@ function createWalkerEngine(config, options = {}) {
       };
     },
     canWalkObserved(now) { return now >= chainNextAt; },
+    /* Re-seleciona o waypoint mais proximo e reinicia o CURSOR, preservando o
+     * timing calibrado e os obstaculos ainda dentro do TTL. Usado quando o
+     * usuario pausa, anda manualmente e retoma, ou reativa o modulo `walker`
+     * com a mesma config: sem isso o motor puxava o boneco para tras no indice
+     * antigo. So' age quando `startNearestWaypoint` esta' ligado. */
+    reselectNearest() {
+      if (!startNearest) return false;
+      state.started = false;
+      state.pendingStairs = null;
+      state.saidIndex = -1;
+      state.attempts = 0;
+      state.stalls = 0;
+      chainState = CHAIN_STATES.FOLLOW;
+      corridor = null;
+      chainWindow = null;
+      chainProposal = null;
+      suspectEdge = null;
+      tentativeObstaculos.clear();
+      inputGen += 1;
+      directionGuard.reset();
+      state.pendingStep = null;
+      state.approachFrom = null;
+      state.bestRemaining = null;
+      state.orbitSamples = 0;
+      state.waitingUntil = 0;
+      confirmedOcc = 0;
+      plausibleRange = [0, 0];
+      return true;
+    },
     nextChainWakeAt() {
       return chainWindow && !chainWindow.hold && chainNextAt < chainWindow.deadline ? chainNextAt : null;
+    },
+    peekAheadTiles(maxAhead = 3) {
+      if (!chainWindow || !Array.isArray(chainWindow.corridorSnapshot)) return [];
+      const estOcc = chainWindow.steps.length ? chainWindow.steps.at(-1).occ : chainWindow.originOcc;
+      return chainWindow.corridorSnapshot.slice(estOcc + 1, estOcc + 1 + maxAhead).map(n => ({ ...n.pos }));
     },
     /* `reset()` reinicia a INSTANCIA (troca de rota, reativacao do modulo).
      * Precisa zerar a guarda de orbita junto: se `bestRemaining` sobrevivesse,
@@ -2161,10 +2566,13 @@ function createWalkerEngine(config, options = {}) {
       windowMinimized = false;
       windowState = null;
       prevWindowMinimized = null;
-      postRestoreHold = false;
+      prevWindowState = null;
+      postRestoreGraceWindows = 0;
+      focusGraceWindows = 0;
       sinkError = null;
       Object.assign(timing, timingInicial);
       obstaculos.clear();
+      tentativeObstaculos.clear();
       mapaObservado = null;
       criaturasAnteriores.clear();
       escapeAnterior = null;

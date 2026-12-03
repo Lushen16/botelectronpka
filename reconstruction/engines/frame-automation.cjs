@@ -1,16 +1,22 @@
 'use strict';
 
-const { createTargetEngine } = require('./target-engine.cjs');
+const { createTargetEngine, isShiny, effectiveFinishThreshold } = require('./target-engine.cjs');
 const { createHealerEngine } = require('./healer-engine.cjs');
 const { createFrameCapture } = require('./capture-engine.cjs');
 const { createAlertsEngine } = require('./alerts-engine.cjs');
+const { normalizeLuring, pickLureOrderTile, HOLD_TIMEOUT_MS, RELEASE_MS } = require('./lure-engine.cjs');
 const { realPosition, distance, sameTile } = require('./shared.cjs');
+
+const DYNAMIC_REGROUP_ORDER_MS = 450;
+const DYNAMIC_REGROUP_RETRY_MS = 600;
+const DYNAMIC_FOLLOW_ORDER_MS = 450;
 
 function perception(raw) {
   const available = raw?.creaturesAvailable === true && Array.isArray(raw.creatures);
   const creatures = available ? raw.creatures.filter(Boolean).map(creature => {
     const family = creature.id >>> 28;
-    const isOwnPokemon = family === 8 || creature.ownPokemon === true || creature.isOwnPokemon === true;
+    const isOwnPokemon = family === 8 || creature.ownPokemon === true || creature.isOwnPokemon === true
+      || creature.type === 3 || creature.creatureType === 3;
     const isPlayer = family === 1 || creature.id === raw.player?.id || creature.type === 0;
     const healthPercent = creature.healthPercent === undefined ? creature.hp : creature.healthPercent;
     return { ...creature, creatureType: creature.type, healthPercent, healthUnknown: healthPercent === null,
@@ -23,25 +29,219 @@ function perception(raw) {
     pokemonName: own?.name ?? raw?.pokemonName };
 }
 
-function createFrameAutomation(config = {}, modulos) {
+function createFrameAutomation(config = {}, modulos, options = {}) {
   const somenteWalker = modulos?.length === 1 && modulos[0] === 'walker';
   const combateAtivo = !modulos || modulos.includes('target');
-  const target = createTargetEngine(config);
+  const target = createTargetEngine(config, { mapProvider: options.mapProvider });
   const healer = createHealerEngine({ ...config, hoenn: { ...config.hoenn, potionHpPercent: 0 } }, { switchBeforeHeal: true });
   const capture = createFrameCapture(config);
   const alerts = createAlertsEngine(config);
   const hoenn = config.hoenn ?? {}, settings = config.target ?? {};
+  const luring = normalizeLuring(config);
   let identity, lastSeq, lastNow = -Infinity, fighting, emptySince, revive, potionAt, finished;
   let availability, missingFrames = 0, missingSeq = null;
+  let postReviveSeq = null, postBestTileSeq = null;
+  /* Ultimo `seq` em que um `attack` foi despachado. Em modo chain (amostras a
+   * cada ~5 s), ticks de relogio dentro da MESMA janela avancam passos
+   * temporizados (combo/medicine/revive) sem nova amostra, mas NAO re-atacam o
+   * mesmo frame — o alvo ja' foi golpeado neste `seq`. */
+  let lastAttackSeq = null;
+  /* Acompanhamento do Pokemon (luring). Ver `pokemonFollow`. */
+  let luringHold = false;
+  let luringHoldSince = null;
+  let luringReleaseUntil = 0;
+  let dynamicRegrouping = false;
+  let lastFollowOrderAt = -Infinity;
+  let lastRegroupOrderAt = -Infinity;
+  let freshPausedWalker = false;
+  let lastPokemonFollow = null;
+  function recordComboDispatched(dispatchedAt, commandName, parameter) {
+    if (!Number.isFinite(dispatchedAt)) return;
+    const mapped = commandName === 'potion' ? 'hotkey' : commandName;
+    if (mapped === 'hotkey' || mapped === 'talk' || mapped === 'combo') {
+      target.recordDispatch(mapped, parameter, dispatchedAt);
+    }
+    if (revive && revive.sent === null) {
+      const nextDue = dispatchedAt + (revive.interval ?? Math.max(0, settings.autoRevive?.interval ?? 1500));
+      if (nextDue > revive.due) revive.due = nextDue;
+    }
+  }
+  const isBoxTile = frame => hoenn.forceBox === true
+    && Boolean(config.walker?.waypoints?.some(point => point.action === 'box' && sameTile(frame.position, point.pos)));
+  const postReviveObservation = (curSeq, curRevive) =>
+    !Number.isInteger(curSeq) || !Number.isInteger(curRevive?.sentSeq) || curSeq > curRevive.sentSeq;
   function resetFight() {
-    target.reset(); fighting = false; emptySince = null; revive = null; finished = new Set();
+    target.reset(); fighting = false; emptySince = null; revive = null;
+    postReviveSeq = null; postBestTileSeq = null; finished = new Set();
+  }
+  function interrupt() {
+    resetFight();
+    healer.reset();
+    capture.reset();
+    potionAt = -Infinity;
+    luringHold = false;
+    luringHoldSince = null;
+    luringReleaseUntil = 0;
+    dynamicRegrouping = false;
+    lastFollowOrderAt = -Infinity;
+    lastRegroupOrderAt = -Infinity;
+    freshPausedWalker = false;
   }
   function reset() {
-    resetFight(); healer.reset(); capture.reset(); potionAt = -Infinity;
+    interrupt();
     identity = null; lastSeq = null; availability = null;
+    lastAttackSeq = null;
+  }
+  /* Acompanhamento do Pokemon (luring). Usa `target.luring` (ver lure-engine):
+   *   - modo `distance` (`enabled`): segura o Walker se o Pokemon/player se
+   *     afastar alem de `maxDistance` ate' reagrupar.
+   *   - modo `dynamic` (`frontEnabled`): segura o Walker quando o Pokemon fica
+   *     para tras durante a lure (frontRegroupMargin/Steps).
+   * Sem criaturas (`creaturesAvailable:false`) o status e' honesto `Blind`.
+   * O controle e' por POSICAO (nao emite `chase`, que a DLL nao implementa). */
+  function computePokemonFollow(frame, now, { updateTimers = true } = {}) {
+    const base = { mode: luring.mode, status: 'off', distance: null, pos: null,
+      holdWalker: false, waitingPokemon: false, reason: null };
+    if (luring.mode === 'off') {
+      if (updateTimers) { luringHoldSince = null; luringReleaseUntil = 0; dynamicRegrouping = false; }
+      return base;
+    }
+    if (frame.creaturesAvailable !== true) {
+      if (updateTimers) { luringHoldSince = null; luringReleaseUntil = 0; dynamicRegrouping = false; }
+      return { ...base, status: 'Blind', waitingPokemon: true, reason: 'creatures-unavailable' };
+    }
+    const pet = frame.ownPokemon && realPosition(frame.ownPokemon.pos) ? frame.ownPokemon.pos : null;
+    if (!pet) {
+      if (updateTimers) { luringHoldSince = null; luringReleaseUntil = 0; dynamicRegrouping = false; }
+      return { ...base, status: 'no-pokemon', waitingPokemon: true, reason: 'no-pokemon' };
+    }
+    const anchor = realPosition(frame.position) ? frame.position : pet;
+    const range = distance(anchor, pet);
+    const follow = { ...base, pos: { ...pet }, distance: range };
+    const holdOrRelease = (status, reason) => {
+      if (!updateTimers) return { ...follow, status, holdWalker: true, waitingPokemon: true, reason };
+      if (now < luringReleaseUntil) return { ...follow, status: 'release', holdWalker: false, reason: 'release' };
+      if (luringHoldSince === null) luringHoldSince = now;
+      if (now - luringHoldSince >= HOLD_TIMEOUT_MS) {
+        luringHoldSince = null;
+        luringReleaseUntil = now + RELEASE_MS;
+        return { ...follow, status: 'release', holdWalker: false, reason: 'release' };
+      }
+      return { ...follow, status, holdWalker: true, waitingPokemon: true, reason };
+    };
+    if (luring.mode === 'distance') {
+      if (range <= luring.maxDistance) {
+        if (updateTimers) luringHoldSince = null;
+        return { ...follow, status: 'in-range' };
+      }
+      return holdOrRelease('holding', 'distance');
+    }
+    if (luring.mode === 'dynamic') {
+      const recoverDist = luring.frontRegroupMargin;
+      const releaseDist = Math.min(luring.frontRegroupSteps, recoverDist - 1);
+      const dynFollow = { ...follow, recoverDist, releaseDist };
+      if (range >= recoverDist) {
+        if (updateTimers) dynamicRegrouping = true;
+        const held = holdOrRelease('regroup', 'regroup');
+        return { ...held, recoverDist, releaseDist };
+      }
+      if (dynamicRegrouping && range > releaseDist) {
+        const held = holdOrRelease('holding-front', 'front');
+        return { ...held, recoverDist, releaseDist };
+      }
+      if (updateTimers) { dynamicRegrouping = false; luringHoldSince = null; }
+      return { ...dynFollow, status: 'in-range' };
+    }
+    // random: nao segura por acompanhamento
+    return { ...follow, status: 'random' };
   }
   reset();
-  function tick(snapshot, now) {
+  /* Passo TEMPORIZADO dentro da mesma janela (amostra repetida no chain).
+   * Avanca SOMENTE o que e' disparado por relogio `now`, nunca por nova
+   * observacao de frame:
+   *   - autoRevive: a espera (`revive-delay`), o envio do potion e o
+   *     `await-pokemon` (1500/3000 ms) progridem por `now`;
+   *   - combo: o timer `comboAt` (stepDelay) libera o proximo `talk`;
+   *   - medicine tem seu proprio cooldown dentro do healer.
+   * `attack` NUNCA e' re-despachado no mesmo `seq` (lastAttackSeq).
+   * Retorna `null` quando nao ha' nada temporizado a fazer (o chamador decide
+   * manter `await-frame`). */
+  function runTimedStep(frame, seq, now, buildResult) {
+    if (frame.healthPercent === 0) return null;
+    const orders = [];
+    const output = { command(name, parameter, extra) {
+      if (name === 'order') return; // nunca re-ordena BestTile no mesmo frame
+      if (name === 'attack') {
+        if (lastAttackSeq === seq || !extra?.pos) return;
+        orders.push({ name: 'attack', parameter: { x: extra.pos.x, y: extra.pos.y } });
+        return;
+      }
+      orders.push({ name: name === 'combo' ? 'talk' : name === 'hotkey' ? 'potion' : name, parameter });
+    } };
+    /* autoRevive temporizado (waitForPokemon: 1500/3000 ms por now). */
+    if (revive) {
+      const rule = settings.autoRevive;
+      if (now < revive.due) return buildResult('revive-delay', true, orders);
+      if (revive.sent === null) {
+        output.command('potion', rule.hotkey); revive.sent = now;
+        revive.sentSeq = Number.isInteger(seq) ? seq : null;
+        return buildResult('revive', true, orders);
+      }
+      const confirmed = postReviveObservation(seq, revive)
+        && frame.ownPokemon?.healthPercent > 0 && frame.ownPokemon?.name === revive.name;
+      if (rule.waitForPokemon && !confirmed && now - revive.sent < (hoenn.pokeReadyTimeoutMs ?? 3000)) {
+        return buildResult('await-pokemon', true, orders);
+      }
+      const sentSeq = revive.sentSeq;
+      const comboSeq = revive.comboSeq;
+      revive = null;
+      const comboFinished = target.finishCombo(frame);
+      const freshPostCombo = !Number.isInteger(comboSeq) || (Number.isInteger(seq) && seq > comboSeq);
+      if (comboFinished && freshPostCombo) {
+        fighting = false;
+        emptySince = null;
+        postReviveSeq = null;
+        finished = new Set(target.inspect(frame).map(creature => creature.id));
+        return buildResult('revive-finished', false, orders, { pokemonObserved: Boolean(confirmed), finishedCombat: true });
+      }
+      if (Number.isInteger(sentSeq) && (!Number.isInteger(seq) || seq <= sentSeq)) {
+        postReviveSeq = sentSeq;
+      }
+      return buildResult('revive-finished', postReviveSeq !== null, orders, { pokemonObserved: Boolean(confirmed) });
+    }
+    if (postReviveSeq !== null && (!Number.isInteger(seq) || seq <= postReviveSeq)) {
+      return buildResult('await-post-revive', true, orders);
+    }
+    if (postBestTileSeq !== null && (!Number.isInteger(seq) || seq <= postBestTileSeq)) {
+      return buildResult('best-tile-wait', true, orders);
+    }
+    /* Combo temporizado: reusa o motor de alvo, que so' libera a proxima skill
+     * quando `now` passa do stepDelay. `attack` nao e' despachado nem contado
+     * como tentativa em passo temporizado (`suppressAttack: true`). */
+    if (combateAtivo && frame.creaturesAvailable && fighting) {
+      const fight = target.step(frame, output, now, { frameCommands: true, inCombat: true,
+        boxMode: isBoxTile(frame), suppressAttack: lastAttackSeq === seq, suppressOrder: true,
+        allowPerfectLureTimeout: !isBoxTile(frame), map: options.mapProvider?.() });
+      if (orders.some(order => order.name === 'attack')) {
+        lastAttackSeq = seq;
+        target.recordAttackDelivery(target.state.targetId, frame, now, true);
+      }
+      if (orders.length) {
+        fighting = fight.action !== 'idle' && fight.action !== 'luring';
+        if (target.state.comboCompletedAt === now && settings.autoRevive?.enabled && settings.autoRevive.hotkey) {
+          const interval = Math.max(0, settings.autoRevive.interval ?? 1500);
+          revive = { due: now + interval, interval, name: frame.pokemonName, sent: null, comboSeq: Number.isInteger(seq) ? seq : null };
+        } else if (fight.reason === 'combo-done') target.finishCombo(frame);
+        return buildResult(fight.reason ?? fight.action, true, orders);
+      }
+      fighting = fight.action !== 'idle' && fight.action !== 'luring';
+      if (['waiting-perfect-lure', 'best-tile-wait', 'best-tile-order'].includes(fight.reason)) {
+        return buildResult(fight.reason, true, orders);
+      }
+    }
+    return null;
+  }
+  function tick(snapshot, now, context = {}) {
     if (!Number.isFinite(now) || now < lastNow) throw RangeError('Expected a monotonic clock');
     lastNow = now;
     const raw = snapshot?.telemetry;
@@ -62,9 +262,77 @@ function createFrameAutomation(config = {}, modulos) {
       missingFrames = 0; missingSeq = null;
       monitor = alerts.step(snapshot, frame, now);
     }
-    const result = (phase, pauseWalker, extra = {}) => ({ phase, pauseWalker, allowMovement: !pauseWalker, orders, monitor,
-      creaturesAvailable: frame.creaturesAvailable, targetId: target.state.targetId,
-      effectVerified: target.state.effectVerified, ...extra });
+    const maybeEmitLureOrder = (pokemonFollow, repeated) => {
+      if (luring.mode !== 'dynamic' && luring.mode !== 'distance') return;
+      if (options.canOrder === false || frame.creaturesAvailable !== true) return;
+      if (!realPosition(frame.position) || !frame.ownPokemon || !realPosition(frame.ownPokemon.pos)) return;
+      if (frame.ownPokemon.pos.z !== frame.position.z) return;
+      if (fighting || revive || postReviveSeq !== null || postBestTileSeq !== null) return;
+      const map = options.mapProvider?.() || null;
+      const wilds = frame.creatures.filter(c => c && c.canAttack === true && c.healthPercent !== 0);
+      if (pokemonFollow.holdWalker === true) {
+        const minGap = repeated ? DYNAMIC_REGROUP_RETRY_MS : DYNAMIC_REGROUP_ORDER_MS;
+        if (now - lastRegroupOrderAt < minGap) return;
+        const chosen = pickLureOrderTile(map, frame.position, frame.ownPokemon.pos, { mode: 'regroup', wilds });
+        if (chosen) {
+          orders.push({
+            name: 'order',
+            parameter: { pos: chosen.pos, dx: chosen.dx, dy: chosen.dy },
+            extra: { source: 'lure-regroup' },
+          });
+          lastRegroupOrderAt = now;
+        }
+        return;
+      }
+      lastRegroupOrderAt = -Infinity;
+      if (luring.mode === 'dynamic' && pokemonFollow.holdWalker === false && context.walkerActive === true) {
+        if (now - lastFollowOrderAt < DYNAMIC_FOLLOW_ORDER_MS) return;
+        const anchor = (repeated && realPosition(context.projectedPos) && context.projectedPos.z === frame.position.z)
+          ? context.projectedPos : frame.position;
+        const observedRange = repeated
+          ? (Number.isFinite(pokemonFollow.distance) ? pokemonFollow.distance : distance(frame.position, frame.ownPokemon.pos))
+          : distance(anchor, frame.ownPokemon.pos);
+        const chosen = pickLureOrderTile(map, anchor, frame.ownPokemon.pos, {
+          mode: 'follow',
+          corridorAhead: context.corridorAhead || [],
+          wilds,
+          range: observedRange,
+          releaseDist: pokemonFollow.releaseDist ?? luring.frontRegroupSteps,
+          maxAhead: 3,
+          repeated,
+        });
+        if (chosen) {
+          orders.push({
+            name: 'order',
+            parameter: { pos: chosen.pos, dx: chosen.dx, dy: chosen.dy },
+            extra: { keepWalk: true, source: 'dynamic-lure-follow' },
+          });
+          lastFollowOrderAt = now;
+        }
+      }
+    };
+    const result = (phase, pauseWalker, extra = {}) => {
+      const activeSample = phase !== 'interrupted' && phase !== 'session-changed';
+      if (!activeSample) freshPausedWalker = false;
+      else if (phase !== 'await-frame') freshPausedWalker = Boolean(pauseWalker);
+      const pokemonFollow = computePokemonFollow(frame, now, { updateTimers: activeSample });
+      /* Acompanhamento do Pokemon segura o Walker de forma LIMPA: enquanto
+       * `holdWalker` for verdadeiro o runtime pausa o walker; ao soltar, o
+       * proximo tick retoma imediatamente (nao ha' estado preso). */
+      luringHold = pokemonFollow.holdWalker === true;
+      lastPokemonFollow = pokemonFollow;
+      const allowAwaitFollow = phase === 'await-frame' && context.walkerActive === true
+        && !freshPausedWalker && !fighting && !revive && postReviveSeq === null && postBestTileSeq === null
+        && emptySince === null && frame.healthPercent !== 0;
+      if (activeSample && ['walker', 'luring', 'await-frame'].includes(phase)
+          && (!pauseWalker || pokemonFollow.holdWalker === true || allowAwaitFollow)) {
+        maybeEmitLureOrder(pokemonFollow, phase === 'await-frame');
+      }
+      const hold = pauseWalker || luringHold;
+      return { phase, pauseWalker: hold, allowMovement: !hold, orders, monitor,
+        creaturesAvailable: frame.creaturesAvailable, targetId: target.state.targetId,
+        effectVerified: target.state.effectVerified, pokemonFollow, ...extra };
+    };
     if (missing && !snapshot?.paused && Number.isInteger(seq) && lastSeq !== null && seq <= lastSeq) {
       return result('await-frame', true);
     }
@@ -79,9 +347,27 @@ function createFrameAutomation(config = {}, modulos) {
       reset(); identity = session; lastSeq = raw.seq ?? raw.tick; return result('session-changed', true);
     }
     identity = session;
-    if (Number.isInteger(seq) && lastSeq !== null && seq <= lastSeq) return result('await-frame', true);
+    /* Amostra repetida/atrasada na MESMA janela (chain ~5 s): NAO re-ataca o
+     * mesmo frame, mas permite que passos TEMPORIZADOS por relogio `now`
+     * (combo `stepDelay`/`lureDelay`, medicine, autoRevive 1500/3000 ms)
+     * avancem pelos ticks intermediarios sem esperar a proxima amostra. Sem
+     * isso o combo travava: so' um passo por janela de 5 s. */
+    frame.tick = seq;
+    const repeatedFrame = Number.isInteger(seq) && lastSeq !== null && seq <= lastSeq;
+    if (repeatedFrame) {
+      const buildResult = (phase, pauseWalker, timedOrders, extra = {}) => {
+        for (const order of timedOrders || []) orders.push(order);
+        const holdWalker = extra.finishedCombat === true ? Boolean(pauseWalker) : true;
+        return result(phase, holdWalker, extra);
+      };
+      const timed = runTimedStep(frame, seq, now, buildResult);
+      if (timed) return timed;
+      return result('await-frame', true);
+    }
     lastSeq = seq ?? null;
     frame.tick = seq;
+    if (postReviveSeq !== null && (!Number.isInteger(seq) || seq > postReviveSeq)) postReviveSeq = null;
+    if (postBestTileSeq !== null && (!Number.isInteger(seq) || seq > postBestTileSeq)) postBestTileSeq = null;
     if (somenteWalker) {
       if (frame.healthPercent === 0) return result('player-down', true);
       return result(frame.creaturesAvailable ? 'walker' : 'blind', false, { wildCount: null });
@@ -97,6 +383,8 @@ function createFrameAutomation(config = {}, modulos) {
       if (name === 'attack') {
         const pos = extra.pos;
         orders.push({ name, parameter: { x: pos.x, y: pos.y } });
+      } else if (name === 'order') {
+        orders.push({ name: 'order', parameter: { pos: { x: parameter.x, y: parameter.y, z: parameter.z } } });
       } else orders.push({ name: name === 'combo' ? 'talk' : name === 'hotkey' ? 'potion' : name, parameter });
     } };
     if (revive) {
@@ -104,13 +392,30 @@ function createFrameAutomation(config = {}, modulos) {
       if (now < revive.due) return result('revive-delay', true);
       if (revive.sent === null) {
         output.command('potion', rule.hotkey); revive.sent = now;
+        revive.sentSeq = Number.isInteger(seq) ? seq : null;
         return result('revive', true);
       }
-      if (rule.waitForPokemon && !(frame.ownPokemon?.healthPercent > 0 && frame.ownPokemon?.name === revive.name)
-          && now - revive.sent < (hoenn.pokeReadyTimeoutMs ?? 3000)) return result('await-pokemon', true);
-      const confirmed = frame.ownPokemon?.healthPercent > 0 && frame.ownPokemon?.name === revive.name;
-      revive = null; target.finishCombo(frame);
-      return result('revive-finished', false, { pokemonObserved: Boolean(confirmed) });
+      const confirmed = postReviveObservation(seq, revive)
+        && frame.ownPokemon?.healthPercent > 0 && frame.ownPokemon?.name === revive.name;
+      if (rule.waitForPokemon && !confirmed && now - revive.sent < (hoenn.pokeReadyTimeoutMs ?? 3000)) {
+        return result('await-pokemon', true);
+      }
+      const sentSeq = revive.sentSeq;
+      const comboSeq = revive.comboSeq;
+      revive = null;
+      const comboFinished = target.finishCombo(frame);
+      const freshPostCombo = !Number.isInteger(comboSeq) || (Number.isInteger(seq) && seq > comboSeq);
+      if (comboFinished && freshPostCombo) {
+        fighting = false;
+        emptySince = null;
+        postReviveSeq = null;
+        finished = new Set(target.inspect(frame).map(creature => creature.id));
+        return result('revive-finished', false, { pokemonObserved: Boolean(confirmed), finishedCombat: true });
+      }
+      if (Number.isInteger(sentSeq) && (!Number.isInteger(seq) || seq <= sentSeq)) {
+        postReviveSeq = sentSeq;
+      }
+      return result('revive-finished', postReviveSeq !== null, { pokemonObserved: Boolean(confirmed) });
     }
     const hp = frame.healthPercent;
     const lowHp = Number.isFinite(hp) && hp > 0 && hp <= 100 && hp < hoenn.potionHpPercent;
@@ -131,8 +436,9 @@ function createFrameAutomation(config = {}, modulos) {
       if (now - emptySince < (settings.endCombatDelayMs ?? 0)) return result('await-combat-end', true);
       resetFight();
     } else if (wildCount) emptySince = null;
-    const remaining = settings.combo?.finishRemainingCount ?? 0;
-    if (fighting && wildCount && remaining > 0 && wildCount <= remaining) {
+    const finishPolicy = effectiveFinishThreshold(settings.combo);
+    if (fighting && wildCount && finishPolicy.count > 0 && wildCount <= finishPolicy.count
+        && (finishPolicy.ignoreShiny === true || !candidates.some(isShiny))) {
       resetFight(); finished = new Set(candidates.map(creature => creature.id));
     }
     const engage = combateAtivo && wildCount > 0 && !candidates.every(creature => finished.has(creature.id));
@@ -151,16 +457,25 @@ function createFrameAutomation(config = {}, modulos) {
       if (box && !sameTile(frame.position, box.pos)) return result('force-box', false, { waypoint: box, wildCount });
     }
     const fight = target.step(frame, output, now, { frameCommands: true, inCombat: fighting,
-      boxMode: hoenn.forceBox === true && config.walker?.waypoints?.some(point => point.action === 'box' && sameTile(frame.position, point.pos)) });
-    if (orders.some(order => order.name === 'attack')) target.recordAttackDelivery(target.state.targetId, frame, now, true);
+      boxMode: isBoxTile(frame), map: options.mapProvider?.(), canOrder: options.canOrder !== false });
+    if (orders.some(order => order.name === 'order')) {
+      postBestTileSeq = Number.isInteger(seq) ? seq : null;
+    }
+    if (orders.some(order => order.name === 'attack')) {
+      lastAttackSeq = seq;
+      target.recordAttackDelivery(target.state.targetId, frame, now, true);
+    }
     fighting = fight.action !== 'idle' && fight.action !== 'luring';
     if (target.state.comboCompletedAt === now && settings.autoRevive?.enabled && settings.autoRevive.hotkey) {
-      revive = { due: now + Math.max(0, settings.autoRevive.interval ?? 1500), name: frame.pokemonName, sent: null };
+      const interval = Math.max(0, settings.autoRevive.interval ?? 1500);
+      revive = { due: now + interval, interval, name: frame.pokemonName, sent: null, comboSeq: Number.isInteger(seq) ? seq : null };
     } else if (fight.reason === 'combo-done') target.finishCombo(frame);
     return result(fight.reason ?? fight.action, fighting, { wildCount });
   }
-  return { tick, reset() { reset(); alerts.reset(); lastNow = -Infinity; missingSeq = null; missingFrames = 0; },
-    get state() { return { fighting, target: target.state, revive: revive && { ...revive }, alerts: alerts.states }; } };
+  return { tick, recordComboDispatched, interrupt, reset() { reset(); alerts.reset(); lastNow = -Infinity; missingSeq = null; missingFrames = 0; },
+    get state() { return { fighting, target: target.state, healer: healer.state, revive: revive && { ...revive },
+      awaitingPostRevive: postReviveSeq !== null, awaitingBestTile: postBestTileSeq !== null,
+      alerts: alerts.states, pokemonFollow: lastPokemonFollow }; } };
 }
 
 module.exports = { createFrameAutomation };

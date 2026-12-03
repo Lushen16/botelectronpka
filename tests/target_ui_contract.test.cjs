@@ -13,6 +13,9 @@ test('native AutoCombo UI displays its hotkey only in native mode', () => {
   const published = fs.readFileSync(path.join(__dirname, '../reconstruction/app/ui/target.js'), 'utf8');
   assert.match(published, /"Hotkey AutoCombo",c,"nativeHotkey"/u);
   assert.match(published, /ACombo\.hidden="native"!==e/u);
+  assert.match(published, /Deixar Shiny:/u);
+  assert.match(published, /target\.combo\.leaveShinyEnabled/u);
+  assert.match(published, /target\.combo\.leaveShinyCount/u);
 });
 
 test('native AutoCombo persists a configured hotkey and accepts older profiles', () => {

@@ -131,7 +131,7 @@ try {
   const out = execFileSync('powershell', [
     '-NoProfile', '-NonInteractive', '-Command',
     `@(Get-CimInstance Win32_Process -Filter "Name='electron.exe'" | ` +
-    `Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith('${root.replace(/\\/g, '\\\\')}') }).Count`,
+    `Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith('${root.replace(/'/g, "''")}', [System.StringComparison]::OrdinalIgnoreCase) }).Count`,
   ], { encoding: 'utf8', windowsHide: true }).trim();
   orfaos = Number(out) || 0;
 } catch {}

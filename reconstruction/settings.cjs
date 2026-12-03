@@ -5,6 +5,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const schema = require('../readable/shared/schema.js');
 const schemaDaTela = require('./app/ui/schema.js');
 const walker = require('../readable/shared/walker.js');
+const walkerDaTela = require('./app/ui/walker-model.js');
 const MAX_BYTES = 2097152;
 const TELEMETRY_DEFAULTS = Object.freeze({ mode: 'chain', intervalMs: 5000, maxSessionMin: 20, cooldownMin: 5, executableSha256: '', playerName: '' });
 const TELEMETRY_MODES = new Set(['chain', 'native', 'replay']);
@@ -130,9 +131,13 @@ function validateConfig(config) {
     ? candidate.tools.telemetry
     : (config.telemetry !== undefined ? config.telemetry : undefined);
   if (object(candidate.tools)) candidate.tools = schema.migrateTools(candidate.tools);
-  if (object(candidate.target)) candidate.target = { ...candidate.target, luring: walker.normalizeLuring(candidate.target.luring) };
+  if (object(candidate.target)) candidate.target = { ...candidate.target, luring: walkerDaTela.normalizeLuring(candidate.target.luring) };
   for (const tab of schema.tabs) candidate[tab.key] = fillDefaults(tab.fields, candidate[tab.key]);
-  const result = Object.fromEntries(schema.tabs.map(tab => [tab.key, validateFields(tab.fields, candidate[tab.key], tab.label)]));
+  const uiTargetLuring = schemaDaTela.tabs.find(tab => tab.key === 'target')?.fields?.find(field => field.key === 'luring');
+  const fieldsForTab = tab => (tab.key === 'target' && uiTargetLuring
+    ? tab.fields.map(field => (field.key === 'luring' ? uiTargetLuring : field))
+    : tab.fields);
+  const result = Object.fromEntries(schema.tabs.map(tab => [tab.key, validateFields(fieldsForTab(tab), candidate[tab.key], tab.label)]));
   // Extensões do editor instalado. Perfis antigos podem omitir esses campos.
   for (const grupo of ['target', 'walker', 'looting']) {
     const entrada = candidate[grupo];
@@ -176,6 +181,20 @@ function validateConfig(config) {
     }
   }
   if (nativeHotkey !== undefined && nativeHotkey.trim()) result.target.combo.nativeHotkey = nativeHotkey.trim();
+  const leaveShinyEnabled = candidate.target?.combo?.leaveShinyEnabled;
+  if (leaveShinyEnabled !== undefined) {
+    if (typeof leaveShinyEnabled !== 'boolean') {
+      throw Error('Target.combo.leaveShinyEnabled: use verdadeiro ou falso.');
+    }
+    result.target.combo.leaveShinyEnabled = leaveShinyEnabled;
+  }
+  const leaveShinyCount = candidate.target?.combo?.leaveShinyCount;
+  if (leaveShinyCount !== undefined) {
+    if (!Number.isInteger(leaveShinyCount) || leaveShinyCount < 1 || leaveShinyCount > 100) {
+      throw Error('Target.combo.leaveShinyCount: use um inteiro entre 1 e 100.');
+    }
+    result.target.combo.leaveShinyCount = leaveShinyCount;
+  }
   return result;
 }
 function validateData(data) {

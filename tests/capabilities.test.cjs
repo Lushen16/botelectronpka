@@ -531,3 +531,28 @@ test('the server name never grants capability', () => {
     commands: ['walk'] });
   assert.deepEqual(absent.commands, named.commands, 'identificacao nao muda o conjunto');
 });
+
+test('dynamic lure no modo chain NAO exige chase (acompanhamento usa Walker/posicao)', () => {
+  const chain = { ...dynamicConfig(), telemetry: { mode: 'chain' } };
+  const { requirements } = capabilities.requirementsFor(['target'], chain);
+  const missing = capabilities.evaluate(requirements, capabilities.parseDeclaration(NATIVE_DECLARATION));
+  assert.equal(missing.missing.some(entry => entry.feature === 'dynamic-lure'), false,
+    'chain nao deve exigir chase para dynamic-lure');
+  assert.equal(missing.ok, true, 'config dynamic + chain deve ser compativel sem chase');
+});
+
+test('dynamic lure em rpm/native CONTINUA exigindo chase', () => {
+  for (const telemetry of [{ mode: 'native' }, {}]) {
+    const { requirements } = capabilities.requirementsFor(['target'], { ...dynamicConfig(), telemetry });
+    const missing = capabilities.evaluate(requirements, capabilities.parseDeclaration(NATIVE_DECLARATION));
+    const feature = missing.missing.find(entry => entry.feature === 'dynamic-lure');
+    assert.ok(feature, 'native/rpm ainda exige dynamic-lure');
+    assert.deepEqual(feature.commands, ['chase']);
+  }
+});
+
+test('telemetry.source chain tambem dispensa chase', () => {
+  const cfg = { ...dynamicConfig(), telemetry: { source: 'chain' } };
+  const { requirements } = capabilities.requirementsFor(['target'], cfg);
+  assert.equal(capabilities.evaluate(requirements, capabilities.parseDeclaration(NATIVE_DECLARATION)).ok, true);
+});

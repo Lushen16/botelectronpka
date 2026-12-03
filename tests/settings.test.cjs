@@ -244,3 +244,48 @@ test('validateConfig preserves all 8 3.3.1 editor fields across save/reload', as
   assert.equal(reloaded.looting.ballSlot, 2);
   assert.equal(reloaded.looting.ballKey, 'F6');
 });
+
+test('leaveShinyEnabled e leaveShinyCount persistem e validam limites', async context => {
+  const uiSchema = require('../reconstruction/app/ui/schema.js');
+  const store = new settings.SettingsStore(await ownedRoot(context));
+  const cfg = uiSchema.createConfig();
+  cfg.target.combo.leaveShinyEnabled = true;
+  cfg.target.combo.leaveShinyCount = 2;
+  await store.save('DeixarShiny', cfg);
+  const reloaded = (await new settings.SettingsStore(store.directory).load())
+    .profiles.find(p => p.name === 'DeixarShiny').config;
+  assert.equal(reloaded.target.combo.leaveShinyEnabled, true);
+  assert.equal(reloaded.target.combo.leaveShinyCount, 2);
+
+  for (const badCount of [0, 101]) {
+    const bad = uiSchema.createConfig();
+    bad.target.combo.leaveShinyCount = badCount;
+    assert.throws(() => settings.validateConfig(bad), /leaveShinyCount/u);
+  }
+  const badFlag = uiSchema.createConfig();
+  badFlag.target.combo.leaveShinyEnabled = 'sim';
+  assert.throws(() => settings.validateConfig(badFlag), /leaveShinyEnabled/u);
+});
+
+test('Dynamic Lure aceita Recuperar 2..8 e Liberar 1..7 (< Recuperar) mantendo clamp 999 -> 8', async context => {
+  const uiSchema = require('../reconstruction/app/ui/schema.js');
+  const store = new settings.SettingsStore(await ownedRoot(context));
+  for (const [rec, lib, expRec, expLib] of [
+    [3, 2, 3, 2],
+    [4, 3, 4, 3],
+    [7, 6, 7, 6],
+    [3, 5, 3, 2],
+    [999, 10, 8, 7],
+    [1, 1, 2, 1],
+  ]) {
+    const cfg = uiSchema.createConfig();
+    cfg.target.luring.frontEnabled = true;
+    cfg.target.luring.frontRegroupMargin = rec;
+    cfg.target.luring.frontRegroupSteps = lib;
+    await store.save(`Dyn_${rec}_${lib}`, cfg);
+    const reloaded = (await new settings.SettingsStore(store.directory).load())
+      .profiles.find(p => p.name === `Dyn_${rec}_${lib}`).config;
+    assert.equal(reloaded.target.luring.frontRegroupMargin, expRec);
+    assert.equal(reloaded.target.luring.frontRegroupSteps, expLib);
+  }
+});

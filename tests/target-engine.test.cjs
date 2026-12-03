@@ -175,3 +175,20 @@ test('shared candidate filter rejects player and attack flags without changing t
   assert.deepEqual(engine.filterCandidates(player, [valid], { monsters: null }), []);
   assert.equal(engine.isFighting(), true);
 });
+
+test('wildcard * matches all verified wild hunt monsters including long, unicode and nameless, rejecting ownPokemon/player/malformed', () => {
+  const engine = new TargetEngine({ monsters: [{ name: '*', range: 15, minCount: 1 }], maxDistance: 15 });
+  const pool = [
+    creature(1, { name: 'Shiny Electabuzz', creatureType: 1, canAttack: true }),
+    creature(2, { name: 'Nidoran♀', creatureType: 1, canAttack: true }),
+    creature(3, { name: null, creatureType: 1, canAttack: true }),
+    creature(4, { name: '', creatureType: 1, canAttack: true }),
+    creature(0x404ac3f8, { name: 'Diglett', creatureType: 3, isOwnPokemon: true, canAttack: false }),
+    creature(5, { name: 'Player', is_player: true, creatureType: 0 }),
+    creature(6, { name: 'DeadRat', healthPercent: 0, creatureType: 1, canAttack: false }),
+    creature(7, { name: null }),
+  ];
+  const accepted = engine.filterCandidates(player, pool).map(c => c.id);
+  assert.deepEqual(accepted, [1, 2, 3, 4]);
+  assert.equal(engine.selectTarget(player, [pool[2], pool[4]]).id, 3);
+});

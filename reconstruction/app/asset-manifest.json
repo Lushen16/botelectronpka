@@ -144,7 +144,7 @@
     {
       "path": "app.js",
       "original": "renderer/app.js",
-      "sha256": "6678aaaf301f1f54871eca959a5e9dd4a9994d72853cc2a6b3a31829bcd05f58",
+      "sha256": "5a22b68c31304e2c64f505a8a6ee399f111118417d62c1de939113532ffb88f7",
       "original_sha256": "34a2ee7a0448a92de386d808e326bb02f6500c6b583903a8b6d5b7e9be4e679f",
       "preserved": true
     },
@@ -221,7 +221,7 @@
     {
       "path": "target.js",
       "original": "renderer/target.js",
-      "sha256": "475af748e0e1067a316d478cd28c79e842d33af328f24e30982481b21ade1086",
+      "sha256": "10ffcd760bcb526b90261ea8e9ba51a3ef598c3cf3fe00271d88ca4f8e0f4b40",
       "original_sha256": "ffddfad98fbf469c340bd2480d572258560d3436ad1a136187dead8b462be629",
       "preserved": true
     },
@@ -235,7 +235,7 @@
     {
       "path": "walker.js",
       "original": "renderer/walker.js",
-      "sha256": "e29f7439fc203c504960614aa1be9231597b88e40e7c3d5b25537d341e772b0a",
+      "sha256": "8f577eb9663daa42baa873c573c59b54befd5365bef7a9230a7ba165234bb6ff",
       "original_sha256": "e31a24c15e31503a0291fdee8ed88b5b6e766c081f357b22436753453d030df2",
       "preserved": true
     },
@@ -249,7 +249,7 @@
     {
       "path": "diagnostics.js",
       "original": "shared/diagnostics.js",
-      "sha256": "b29a74d25e6b0ba817d757cbd793c25350e95dc6d0d9b4516e84ab01ce287d7f",
+      "sha256": "7dfe7161ddaaba78fad43b1f5e51c64fb12a9addfc83271ebb1c5028e15952f4",
       "original_sha256": "55e6fecf001a9bbb0b4fda5fb239e876a070906a9c661accd7d3492248435f97",
       "preserved": true
     },
@@ -277,16 +277,16 @@
     {
       "path": "schema.js",
       "original": "shared/schema.js",
-      "sha256": "57b4696cba04f452c26df3fee4beb84e14b13195d76ef8cd33212bc160c30844",
+      "sha256": "3191ecbcf833db424ce8f35eede20d5e505ed9aec99180dd146fa9379112b510",
       "original_sha256": "8aa0fe77cbb90fa27ef132b20abf0951de0ba3e08fe81dd0d9f6e74be439e915",
       "preserved": true
     },
     {
       "path": "walker-model.js",
       "original": "shared/walker.js",
-      "sha256": "56100fb0365b95ed1ef669de943d5478c2d76d8f801d98a68f8fbc4d9597f390",
+      "sha256": "d7f3ec2a49dc263fe064c14d2a268b797044eabd7bf600d3572bab2cfed56563",
       "original_sha256": "9b77f866763aa6239f6a233cb26cd171f54e866f0073d96a46cb1c3d49b5ea2a",
-      "preserved": false
+      "preserved": true
     },
     {
       "path": "sim.js",

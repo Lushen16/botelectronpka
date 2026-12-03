@@ -36,17 +36,26 @@ const {
 const os = require('node:os');
 const { OtmmReader } = require('../otmm.cjs');
 const { createPathPlanner } = require('../pathfinder.cjs');
+const { createShortcutManager } = require('./shortcuts.cjs');
 const root = path.resolve(__dirname, '../..');
 require(path.join(root, 'extracted_v3.3.1/bytecode-runtime.cjs'));
 const configSharing = require(path.join(root, 'extracted_v3.3.1/lib/config-sharing.jsc'));
 const legado = require(path.join(root, 'extracted_v3.3.1/lib/legacy.jsc'));
 const smoke = process.argv.includes('--smoke');
 const audit = process.argv.includes('--audit');
+// Diagnostics mode enables the separate `pkaDiag` surface (local simulation).
+// It is off in a normal launch; use --dev, --audit/--smoke or PKA_DIAGNOSTICS=1.
+const diagnostics = audit || smoke || process.argv.includes('--dev') || process.env.PKA_DIAGNOSTICS === '1';
+const dataRoot = path.join(root, smoke ? 'smoke-data' : audit ? 'audit-data' : 'local-data');
+// Definir userData antes de requestSingleInstanceLock() para isolar o lockfile
+// em local-data/electron (alinhado com ABRIR_RECONSTRUCAO_LIMPAR.bat).
+app.setPath('userData', path.join(dataRoot, 'electron'));
 const hasSingleInstanceLock = (smoke || audit || process.env.PKA_ALLOW_MULTI_INSTANCE === '1')
   ? true
   : app.requestSingleInstanceLock();
 if (!hasSingleInstanceLock) {
-  app.quit();
+  console.error('[pka] Outra instancia ja esta em execucao; encaminhando foco e encerrando.');
+  app.exit(0);
 } else if (!smoke && !audit) {
   app.on('second-instance', () => {
     if (window && !window.isDestroyed()) {
@@ -58,12 +67,9 @@ if (!hasSingleInstanceLock) {
     }
   });
 }
-// Diagnostics mode enables the separate `pkaDiag` surface (local simulation).
-// It is off in a normal launch; use --dev, --audit/--smoke or PKA_DIAGNOSTICS=1.
-const diagnostics = audit || smoke || process.argv.includes('--dev') || process.env.PKA_DIAGNOSTICS === '1';
-const dataRoot = path.join(root, smoke ? 'smoke-data' : audit ? 'audit-data' : 'local-data');
-app.setPath('userData', path.join(dataRoot, 'electron'));
-protocol.registerSchemesAsPrivileged([{ scheme: 'pka', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
+if (hasSingleInstanceLock) {
+  protocol.registerSchemesAsPrivileged([{ scheme: 'pka', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
+}
 let window;
 let closing = false;
 const failures = [];
@@ -85,6 +91,7 @@ const providerTracker = createTracker({ pidFile: PIDFILE, spawnImpl: spawn });
 let livePid = null;
 let channelBackend = false;
 let lastProviderState = null;
+let lastShortcutResult = null;
 let engineRuntime = null;
 let simulation = null;
 let monitor = null;
@@ -207,24 +214,48 @@ function showLook(look, pinned) {
 // Walker routes: one file per route (wk_<name>.lua), shared across profiles.
 const routeStore = createRouteStore(path.join(dataRoot, 'routes'));
 
+async function handlePauseHotkey() {
+  if (!engineRuntime) return;
+  const st = engineRuntime.state;
+  const activeMods = Array.isArray(st?.modules) ? st.modules : [];
+  if (!activeMods.length) {
+    if (window && !window.isDestroyed()) {
+      window.webContents.send('pka:notice', { kind: 'info', message: 'Nenhum módulo ativo para pausar.' });
+    }
+    return;
+  }
+  try {
+    const next = await engineRuntime.togglePause();
+    if (window && !window.isDestroyed() && activeController) {
+      window.webContents.send('pka:snapshot', activeController.snapshot());
+      window.webContents.send('pka:notice', {
+        kind: 'info',
+        message: next?.paused ? 'Módulos do bot pausados.' : 'Módulos do bot retomados.',
+      });
+    }
+  } catch (error) {
+    if (window && !window.isDestroyed()) {
+      window.webContents.send('pka:notice', {
+        kind: 'error',
+        message: st.paused ? error.message : ('Não foi possível pausar: ' + error.message),
+      });
+    }
+  }
+}
+
+const shortcutManager = createShortcutManager({
+  globalShortcut,
+  onMenu: () => {
+    if (!window || window.isDestroyed()) return;
+    if (window.isVisible()) window.hide(); else { window.show(); window.focus(); }
+  },
+  onPause: handlePauseHotkey,
+});
+
 function registerShortcuts(tools = {}) {
-  globalShortcut.unregisterAll();
-  const result = { registered: false, menu: false, pause: false };
-  const menuKey = typeof tools.menuHotkey === 'string' ? tools.menuHotkey.trim() : '';
-  const pauseKey = typeof tools.pauseHotkey === 'string' ? tools.pauseHotkey.trim() : '';
-  try {
-    if (menuKey) result.menu = globalShortcut.register(menuKey, () => {
-      if (!window || window.isDestroyed()) return;
-      if (window.isVisible()) window.hide(); else { window.show(); window.focus(); }
-    });
-  } catch { result.menu = false; }
-  try {
-    if (pauseKey) result.pause = globalShortcut.register(pauseKey, () => {
-      void engineRuntime?.togglePause().catch(() => {});
-    });
-  } catch { result.pause = false; }
-  result.registered = result.menu || result.pause;
-  return result;
+  if (smoke || audit) return { registered: false, menu: false, pause: false, menuKey: '', pauseKey: '' };
+  lastShortcutResult = shortcutManager.register(tools);
+  return lastShortcutResult;
 }
 
 function providerStatus(value) {
@@ -739,6 +770,7 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
     guildDailyReset: () => ({ accepted: true }),
   });
   activeController = controller;
+  if (!smoke && !audit) registerShortcuts(startupCfg.tools);
   window = new BrowserWindow({ width: 1180, height: 880, show: !smoke && !audit,
     title: 'PKA Tools - reconstrucao local',
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true,
@@ -760,8 +792,9 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
       const session = snap.sessions?.[0] || null;
       const seq = session?.telemetry?.seq ?? null;
       const walkerActive = Array.isArray(rtState.modules) && rtState.modules.includes('walker');
-      if (event === 'sample' && seq === lastMonitorSeq && !walkerActive) return;
-      if (event === 'change' && !walkerActive) return;
+      const targetActive = Array.isArray(rtState.modules) && rtState.modules.includes('target');
+      if (event === 'sample' && seq === lastMonitorSeq && !walkerActive && !targetActive) return;
+      if (event === 'change' && !walkerActive && !targetActive) return;
       if (seq !== null) lastMonitorSeq = seq;
       const activeProfile = controller.store?.snapshot?.();
       const profileObj = activeProfile?.profiles?.find(p => p.name === activeProfile.activeProfile);
@@ -785,8 +818,10 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
         event,
         seq,
         walkerActive,
+        targetActive,
         paused: !!rtState.paused,
         obs,
+        ownPos: session?.telemetry?.ownPokemon?.pos || rtState.pokemonFollow?.pos || null,
         proj,
         idx,
         projIdx,
@@ -802,6 +837,13 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
         walk: engineRuntime?.last?.walk || null,
         phase: engineRuntime?.last?.status || null,
         wildCount: engineRuntime?.last?.wildCount ?? null,
+        pokemonFollow: rtState.pokemonFollow ? {
+          mode: rtState.pokemonFollow.mode,
+          status: rtState.pokemonFollow.status,
+          distance: rtState.pokemonFollow.distance,
+          holdWalker: rtState.pokemonFollow.holdWalker,
+        } : null,
+        emitted: Array.isArray(engineRuntime?.last?.emitted) ? engineRuntime.last.emitted.map(e => e[0]) : [],
         timing: rtState.walker?.timing || null,
         cardinalStepMs: rtState.walker?.timing?.cardinalStepMs ?? null,
         diagonalStepMs: rtState.walker?.timing?.diagonalStepMs ?? null,
@@ -814,7 +856,9 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
         minimized: rtState.walker?.windowMinimized === true,
         windowState: rtState.walker?.windowState ?? null,
         sampleAgeMs: Number.isFinite(session?.ageMs) ? session.ageMs : null,
-        sinkError: rtState.walker?.sinkError ?? engineRuntime?.last?.faults?.[0]?.error ?? null,
+        sinkError: rtState.walker?.sinkError
+          ?? engineRuntime?.last?.faults?.[0]?.error
+          ?? (engineRuntime?.last?.status === 'error' ? engineRuntime.last.error : null),
         trace: freshTrace,
       };
       fs.mkdirSync(path.dirname(monitorLogPath), { recursive: true });
@@ -841,6 +885,12 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
       window.webContents.send('pka:notice', {
         kind: lastProviderState.legacy ? 'warning' : 'error',
         message: lastProviderState.error,
+      });
+    }
+    if (!smoke && !audit && lastShortcutResult?.pauseKey && !lastShortcutResult.pause && window && !window.isDestroyed()) {
+      window.webContents.send('pka:notice', {
+        kind: 'warning',
+        message: 'Atalho de pausa “' + lastShortcutResult.pauseKey + '” não pôde ser registrado. Tente outra tecla (ex.: Home, End, F10 ou =).',
       });
     }
   });
@@ -875,7 +925,10 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
       }
     });
   }
-  controller.on('settings', settings => window.webContents.send('pka:settings', settings));
+  controller.on('settings', settings => {
+    if (!smoke && !audit) registerShortcuts(activeNormalizedConfig()?.tools);
+    if (window && !window.isDestroyed()) window.webContents.send('pka:settings', settings);
+  });
   if (diagnostics) {
     const diagGuard = event => {
       if (!window || window.isDestroyed()) return false;

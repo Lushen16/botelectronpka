@@ -54,9 +54,13 @@ const terrainFactor = tile => tile?.seen && tile.speed > 0
 const keyOf = (x, y, z) => x + ',' + y + ',' + z;
 
 /* Fila de prioridade minima simples: o pior caso e' mapa pequeno e limite de
- * nos, entao o custo de um heap binario aqui e' irrelevante. */
+ * nos, entao o custo de um heap binario aqui e' irrelevante. Folga de parede
+ * entra no modo cardinal (useTurnTie) como criterio secundario lexicografico
+ * `(f, hug, turns)` — nunca soma no custo `g`/`f`, nunca alonga o caminho. */
 const heapLessDefault = (a, b) => a.f < b.f;
-const heapLessTurns = (a, b) => a.f < b.f - 1e-6 || (Math.abs(a.f - b.f) <= 1e-6 && (a.turns ?? 0) < (b.turns ?? 0));
+const heapLessTurns = (a, b) => a.f < b.f - 1e-6
+  || (Math.abs(a.f - b.f) <= 1e-6 && ((a.hug ?? 0) < (b.hug ?? 0)
+    || ((a.hug ?? 0) === (b.hug ?? 0) && (a.turns ?? 0) < (b.turns ?? 0))));
 
 class Heap {
   constructor(less = heapLessDefault) { this.items = []; this.less = less; }
@@ -131,7 +135,18 @@ function createPathPlanner(options = {}) {
   function search(map, from, goal, timing, exhausted) {
     const goalKind = classify(map, goal.x, goal.y, goal.z);
     if (goalKind < 0 || (timing?.knownOnly && goalKind !== 0)) return null;
-    if (samePosition(from, goal)) return { direction: null, remaining: 0, ...(timing ? { directions: [] } : {}) };
+    if (samePosition(from, goal)) return { direction: null, remaining: 0, ...(timing ? { directions: [], cost: 0 } : {}) };
+    /* Folga de parede: quantas das quatro laterais sao parede CONFIRMADA
+     * (`-1`, vista e nao caminhavel). Usada como desempate leve no modo
+     * temporal. Desconhecido/livre nao conta. */
+    const wallSides = (x, y, z) => {
+      let walls = 0;
+      if (classify(map, x + 1, y, z) === -1) walls += 1;
+      if (classify(map, x - 1, y, z) === -1) walls += 1;
+      if (classify(map, x, y + 1, z) === -1) walls += 1;
+      if (classify(map, x, y - 1, z) === -1) walls += 1;
+      return walls;
+    };
     const heuristic = (x, y) => {
       if (!timing) return octile(x, y, goal.x, goal.y);
       const dx = Math.abs(x - goal.x), dy = Math.abs(y - goal.y);
@@ -148,10 +163,11 @@ function createPathPlanner(options = {}) {
     const startKey = stateKey(from.x, from.y, null);
     const open = new Heap(useTurnTie ? heapLessTurns : heapLessDefault);
     const gScore = new Map([[startKey, 0]]);
+    const bestHug = new Map([[startKey, 0]]);
     const bestTurns = new Map([[startKey, 0]]);
     const came = new Map();
     const closed = new Set();
-    open.push({ x: from.x, y: from.y, f: heuristic(from.x, from.y), g: 0, dir: null, turns: 0 });
+    open.push({ x: from.x, y: from.y, f: heuristic(from.x, from.y), g: 0, dir: null, turns: 0, hug: 0 });
     let nodes = 0;
     let goalKey = null;
 
@@ -184,20 +200,30 @@ function createPathPlanner(options = {}) {
           ? (diagonal ? timing.diagonalStepMs + 1 : timing.cardinalStepMs) * terrainFactor(map.tile({ x, y, z: from.z }))
           : stepCost;
         const weight = duration + (kind === 1 ? (timing?.cardinalStepMs ?? UNKNOWN_PENALTY) : 0);
+        /* Desempate lexicografico por folga de parede: so' no modo cardinal
+         * (useTurnTie) e so' em passo CARDINAL. Nunca soma em `g`, portanto nunca
+         * troca um caminho mais curto por outro mais longo; no modo misto
+         * diagonal preserva exatamente a escolha original do A*. */
         const cost = current.g + weight;
+        const hug = useTurnTie && !diagonal ? current.hug + wallSides(x, y, from.z) : current.hug;
         const turns = useTurnTie && current.dir !== null && current.dir !== dir ? current.turns + 1 : current.turns;
         const prevCost = gScore.get(neighborKey) ?? Infinity;
+        const prevHug = bestHug.get(neighborKey) ?? Infinity;
         const prevTurns = bestTurns.get(neighborKey) ?? Infinity;
         if (useTurnTie) {
           if (cost > prevCost + 1e-6) continue;
-          if (Math.abs(cost - prevCost) <= 1e-6 && turns >= prevTurns) continue;
+          if (Math.abs(cost - prevCost) <= 1e-6) {
+            if (hug > prevHug) continue;
+            if (hug === prevHug && turns >= prevTurns) continue;
+          }
         } else if (cost >= prevCost) {
           continue;
         }
         gScore.set(neighborKey, cost);
+        bestHug.set(neighborKey, hug);
         bestTurns.set(neighborKey, turns);
         came.set(neighborKey, { key: currentKey, dir, cost: weight });
-        open.push({ x, y, f: cost + heuristic(x, y), g: cost, dir, turns });
+        open.push({ x, y, f: cost + heuristic(x, y), g: cost, dir, turns, hug });
       }
     }
     if (goalKey === null) return null;
@@ -243,8 +269,9 @@ function createPathPlanner(options = {}) {
         }
       }
     }
-    return { direction: dirs[0], remaining: costs.slice(1).reduce((total, cost) => total + cost, 0),
-      ...(timing ? { directions: dirs } : {}) };
+    const remaining = costs.slice(1).reduce((total, cost) => total + cost, 0);
+    const totalCost = (costs[0] ?? 0) + remaining;
+    return { direction: dirs[0], remaining, ...(timing ? { directions: dirs, cost: totalCost } : {}) };
   }
 
   function planTimed(from, to, timing, blockedTiles = []) {

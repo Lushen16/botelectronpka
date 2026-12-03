@@ -50,7 +50,7 @@ if not defined SHELL_SESSION (
 echo [i] Abrindo a interface...
 echo.
 
-set "PKA_LOG=%TEMP%\pka-app-launch.log"
+set "PKA_LOG=%TEMP%\pka-app-launch-%RANDOM%-%RANDOM%.log"
 "%~dp0runtime\electron-v44.7.2\electron.exe" "%~dp0reconstruction\app" %PKA_EXTRA_FLAGS% --enable-logging=stderr 2>"%PKA_LOG%"
 set "RC=%ERRORLEVEL%"
 

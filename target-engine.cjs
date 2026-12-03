@@ -49,13 +49,20 @@ function candidateScore(player, creature, rules, maxDistance) {
       || creature.is_owned === true || creature.isOwnPokemon === true
       || (creature.creatureType !== undefined && creature.creatureType !== 1)) return null;
   const name = normalizeName(creature.name);
-  if (!name || name === normalizeName(player.name)) return null;
+  if (name && name === normalizeName(player.name)) return null;
+  const hasWildcard = rules.some(rule => rule.name === '*');
+  const allowNamelessWild = !name && hasWildcard && creature.creatureType === 1 && creature.canAttack === true;
+  if (!name && !allowNamelessWild) return null;
   const distance = distanceBetween(player, creature);
   if (distance > maxDistance) return null;
   let priority = Infinity;
   for (const rule of rules) {
-    if (distance <= rule.range && (rule.name === name || rule.name === '*'
-        || (rule.name.endsWith('*') && name.startsWith(rule.name.slice(0, -1))))) {
+    if (distance > rule.range) continue;
+    const matches = rule.name === '*'
+      || (name && (rule.name === name
+        || (rule.name.endsWith('*') && name.startsWith(rule.name.slice(0, -1)))
+        || (rule.name.startsWith('*') && name.endsWith(rule.name.slice(1)))));
+    if (matches) {
       priority = Math.min(priority, rule.priority);
     }
   }

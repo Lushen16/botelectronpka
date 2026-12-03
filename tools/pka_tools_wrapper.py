@@ -24,7 +24,7 @@ sys.path.insert(0, str(TOOLS))
 try:
     import scan_creatures as sc
     import pointer_scan_entities as pe
-    from chain_sampler import collect_creatures
+    from chain_sampler import _block_name, collect_creatures
     from tile_items import MAX_TILE_RADIUS, read_tile_items_around
 except Exception as erro:                                  # pragma: no cover
     alvo = Path(os.environ.get('TEMP', '.')) / 'pka-tools-erro.json'
@@ -95,16 +95,7 @@ def _window_title_for_pid(pid):
 
 
 def _resolve_name(read, bloco):
-    raw = bloco[NAME:NAME + 24]
-    inline = raw.split(b'\x00', 1)[0]
-    if inline and all(32 <= b < 127 for b in inline):
-        return inline.decode('utf-8', 'ignore')
-    ptr, ln = struct.unpack_from('<Q', raw, 0)[0], struct.unpack_from('<Q', raw, 8)[0]
-    if 0x10000 < ptr < 0x7ff000000000 and 0 < ln <= 32:
-        heap = read(ptr, int(ln))
-        if heap:
-            return heap.split(b'\x00', 1)[0].decode('utf-8', 'ignore')
-    return ''
+    return _block_name(read, bloco, NAME) or ''
 
 
 def saida(caminho, dados):

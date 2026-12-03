@@ -281,3 +281,56 @@ test('A* temporal em modo cardinal evita escadinha zigue-zague e minimiza trocas
   }
   assert.equal(trocas, 1, 'caminho cardinal em area livre deve ter 1 troca de direcao, nao escadinha: ' + plano.directions);
 });
+
+
+/* ---------------------------------------------------------------------------
+ * Frente DeepSeek — folga de parede: em EMPATE de custo, prefere o trajeto
+ * mais aberto (nao encostado em parede) sem alongar o caminho.
+ * --------------------------------------------------------------------------- */
+test('A* temporal prefere trajeto aberto em empate de custo (sem alongar)', () => {
+  const free = { seen: true, walkable: true, speed: 10 };
+  const wall = { seen: true, walkable: false };
+  const walls = new Set(['11,10', '12,11', '14,12', '14,8']);
+  const map = { tile: p => walls.has(p.x + ',' + p.y) ? wall : free };
+  const planner = plannerFor(map);
+  const timing = { cardinalStepMs: 400, diagonalStepMs: 2000, knownOnly: true };
+  const plano = planner.planTimed(pos(10, 10), pos(14, 10), timing);
+
+  const delta = { 0: [0, -1], 1: [1, 0], 2: [0, 1], 3: [-1, 0],
+    4: [1, -1], 5: [1, 1], 6: [-1, 1], 7: [-1, -1] };
+  let cx = 10, cy = 10, hug = 0;
+  const cells = [[cx, cy]];
+  for (const d of plano.directions) {
+    cx += delta[d][0]; cy += delta[d][1]; cells.push([cx, cy]);
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      if (walls.has((cx + dx) + ',' + (cy + dy))) hug += 1;
+    }
+  }
+  assert.deepEqual([cx, cy], [14, 10], 'deve chegar ao destino');
+  assert.equal(plano.directions.length, 6, 'nao pode alongar o caminho mais curto (6 passos)');
+  /* Dois trajetos de 6 passos: o aberto encosta em 1 parede (folga), o colado em
+   * 2. A folga de parede deve escolher o de menor contato (hug==1, rota 011121);
+   * sem a folga o baseline escolhe 011112 com hug==2. */
+  assert.ok(hug <= 1, 'deve preferir o trajeto mais aberto no empate: contato=' + hug
+    + ' cells=' + cells.map(c => c.join(',')).join(' '));
+  assert.deepEqual(plano.directions, [0, 1, 1, 1, 2, 1],
+    'rota aberta esperada (011121); a rota colada (011112) encosta em 2 paredes');
+});
+
+
+test('A* temporal com folga de parede nunca alonga corredor longo (800 passos, nao 802)', () => {
+  /* Reproducao do Achado 4: corredor livre x=10..810, y=10..12 com paredes
+   * externas. Desempate lexicografico garante exatamente 800 passos. */
+  const free = { seen: true, walkable: true, speed: 10 };
+  const wall = { seen: true, walkable: false };
+  const map = {
+    tile: p => (p.x >= 10 && p.x <= 810 && p.y >= 10 && p.y <= 12) ? free : wall,
+  };
+  const planner = plannerFor(map);
+  const plano = planner.planTimed(pos(10, 10), pos(810, 10), {
+    cardinalStepMs: 220, diagonalStepMs: 500, knownOnly: true,
+  });
+  assert.ok(plano?.directions, 'deve encontrar rota no corredor');
+  assert.equal(plano.directions.length, 800,
+    'folga de parede nao pode alongar caminho de 800 passos: obteve ' + plano.directions.length);
+});

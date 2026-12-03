@@ -22,9 +22,25 @@ CREATURE_TYPE = 0x176
 
 
 def _block_name(read, blk, offset):
-    raw = blk[offset:offset + 24]
-    inline = raw.split(b'\x00', 1)[0]
-    if inline and all(32 <= b < 127 for b in inline):
+    raw = blk[offset:offset + 32]
+    if len(raw) >= 32:
+        length, cap = struct.unpack_from('<QQ', raw, 0x10)
+        if length == 0 and 15 <= cap <= 4096:
+            return None
+        if 0 < length <= 64 and length <= cap <= 4096:
+            if cap >= 16:
+                pointer = struct.unpack_from('<Q', raw, 0)[0]
+                if not (0x10000 < pointer < 0x7ff000000000):
+                    return None
+                heap = read(pointer, int(length))
+                if not heap:
+                    return None
+                text = heap.split(b'\x00', 1)[0].decode('utf-8', 'ignore')
+                return text if text and all(ch.isprintable() for ch in text) else None
+            text = raw[:int(length)].split(b'\x00', 1)[0].decode('utf-8', 'ignore')
+            return text if text and all(ch.isprintable() for ch in text) else None
+    inline = raw[:16].split(b'\x00', 1)[0]
+    if inline and len(inline) <= 15 and all(32 <= b < 127 for b in inline):
         return inline.decode('utf-8', 'ignore')
     pointer, length = struct.unpack_from('<Q', raw, 0)[0], struct.unpack_from('<Q', raw, 8)[0]
     if not (0x10000 < pointer < 0x7ff000000000):
@@ -34,12 +50,12 @@ def _block_name(read, blk, offset):
         if not heap:
             return None
         text = heap.split(b'\x00', 1)[0].decode('utf-8', 'ignore')
-        return text or None
+        return text if text and all(ch.isprintable() for ch in text) else None
     heap = read(pointer, int(length))
     if not heap:
         return None
     text = heap.split(b'\x00', 1)[0].decode('utf-8', 'ignore')
-    return text or None
+    return text if text and all(ch.isprintable() for ch in text) else None
 
 
 def read_creature(read, va):
@@ -51,13 +67,16 @@ def read_creature(read, va):
         return None
     iv = struct.unpack_from('<I', blk, CREATURE_ID)[0]
     hp_byte = blk[CREATURE_HP]
+    ctype = blk[CREATURE_TYPE]
+    hp = hp_byte if hp_byte <= 100 else None
     return {
         'id': iv,
         'name': _block_name(read, blk, CREATURE_NAME),
         'pos': {'x': x, 'y': y, 'z': z},
-        'type': blk[CREATURE_TYPE],
-        'healthPercent': hp_byte if hp_byte <= 100 else None,
-        'canAttack': blk[CREATURE_CANATTACK] != 0,
+        'type': ctype,
+        'healthPercent': hp,
+        'canAttack': (ctype == 1 and (hp is None or hp > 0)),
+        'ownPokemon': (ctype == 3),
         'struct_va': hex(va),
     }
 

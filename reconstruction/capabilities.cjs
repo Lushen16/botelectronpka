@@ -172,6 +172,14 @@ function _mode(config) {
   return normalizeLuring(config).mode;
 }
 
+/* Modo de telemetria efetivo. Em `chain` o acompanhamento do Pokemon usa o
+ * controle do Walker/posicao do proprio Pokemon, NAO o comando nativo `chase`
+ * (que a DLL nao implementa). Ver o requisito `dynamic-lure` abaixo. */
+function _telemetryMode(config) {
+  return config?.telemetry?.source === 'chain' || config?.telemetry?.mode === 'chain'
+    ? 'chain' : null;
+}
+
 function comboRequirement(combo) {
   if (combo?.enabled !== true) return null;
   const native = combo.useNativeSequence === true;
@@ -244,8 +252,14 @@ function requirementsFor(modules = [], config = {}) {
       push('target', 'autoRevive', ['hotkey']);
     }
 
-    /* dynamic lure emite `chase 0/1`. Sem a capacidade o regroup nao existe. */
-    if (_mode(config) === 'dynamic') push('target', 'dynamic-lure', ['chase']);
+    /* dynamic lure emite `chase 0/1`. Sem a capacidade o regroup nao existe.
+     * EXCECAO `chain`: o acompanhamento usa o controle do Walker/posicao do
+     * Pokemon do proprio runtime (frame-automation), nao o comando nativo
+     * `chase` (que a DLL devolve STATUS_UNSUPPORTED). Preserva a exigencia
+     * original nos modos `rpm`/`native`. */
+    if (_mode(config) === 'dynamic' && _telemetryMode(config) !== 'chain') {
+      push('target', 'dynamic-lure', ['chase']);
+    }
   }
 
   if (active.has('walker')) {

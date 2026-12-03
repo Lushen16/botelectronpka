@@ -11,6 +11,17 @@ from ctypes import wintypes
 from types import SimpleNamespace
 
 
+class WINDOWPLACEMENT(ctypes.Structure):
+    _fields_ = [
+        ('length', wintypes.UINT),
+        ('flags', wintypes.UINT),
+        ('showCmd', wintypes.UINT),
+        ('ptMinPosition', wintypes.POINT),
+        ('ptMaxPosition', wintypes.POINT),
+        ('rcNormalPosition', wintypes.RECT),
+    ]
+
+
 class DispatchError(ValueError):
     def __init__(self, message, result):
         super().__init__(message)
@@ -28,9 +39,11 @@ def configure_user(user):
         'GetWindow': ([wintypes.HWND, wintypes.UINT], wintypes.HWND),
         'GetForegroundWindow': ([], wintypes.HWND),
         'GetClientRect': ([wintypes.HWND, ctypes.POINTER(wintypes.RECT)], wintypes.BOOL),
+        'GetWindowPlacement': ([wintypes.HWND, ctypes.POINTER(WINDOWPLACEMENT)], wintypes.BOOL),
         'GetWindowRect': ([wintypes.HWND, ctypes.POINTER(wintypes.RECT)], wintypes.BOOL),
         'GetWindowTextW': ([wintypes.HWND, wintypes.LPWSTR, ctypes.c_int], ctypes.c_int),
         'MapVirtualKeyW': ([wintypes.UINT, wintypes.UINT], wintypes.UINT),
+        'VkKeyScanW': ([wintypes.WCHAR], wintypes.SHORT),
         'PostMessageW': ([wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM], wintypes.BOOL),
         'OpenWindowStationW': ([wintypes.LPCWSTR, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE),
         'SetProcessWindowStation': ([wintypes.HANDLE], wintypes.BOOL),
@@ -119,7 +132,7 @@ def window_details(user, hwnd, pid):
     width, height = rect.right - rect.left, rect.bottom - rect.top
     if 0 < width <= 32767 and 0 < height <= 32767:
         return title.value, width, height
-    if hasattr(user, 'IsIconic') and user.IsIconic(hwnd):
+    if _is_window_minimized(user, hwnd):
         # Janela minimizada: o Win32 devolve 0x0 no client rect mesmo com o
         # cliente vivo. Foco e visibilidade nunca foram pre-requisito para
         # `PostMessageW` (ver AGENTS.md); minimizar tambem nao e'. Aceita 0x0
@@ -236,9 +249,55 @@ HOLD_MAX_MS = 6500
 DEFAULT_REPEAT_MS = 45
 
 
+def _is_win32_bool(value):
+    return isinstance(value, (bool, int))
+
+
+def _is_window_minimized(user, hwnd):
+    iconic = user.IsIconic(hwnd) if hasattr(user, 'IsIconic') else False
+    if _is_win32_bool(iconic) and iconic:
+        return True
+    if hasattr(user, 'GetWindowPlacement'):
+        wp = WINDOWPLACEMENT()
+        wp.length = ctypes.sizeof(WINDOWPLACEMENT)
+        try:
+            ok = user.GetWindowPlacement(hwnd, ctypes.byref(wp))
+            if _is_win32_bool(ok) and ok and wp.showCmd == 2:
+                return True
+        except Exception:
+            pass
+    if hasattr(user, 'IsWindowVisible'):
+        try:
+            vis = user.IsWindowVisible(hwnd)
+            if _is_win32_bool(vis) and not vis:
+                return True
+        except Exception:
+            pass
+    if hasattr(user, 'GetWindowRect'):
+        wrect = wintypes.RECT()
+        try:
+            ok = user.GetWindowRect(hwnd, ctypes.byref(wrect))
+            if (_is_win32_bool(ok) and ok
+                    and isinstance(wrect.left, int) and isinstance(wrect.top, int)
+                    and wrect.left <= -30000 and wrect.top <= -30000):
+                return True
+        except Exception:
+            pass
+    return False
+
+
 def window_state_fields(user, hwnd):
-    minimized = bool(hasattr(user, 'IsIconic') and user.IsIconic(hwnd))
-    focused = bool(hasattr(user, 'GetForegroundWindow') and user.GetForegroundWindow() == hwnd)
+    minimized = _is_window_minimized(user, hwnd)
+    if not minimized and hasattr(user, 'GetClientRect'):
+        rect = wintypes.RECT()
+        try:
+            ok = user.GetClientRect(hwnd, ctypes.byref(rect))
+            if _is_win32_bool(ok) and ok and (rect.right - rect.left <= 0 or rect.bottom - rect.top <= 0):
+                minimized = True
+        except Exception:
+            pass
+    fg = user.GetForegroundWindow() if hasattr(user, 'GetForegroundWindow') else None
+    focused = bool(_is_win32_bool(fg) and fg == hwnd)
     state = 'minimized' if minimized else ('focused' if focused else 'background')
     return {'minimized': minimized, 'focused': focused, 'windowState': state}
 
@@ -309,12 +368,8 @@ def send_tap(user, hwnd, messages, result, pointer=None, validate=None):
     return result
 
 
-def click_client(user, hwnd, x, y, result, validate=None):
-    """Clique esquerdo em coordenada de CLIENTE (nao de tela).
-
-    WM_LBUTTONDOWN/UP com lParam = x | (y << 16), valido dentro de
-    GetClientRect. Verifica HWND/PID antes e depois, como as teclas.
-    """
+def _mouse_click_client(user, hwnd, x, y, result, down_msg, down_flag, up_msg, validate=None):
+    """Envia clique em coordenada de CLIENTE (WM_MOUSEMOVE + down/up)."""
     rect = wintypes.RECT()
     if not user.GetClientRect(hwnd, ctypes.byref(rect)):
         raise ValueError('GetClientRect falhou.')
@@ -328,39 +383,29 @@ def click_client(user, hwnd, x, y, result, validate=None):
             validate()
         post_checked(user, hwnd, (0x0200, 0, lparam), result, 'pointerEventsSent')   # WM_MOUSEMOVE
         time.sleep(0.02)
-        post_checked(user, hwnd, (0x0201, 0x0001, lparam), result, 'pointerEventsSent')  # LBUTTONDOWN
+        post_checked(user, hwnd, (down_msg, down_flag, lparam), result, 'pointerEventsSent')
         time.sleep(0.04)
-        post_checked(user, hwnd, (0x0202, 0, lparam), result, 'pointerEventsSent')    # LBUTTONUP
+        post_checked(user, hwnd, (up_msg, 0, lparam), result, 'pointerEventsSent')
     except Exception as error:
         result.update(success=False, error=str(error), errorCode='INPUT_DISPATCH_FAILED', retrySafe=False)
         raise DispatchError(str(error), result) from error
     result['queuedAtMs'] = time.time_ns() // 1000000
     return result
+
+
+def click_client(user, hwnd, x, y, result, validate=None):
+    """Clique esquerdo em coordenada de CLIENTE (nao de tela)."""
+    return _mouse_click_client(user, hwnd, x, y, result, 0x0201, 0x0001, 0x0202, validate=validate)
 
 
 def right_click_client(user, hwnd, x, y, result, validate=None):
     """Clique direito em coordenada de CLIENTE (WM_RBUTTONDOWN/UP) para atacar no OTClient."""
-    rect = wintypes.RECT()
-    if not user.GetClientRect(hwnd, ctypes.byref(rect)):
-        raise ValueError('GetClientRect falhou.')
-    largura = rect.right - rect.left
-    altura = rect.bottom - rect.top
-    if not (0 <= x < largura and 0 <= y < altura):
-        raise ValueError('Coordenada de cliente fora da janela (%dx%d).' % (largura, altura))
-    lparam = (int(y) << 16) | (int(x) & 0xFFFF)
-    try:
-        if validate is not None:
-            validate()
-        post_checked(user, hwnd, (0x0200, 0, lparam), result, 'pointerEventsSent')
-        time.sleep(0.02)
-        post_checked(user, hwnd, (0x0204, 0x0002, lparam), result, 'pointerEventsSent')
-        time.sleep(0.04)
-        post_checked(user, hwnd, (0x0205, 0, lparam), result, 'pointerEventsSent')
-    except Exception as error:
-        result.update(success=False, error=str(error), errorCode='INPUT_DISPATCH_FAILED', retrySafe=False)
-        raise DispatchError(str(error), result) from error
-    result['queuedAtMs'] = time.time_ns() // 1000000
-    return result
+    return _mouse_click_client(user, hwnd, x, y, result, 0x0204, 0x0002, 0x0205, validate=validate)
+
+
+def middle_click_client(user, hwnd, x, y, result, validate=None):
+    """Clique do meio em coordenada de CLIENTE (WM_MBUTTONDOWN/UP) para Order (ACTION_BAR_ORDER) no OTClient."""
+    return _mouse_click_client(user, hwnd, x, y, result, 0x0207, 0x0010, 0x0208, validate=validate)
 
 
 def type_text(user, hwnd, text, result, validate=None):
@@ -435,6 +480,68 @@ def press_hotkey(user, hwnd, spec, result, validate=None):
     return result
 
 
+def resolve_tile_point(hwnd, tile_dx, tile_dy, viewport_file=None, user=None, width=None, height=None):
+    if width is None or height is None:
+        if user is None:
+            user = ctypes.windll.user32
+        rect = wintypes.RECT()
+        if not user.GetClientRect(hwnd, ctypes.byref(rect)):
+            raise ValueError('Nao foi possivel obter client rect para resolver tile.')
+        cw = rect.right - rect.left
+        ch = rect.bottom - rect.top
+    else:
+        cw = int(width)
+        ch = int(height)
+
+    if viewport_file and os.path.isfile(viewport_file):
+        try:
+            with open(viewport_file, 'r', encoding='utf-8-sig') as fh:
+                data = json.load(fh)
+            vp = data.get('viewport') if isinstance(data, dict) else None
+            if isinstance(vp, dict):
+                vp_w = float(vp['width'])
+                vp_h = float(vp['height'])
+                cx = float(vp['centerX'])
+                cy = float(vp['centerY'])
+                tile_sz = float(vp['tileSize'])
+                if vp_w > 0 and vp_h > 0 and tile_sz > 0:
+                    scale_x = cw / vp_w if cw != vp_w else 1.0
+                    scale_y = ch / vp_h if ch != vp_h else 1.0
+                    tx = int(round(cx * scale_x + tile_dx * (tile_sz * scale_x)))
+                    ty = int(round(cy * scale_y + tile_dy * (tile_sz * scale_y)))
+                    return tx, ty
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+
+    return (cw // 2) + tile_dx * 32, (ch // 2) + tile_dy * 32
+
+
+def is_tile_point_in_map(tx, ty, cw, ch, viewport_file=None):
+    if not (0 <= tx < cw and 0 <= ty < ch):
+        return False
+    if viewport_file and os.path.isfile(viewport_file):
+        try:
+            with open(viewport_file, 'r', encoding='utf-8-sig') as fh:
+                data = json.load(fh)
+            vp = data.get('viewport') if isinstance(data, dict) else None
+            bounds = vp.get('map') if isinstance(vp, dict) else None
+            if isinstance(bounds, dict):
+                vp_w = float(vp['width'])
+                vp_h = float(vp['height'])
+                left = float(bounds['left'])
+                top = float(bounds['top'])
+                right = float(bounds['right'])
+                bottom = float(bounds['bottom'])
+                if vp_w > 0 and vp_h > 0 and right > left and bottom > top:
+                    scale_x = cw / vp_w if cw != vp_w else 1.0
+                    scale_y = ch / vp_h if ch != vp_h else 1.0
+                    return (left * scale_x <= tx <= right * scale_x
+                            and top * scale_y <= ty <= bottom * scale_y)
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+    return True
+
+
 def dispatch(args, windows=None):
     result = {'success': False, 'pid': args.pid, 'eventsSent': 0, 'pointerEventsSent': 0,
               'transport': 'PostMessageW', 'effectVerified': False, 'retrySafe': False}
@@ -457,7 +564,7 @@ def dispatch(args, windows=None):
             result['startedAtMs'] = time.time_ns() // 1000000
             send_tap(user, hwnd, messages, result, validate=validate)
         elif args.release_direction is not None:
-            pairs, extended = movement_keys(args.release_direction)
+            pairs, extended = movement_keys(args.release_direction, user)
             for vk, scan in reversed(pairs):
                 post_checked(user, hwnd, key_messages(vk, scan, extended)[1], result, 'eventsSent')
         elif args.click is not None:
@@ -468,8 +575,17 @@ def dispatch(args, windows=None):
             result['click'] = {'x': args.click[0], 'y': args.click[1]}
             click_client(user, hwnd, args.click[0], args.click[1], result, validate=validate)
         elif args.click_tile is not None:
-            tx = (width // 2) + args.click_tile[0] * 32
-            ty = (height // 2) + args.click_tile[1] * 32
+            if state_fields.get('minimized'):
+                raise ValueError('Janela minimizada; nao e possivel clicar em tile.')
+            vp_file = getattr(args, 'viewport_file', None)
+            tx, ty = resolve_tile_point(
+                hwnd, args.click_tile[0], args.click_tile[1],
+                viewport_file=vp_file,
+                user=user, width=width, height=height,
+            )
+            if not is_tile_point_in_map(tx, ty, width, height, viewport_file=vp_file):
+                result['outOfViewport'] = True
+                raise ValueError('Tile fora da area visivel do mapa.')
             def validate():
                 if window_details(user, hwnd, args.pid) != (title, width, height):
                     raise ValueError('Janela mudou antes do envio.')
@@ -477,14 +593,41 @@ def dispatch(args, windows=None):
             result['click'] = {'x': tx, 'y': ty, 'dx': args.click_tile[0], 'dy': args.click_tile[1]}
             click_client(user, hwnd, tx, ty, result, validate=validate)
         elif args.attack_tile is not None:
-            tx = (width // 2) + args.attack_tile[0] * 32
-            ty = (height // 2) + args.attack_tile[1] * 32
+            if state_fields.get('minimized'):
+                raise ValueError('Janela minimizada; nao e possivel clicar em tile.')
+            vp_file = getattr(args, 'viewport_file', None)
+            tx, ty = resolve_tile_point(
+                hwnd, args.attack_tile[0], args.attack_tile[1],
+                viewport_file=vp_file,
+                user=user, width=width, height=height,
+            )
+            if not is_tile_point_in_map(tx, ty, width, height, viewport_file=vp_file):
+                result['outOfViewport'] = True
+                raise ValueError('Tile fora da area visivel do mapa.')
             def validate():
                 if window_details(user, hwnd, args.pid) != (title, width, height):
                     raise ValueError('Janela mudou antes do envio.')
             result['startedAtMs'] = time.time_ns() // 1000000
             result['click'] = {'x': tx, 'y': ty, 'dx': args.attack_tile[0], 'dy': args.attack_tile[1]}
             right_click_client(user, hwnd, tx, ty, result, validate=validate)
+        elif getattr(args, 'order_tile', None) is not None:
+            if state_fields.get('minimized'):
+                raise ValueError('Janela minimizada; nao e possivel enviar order em tile.')
+            vp_file = getattr(args, 'viewport_file', None)
+            tx, ty = resolve_tile_point(
+                hwnd, args.order_tile[0], args.order_tile[1],
+                viewport_file=vp_file,
+                user=user, width=width, height=height,
+            )
+            if not is_tile_point_in_map(tx, ty, width, height, viewport_file=vp_file):
+                result['outOfViewport'] = True
+                raise ValueError('Tile fora da area visivel do mapa.')
+            def validate():
+                if window_details(user, hwnd, args.pid) != (title, width, height):
+                    raise ValueError('Janela mudou antes do envio.')
+            result['startedAtMs'] = time.time_ns() // 1000000
+            result['click'] = {'x': tx, 'y': ty, 'dx': args.order_tile[0], 'dy': args.order_tile[1]}
+            middle_click_client(user, hwnd, tx, ty, result, validate=validate)
         elif args.talk is not None:
             def validate():
                 if window_details(user, hwnd, args.pid) != (title, width, height):
@@ -532,6 +675,9 @@ class HeldArrow:
         self.user, self.kernel, self.callback = windows
         self.lock = threading.RLock()
         self.held = None          # (hwnd, direction, [(vk, down, up), ...])
+        self.held_window_state = None
+        self.last_window_state = None
+        self.pending_state_change = False
         self.timer = None         # vencimento do hold
         self.repeat_timer = None  # auto-repeat do teclado
         self.repeat_ms = repeat_ms or DEFAULT_REPEAT_MS
@@ -564,11 +710,20 @@ class HeldArrow:
                 self.repeat_timer.cancel()
                 self.repeat_timer = None
             if self.held is None:
+                self.held_window_state = None
                 return
             hwnd, _direction, specs = self.held
             self.held = None
+            self.held_window_state = None
             self._release_keys(hwnd, specs, result if result is not None
                                else {'pid': self.pid, 'eventsSent': 0})
+
+    def _cancel_timers(self):
+        for attr in ('timer', 'repeat_timer'):
+            timer = getattr(self, attr)
+            if timer is not None:
+                timer.cancel()
+                setattr(self, attr, None)
 
     def _repeat(self, timer):
         with self.lock:
@@ -579,9 +734,27 @@ class HeldArrow:
             try:
                 if hasattr(self.user, 'IsWindow') and not self.user.IsWindow(hwnd):
                     raise ValueError('Janela do cliente invalida.')
-                for _vk, down, _up in specs:
-                    post_checked(self.user, hwnd, (down[0], down[1], down[2] | 0x40000000),
-                                 result, 'eventsSent')
+                cur_fields = window_state_fields(self.user, hwnd)
+                cur_state = cur_fields['windowState']
+                if cur_fields['minimized']:
+                    if ((self.held_window_state is not None and cur_state != self.held_window_state)
+                            or (self.last_window_state is not None and cur_state != self.last_window_state)):
+                        self.pending_state_change = True
+                    self.held_window_state = cur_state
+                    self.last_window_state = cur_state
+                    self.repeat_timer = None
+                    return
+                if self.held_window_state is not None and cur_state != self.held_window_state:
+                    self.pending_state_change = True
+                    self._release_keys(hwnd, specs, result)
+                    for _vk, down, _up in specs:
+                        post_checked(self.user, hwnd, down, result, 'eventsSent')
+                else:
+                    for _vk, down, _up in specs:
+                        post_checked(self.user, hwnd, (down[0], down[1], down[2] | 0x40000000),
+                                     result, 'eventsSent')
+                self.held_window_state = cur_state
+                self.last_window_state = cur_state
             except ValueError:
                 self.release(result)
                 return
@@ -593,6 +766,7 @@ class HeldArrow:
     def press(self, direction, hold_ms, repeat_ms=None):
         result = {'pid': self.pid, 'eventsSent': 0, 'success': False, 'transport': 'PostMessageW'}
         with self.lock:
+            self._cancel_timers()
             pressed_specs = []
             target_hwnd = None
             try:
@@ -600,19 +774,30 @@ class HeldArrow:
                 hwnd = find_window(self.user, self.pid, self.callback)
                 target_hwnd = hwnd
                 window_details(self.user, hwnd, self.pid)
-                result.update(window_state_fields(self.user, hwnd))
+                state_fields = window_state_fields(self.user, hwnd)
+                cur_state = state_fields['windowState']
+                state_changed = bool(self.pending_state_change
+                                     or (self.last_window_state is not None and cur_state != self.last_window_state))
+                held_state_changed = (self.held is not None and self.held_window_state is not None
+                                      and cur_state != self.held_window_state)
+                result.update(state_fields)
+                result['windowStateChanged'] = state_changed
                 specs = self._specs(direction)
                 manter = set()
                 if self.held is not None and self.held[0] == hwnd:
-                    # Numa curva (leste -> sul) ou diagonal -> cardinal, solta
-                    # SÓ a tecla que não continua: a comum fica afundada e o
-                    # corpo não para no meio da troca.
-                    manter = {spec[0] for spec in specs} & {spec[0] for spec in self.held[2]}
-                    soltar = [spec for spec in self.held[2] if spec[0] not in manter]
-                    if soltar:
-                        self._release_keys(hwnd, soltar, result)
-                    pressed_specs = [spec for spec in self.held[2] if spec[0] in manter]
-                    self.held = None
+                    if held_state_changed:
+                        self._release_keys(hwnd, self.held[2], result)
+                        self.held = None
+                    else:
+                        # Numa curva (leste -> sul) ou diagonal -> cardinal, solta
+                        # SÓ a tecla que não continua: a comum fica afundada e o
+                        # corpo não para no meio da troca.
+                        manter = {spec[0] for spec in specs} & {spec[0] for spec in self.held[2]}
+                        soltar = [spec for spec in self.held[2] if spec[0] not in manter]
+                        if soltar:
+                            self._release_keys(hwnd, soltar, result)
+                        pressed_specs = [spec for spec in self.held[2] if spec[0] in manter]
+                        self.held = None
                 elif self.held is not None:
                     self.release(result)
                 result['startedAtMs'] = time.time_ns() // 1000000
@@ -626,22 +811,20 @@ class HeldArrow:
                     post_checked(self.user, hwnd, spec[1], result, 'eventsSent')
                     pressed_specs.append(spec)
                 self.held = (hwnd, direction, specs)
+                self.held_window_state = cur_state
+                self.last_window_state = cur_state
                 self.repeat_ms = (repeat_ms or DEFAULT_REPEAT_MS) if repeat_ms is not None else self.repeat_ms
-                for attr in ('timer', 'repeat_timer'):
-                    timer = getattr(self, attr)
-                    if timer is not None:
-                        timer.cancel()
-                        setattr(self, attr, None)
                 timer = threading.Timer(hold_ms / 1000, lambda: self.expire(timer))
                 timer.daemon = True
                 self.timer = timer
                 timer.start()
-                if self.repeat_ms:
+                if self.repeat_ms and not state_fields['minimized']:
                     repeat = threading.Timer(self.repeat_ms / 1000, lambda: self._repeat(repeat))
                     repeat.daemon = True
                     self.repeat_timer = repeat
                     repeat.start()
                 result.update(success=True, heldDirection=direction, queuedAtMs=time.time_ns() // 1000000)
+                self.pending_state_change = False
             except Exception as error:
                 if target_hwnd is not None and pressed_specs and self.held is None:
                     self._release_keys(target_hwnd, pressed_specs, result)
@@ -677,6 +860,20 @@ def serve(pid):
                 if request.get('release') is True:
                     result = {'success': True, 'heldDirection': None, 'pid': pid, 'eventsSent': 0}
                     arrow.release(result)
+                elif request.get('orderTile') is not None:
+                    coords = request['orderTile']
+                    if (not isinstance(coords, list) or len(coords) != 2
+                            or type(coords[0]) is not int or type(coords[1]) is not int):
+                        raise ValueError('Coordenadas de orderTile invalidas.')
+                    vp_file = request.get('viewportFile')
+                    if vp_file is not None and not isinstance(vp_file, str):
+                        raise ValueError('viewportFile invalido.')
+                    result = dispatch(SimpleNamespace(
+                        pid=pid, direction=None, release_direction=None, probe=False, focus=False,
+                        click=None, click_tile=None, attack_tile=None, order_tile=coords,
+                        viewport_file=vp_file, talk=None, potion=None, daemon=False,
+                    ), windows)
+                    result['heldDirection'] = arrow.held[1] if arrow.held else None
                 else:
                     direction = request['direction']
                     hold_ms = request.get('holdMs', 0)
@@ -709,6 +906,8 @@ def main():
     operation.add_argument('--click', nargs=2, type=int, metavar=('X', 'Y'))
     operation.add_argument('--click-tile', nargs=2, type=int, metavar=('DX', 'DY'))
     operation.add_argument('--attack-tile', nargs=2, type=int, metavar=('DX', 'DY'))
+    operation.add_argument('--order-tile', nargs=2, type=int, metavar=('DX', 'DY'))
+    parser.add_argument('--viewport-file')
     operation.add_argument('--talk')
     operation.add_argument('--potion')
     operation.add_argument('--daemon', action='store_true')

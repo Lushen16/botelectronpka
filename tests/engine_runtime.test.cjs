@@ -890,11 +890,90 @@ test('a stale stop promise does not overwrite the new episode record', async () 
   item.runtime.beginStopEpisode();
   assert.notEqual(item.runtime.stopEpoch, oldEpoch);
 
-  /* A promessa antiga resolve DEPOIS. Nao pode escrever no episodio novo. */
+  // A promessa antiga resolve DEPOIS. Nao pode escrever no episodio novo.
   releaseFirst(true);
   const stale = await inFlight;
   assert.equal(stale.stop, 'acked', 'a tentativa antiga terminou como acked');
   assert.equal(item.runtime.stopOutcome, null,
     'promessa antiga nao escreve no registro do episodio novo');
   assert.equal(item.runtime.state.interrupt, null);
+});
+
+test('runFrameTick reancora autoRevive.interval apos latencia real de attack + combo (nao dispara revive antes do tempo)', async context => {
+  let timestamp = 0;
+  const dispatched = [];
+  let session = {
+    pid: 10,
+    online: true,
+    ageMs: 0,
+    runtimeReady: true,
+    telemetry: {
+      schema: 2, mode: 'chain', intervalMs: 5000, nativeVerified: true, pulseVersion: 3, seq: 1, tick: 1,
+      playerId: 1, player: { id: 1, name: 'Ash', pos: { x: 100, y: 100, z: 7 } },
+      position: { x: 100, y: 100, z: 7 }, playerName: 'Ash', healthPercent: 100,
+      pokemonName: 'Diglett', activeSlot: 1,
+      creaturesAvailable: true,
+      ownPokemon: { id: 8, name: 'Diglett', type: 3, ownPokemon: true, healthPercent: 90, pos: { x: 101, y: 100, z: 7 } },
+      creatures: [
+        { id: 8, name: 'Diglett', type: 3, ownPokemon: true, healthPercent: 90, pos: { x: 101, y: 100, z: 7 } },
+        { id: 12, name: 'Electabuzz', type: 1, healthPercent: 100, canAttack: true, pos: { x: 102, y: 100, z: 7 } },
+      ],
+    },
+  };
+  const adapter = Object.assign(new EventEmitter(), {
+    supportedCommands: ['walk', 'stop', 'attack', 'talk', 'combo', 'potion', 'hotkey', 'order'],
+    capabilities: () => require('../reconstruction/capabilities.cjs').parseDeclaration({
+      contract: 'pka-capabilities', version: 1, server: 'chain-keyboard-fixture',
+      commands: ['walk', 'stop', 'attack', 'talk', 'combo', 'potion', 'hotkey', 'order'],
+    }),
+    getSnapshot: () => structuredClone(session),
+    command: async (name, parameter) => {
+      if (name === 'attack') timestamp += 80;
+      else if (name === 'potion' && parameter === 'c') timestamp += 60;
+      dispatched.push({ name, parameter, at: timestamp });
+      return { delivered: true, status: 0 };
+    },
+    pauseWalker: async () => true,
+    releaseWalk: async () => true,
+    close: async () => {},
+  });
+  const runtime = new EngineRuntime({
+    automatic: false,
+    now: () => timestamp,
+    openAdapter: async () => adapter,
+  });
+  context.after(() => runtime.close());
+
+  const cfg = {
+    ...configuration(),
+    tools: { telemetry: { mode: 'chain', intervalMs: 5000, maxSessionMin: 20, cooldownMin: 5, executableSha256: '', playerName: 'Ash' } },
+    telemetry: { mode: 'chain', intervalMs: 5000, maxSessionMin: 20, cooldownMin: 5, executableSha256: '', playerName: 'Ash' },
+    target: {
+      monsters: [{ name: '*', range: 15, minCount: 1 }],
+      maxDistance: 15,
+      combo: {
+        enabled: true, useNativeSequence: true, nativeHotkey: 'c', lureDelay: 0,
+        bestTileEnabled: false, perfectingLureEnabled: false,
+      },
+      autoRevive: { enabled: true, hotkey: 'f', interval: 1500, waitForPokemon: false },
+    },
+  };
+
+  await runtime.setModules('target', true, 10, cfg);
+  await runtime.tick();
+  assert.deepEqual(
+    dispatched.map(d => [d.name, d.parameter, d.at]),
+    [['attack', { pos: { x: 102, y: 100 } }, 80], ['potion', 'c', 140]],
+  );
+
+  // 1410 ms apos 'c' (t=1550): no codigo antigo teria disparado revive em t=1500; agora respeita 140 + 1500 = 1640
+  timestamp = 1550;
+  await runtime.tick();
+  assert.equal(dispatched.some(d => d.name === 'potion' && d.parameter === 'f'), false,
+    'nao pode disparar revive antes de completar 1500 ms apos o envio real de c');
+
+  timestamp = 1650;
+  await runtime.tick();
+  assert.equal(dispatched.some(d => d.name === 'potion' && d.parameter === 'f'), true,
+    'deve disparar revive apos completar os 1500 ms reais desde o combo');
 });

@@ -94,6 +94,11 @@ const LAYOUTS = Object.freeze({
   }),
   'b2d5c5eafdf1e59a39e6e4f431c51e793e35a47c4c5dda54200f9ada4cc14583': Object.freeze({
     typeOffset: '0x176', label: 'build-2026-12-01', chainRva: '0x3A37BD8',
+    /* Lista de criaturas em .data (std::vector<Creature*>): verificada em 3
+     * amostras passivas a 5 s no PID 10472 com Diglett type=3 estavel em
+     * (956,1406,6), ao lado do player Peganapicaa em (956,1404,6). */
+    creatureChainRva: '0x3a2f940',
+    creatureListKind: 'vector',
     mapTileBlocksRva: '0x3a39080',
     tileVtableRva: '0x2003ce8',
     tileThingsOffset: '0x58',

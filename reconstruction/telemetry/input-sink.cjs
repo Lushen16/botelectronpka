@@ -1,12 +1,17 @@
 ﻿'use strict';
 const { execFile, spawn, spawnSync } = require('node:child_process');
+const fs = require('node:fs');
 const path = require('node:path');
 const { createInterface } = require('node:readline');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 
 function createLiveSink({ pid, python, env = process.env, spawnSyncImpl = spawnSync,
-  execFileImpl = execFile, spawnImpl = spawn, persistent = execFileImpl === execFile, timeoutMs = 4000, now = Date.now } = {}) {
+  execFileImpl = execFile, spawnImpl = spawn, persistent = execFileImpl === execFile, timeoutMs = 4000, now = Date.now, viewportFile } = {}) {
+  const defaultViewportFile = path.join(ROOT, 'local-data', 'keyboard-combat.json');
+  const resolvedViewportFile = viewportFile !== undefined
+    ? viewportFile
+    : (fs.existsSync(defaultViewportFile) ? defaultViewportFile : null);
   if (!Number.isInteger(pid) || pid <= 0) throw TypeError('pid precisa ser inteiro positivo');
   const executable = python || env.PKA_PYTHON || 'python';
   const scriptArgs = args => [path.join(ROOT, 'tools', 'walker_input.py'), '--pid', String(pid), ...args];
@@ -129,6 +134,30 @@ function createLiveSink({ pid, python, env = process.env, spawnSyncImpl = spawnS
     return { success: false, transient: true, error: 'Resposta do worker de movimento não recebida' };
   }
 
+  async function residentOrderTile(dx, dy) {
+    let current;
+    try { current = worker ??= startWorker(); } catch {
+      retryAt = now() + 2000;
+      return undefined;
+    }
+    if (!await current.startup || current.exited) {
+      retryAt = now() + 2000;
+      await stopWorker(current);
+      return undefined;
+    }
+    if (closed) return { success: false, error: 'Transportador encerrado', transient: true };
+    if (walkInFlight || current.pending) return undefined;
+    const reply = await sendWorker(current, {
+      orderTile: [dx, dy],
+      ...(resolvedViewportFile ? { viewportFile: resolvedViewportFile } : {}),
+    });
+    if (reply) return reply;
+    retryAt = now() + 2000;
+    await stopWorker(current);
+    await releasePossibleArrows();
+    return { success: false, transient: true, error: 'Resposta do worker de order não recebida' };
+  }
+
   function decode(outcome, queuedAtMs) {
     if (outcome.error) {
       const timedOut = outcome.error.killed === true || outcome.error.code === 'ETIMEDOUT';
@@ -150,6 +179,8 @@ function createLiveSink({ pid, python, env = process.env, spawnSyncImpl = spawnS
       ...(typeof parsed.minimized === 'boolean' ? { minimized: parsed.minimized } : {}),
       ...(typeof parsed.focused === 'boolean' ? { focused: parsed.focused } : {}),
       ...(typeof parsed.windowState === 'string' ? { windowState: parsed.windowState } : {}),
+      ...(typeof parsed.windowStateChanged === 'boolean' ? { windowStateChanged: parsed.windowStateChanged } : {}),
+      ...(parsed.outOfViewport === true ? { outOfViewport: true } : {}),
       ...(Number.isInteger(parsed.heldDirection) ? { heldDirection: parsed.heldDirection } : {}),
       eventsSent: parsed.eventsSent, pointerEventsSent: parsed.pointerEventsSent };
   }
@@ -259,14 +290,41 @@ function createLiveSink({ pid, python, env = process.env, spawnSyncImpl = spawnS
       if (!Number.isInteger(dx) || !Number.isInteger(dy)) {
         return { accepted: false, queuedAtMs, error: 'delta de tile invalido' };
       }
-      return run(['--click-tile', String(dx), String(dy)]);
+      const args = ['--click-tile', String(dx), String(dy)];
+      if (resolvedViewportFile) args.push('--viewport-file', resolvedViewportFile);
+      return run(args);
     },
     attackTile(dx, dy) {
       const queuedAtMs = Date.now();
       if (!Number.isInteger(dx) || !Number.isInteger(dy)) {
         return { accepted: false, queuedAtMs, error: 'delta de tile invalido' };
       }
-      return run(['--attack-tile', String(dx), String(dy)]);
+      const args = ['--attack-tile', String(dx), String(dy)];
+      if (resolvedViewportFile) args.push('--viewport-file', resolvedViewportFile);
+      return run(args);
+    },
+    orderTile(dx, dy) {
+      const queuedAtMs = Date.now();
+      if (!Number.isInteger(dx) || !Number.isInteger(dy)) {
+        return { accepted: false, queuedAtMs, error: 'delta de tile invalido' };
+      }
+      const args = ['--order-tile', String(dx), String(dy)];
+      if (resolvedViewportFile) args.push('--viewport-file', resolvedViewportFile);
+      return run(args);
+    },
+    async orderTileAsync(dx, dy) {
+      const queuedAtMs = Date.now();
+      if (!Number.isInteger(dx) || !Number.isInteger(dy)) {
+        return { accepted: false, queuedAtMs, error: 'delta de tile invalido' };
+      }
+      if (closed) return { accepted: false, queuedAtMs, error: 'Transportador encerrado', transient: true };
+      if (persistent && !walkInFlight && !worker?.pending && now() >= retryAt) {
+        const reply = await residentOrderTile(dx, dy);
+        if (reply || closed) return inputResult(reply ?? { error: 'Transportador encerrado', transient: true }, queuedAtMs);
+      }
+      const args = ['--order-tile', String(dx), String(dy)];
+      if (resolvedViewportFile) args.push('--viewport-file', resolvedViewportFile);
+      return await runAsync(args, queuedAtMs);
     },
     talk(text) {
       const queuedAtMs = Date.now();
@@ -311,6 +369,11 @@ function createInputSink({ mode = 'replay', outcomes = [], now = Date.now, ...li
       const accepted = Number.isInteger(dx) && Number.isInteger(dy) && decide();
       const result = { accepted, queuedAtMs: now() };
       calls.push({ type: 'attackTile', dx, dy, ...result }); return result;
+    },
+    orderTile(dx, dy) {
+      const accepted = Number.isInteger(dx) && Number.isInteger(dy) && decide();
+      const result = { accepted, queuedAtMs: now() };
+      calls.push({ type: 'orderTile', dx, dy, ...result }); return result;
     },
     talk(text) {
       const accepted = typeof text === 'string' && text.length > 0 && decide();

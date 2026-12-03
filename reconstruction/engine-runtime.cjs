@@ -66,8 +66,8 @@ function normalizeOrders(orders = []) {
 }
 
 class EngineRuntime extends EventEmitter {
-  static replay(config = {}, samples = []) {
-    const frameEngine = createFrameAutomation(config);
+  static replay(config = {}, samples = [], options = {}) {
+    const frameEngine = createFrameAutomation(config, undefined, { mapProvider: options.mapProvider });
     const walkerEngine = createAutomation(config, { now: () => 0 }).walker;
     const outputs = [];
     for (const { now, snapshot } of samples) {
@@ -186,9 +186,72 @@ class EngineRuntime extends EventEmitter {
       : this.paused ? 'Pausado' : !this.last ? 'Aguardando o jogo'
         : this.last.status === 'blocked' ? (this.last.reason === 'capability-missing'
           ? this.last.error : 'Aguardando: ' + this.last.reason) : this.last.status;
-    return { modules: [...this.modules], pid: this.pid, paused: this.paused, phase,
-      phases: {}, status: this.last?.status || 'idle', reason: this.last?.reason || null,
+    const fstate = this.frameAutomation ? this.frameAutomation.state : null;
+    const phases = {};
+    if (fstate && !this.paused) {
+      const st = this.last?.status;
+      if (this.modules.includes('walker')) {
+        const follow = fstate.pokemonFollow;
+        const waypoints = this.config?.walker?.waypoints || [];
+        const total = waypoints.length;
+        const idx = this.automation?.walker?.state?.index ?? 0;
+        const wpNum = Math.min(idx + 1, Math.max(total, 1));
+        const waitingRevive = ['revive-delay', 'revive', 'await-pokemon', 'await-post-revive', 'revive-finished'].includes(st)
+          || Boolean(fstate.revive) || fstate.awaitingPostRevive === true;
+        const inTargetCombat = fstate.fighting === true || fstate.awaitingBestTile === true
+          || ['combat', 'combo', 'attack', 'combo-done', 'best-tile-order', 'best-tile-wait',
+            'waiting-perfect-lure', 'medicine-sent', 'medicine-wait', 'pokestop', 'pokestop-wait'].includes(st);
+        if (follow?.holdWalker === true) {
+          phases.walker = follow.mode === 'dynamic'
+            ? 'Dynamic Lure: aguardando Pokémon'
+            : 'Lure de Acompanhamento: aguardando Pokémon';
+        } else if (waitingRevive) {
+          phases.walker = `Walker: aguardando revive · WP ${wpNum}`;
+        } else if (st === 'healing') {
+          phases.walker = `Walker: aguardando cura · WP ${wpNum}`;
+        } else if (st === 'capture' || st === 'await-capture') {
+          phases.walker = `Walker: aguardando captura · WP ${wpNum}`;
+        } else if (inTargetCombat) {
+          phases.walker = `Walker: aguardando combate do Target · WP ${wpNum}`;
+        } else if (['interrupted', 'player-down', 'session-changed'].includes(st)) {
+          phases.walker = `Walker: aguardando leitura · WP ${wpNum}`;
+        } else {
+          const wpAction = waypoints[idx]?.action || 'walk';
+          phases.walker = total > 0 ? `Walker · WP ${wpNum}/${total} · ${wpAction}` : 'Walker: aguardando rota';
+        }
+      }
+      if (this.modules.includes('target')) {
+        if (['revive-delay', 'revive', 'await-pokemon'].includes(st) || fstate.revive) {
+          phases.target = 'Target: Revive em andamento';
+        } else if (['await-post-revive', 'revive-finished'].includes(st) || fstate.awaitingPostRevive) {
+          phases.target = 'Target: retomando após revive';
+        } else if (this.last?.creaturesAvailable === false || st === 'blind') {
+          phases.target = 'Target: aguardando leitura de criaturas (Blind)';
+        } else if (['best-tile-order', 'best-tile-wait'].includes(st) || fstate.awaitingBestTile) {
+          phases.target = 'Posicionando Pokémon no Best Tile';
+        } else if (st === 'waiting-perfect-lure') {
+          phases.target = 'Target: aguardando Perfect Lure';
+        } else if (st === 'medicine-sent' || st === 'medicine-wait') {
+          phases.target = 'Target: preparando Medicine';
+        } else if (fstate.fighting || ['combo', 'attack', 'combat', 'combo-done'].includes(st)) {
+          phases.target = 'Combo em andamento';
+        } else {
+          phases.target = 'Target: aguardando alvos';
+        }
+      }
+      if (this.modules.includes('healer')) {
+        phases.healer = (st === 'healing' || fstate.healer?.waiting)
+          ? 'Healer: curando Pokémon'
+          : 'Healer: aguardando necessidade de cura';
+      }
+    }
+    return { modules: [...this.modules], pausedModules: this.paused ? [...this.modules] : [], pid: this.pid, paused: this.paused, phase,
+      phases, status: this.last?.status || 'idle', reason: this.last?.reason || null,
       error: this.last?.error || null, missing: this.last?.missing || null,
+      targetId: this.last?.targetId ?? null,
+      wildCount: this.last?.wildCount ?? null,
+      creaturesAvailable: this.last?.creaturesAvailable ?? null,
+      pokemonFollow: fstate?.pokemonFollow ?? null,
       interrupt: this.interruptState,
       /* Registro separado do motivo original: pausa local, ACK do stop e
        * efeito observado sao coisas diferentes. */
@@ -212,7 +275,19 @@ class EngineRuntime extends EventEmitter {
   }
 
   fault(error) {
-    if (this.frameAutomation) this.automation?.walker?.notifySkipped();
+    if (this.frameAutomation) {
+      const walker = this.automation?.walker;
+      if (walker?.chainStepPending) {
+        walker.settleChainStep(false, {
+          error: error?.message,
+          ...(typeof error?.minimized === 'boolean' ? { minimized: error.minimized } : {}),
+          ...(typeof error?.focused === 'boolean' ? { focused: error.focused } : {}),
+          ...(typeof error?.windowState === 'string' ? { windowState: error.windowState } : {}),
+          ...(typeof error?.windowStateChanged === 'boolean' ? { windowStateChanged: error.windowStateChanged } : {}),
+        });
+      }
+      walker?.notifySkipped();
+    }
     this.paused = true;
     this.epoch++;
     this.stopTimer();
@@ -228,6 +303,11 @@ class EngineRuntime extends EventEmitter {
   async setModules(module, enabled, pid, config) {
     if (!MODULES.includes(module) && module !== 'all') throw Error('Modulo sem motor implementado: ' + module);
     if (typeof enabled !== 'boolean') throw Error('Estado do modulo invalido.');
+    /* `prevHadWalker`: o motor WAS ativo antes desta chamada? Usado para
+     * re-selecionar o waypoint mais proximo quando o modulo `walker` acabou de
+     * ser reativado com a mesma config (automacao reaproveitada). */
+    const prevHadWalker = this.modules.includes('walker');
+    const wasPaused = this.paused;
     const next = module === 'all' ? (enabled ? [...CORE_MODULES] : []) : enabled
       ? [...new Set([...this.modules, module])] : this.modules.filter(value => value !== module);
     if (!next.length) {
@@ -260,9 +340,17 @@ class EngineRuntime extends EventEmitter {
         random: config?.walker?.seed != null ? createSeededRandom(config.walker.seed) : undefined });
       this.configSignature = signature;
       this.frameAutomation = config?.telemetry?.mode === 'chain'
-        ? createFrameAutomation(frameConfigFor(this.config, next), next) : null;
+        ? createFrameAutomation(frameConfigFor(this.config, next), next, { mapProvider: this.mapProvider }) : null;
     } else if (config?.telemetry?.mode === 'chain') {
-      this.frameAutomation = createFrameAutomation(frameConfigFor(this.config, next), next);
+      this.frameAutomation = createFrameAutomation(frameConfigFor(this.config, next), next, { mapProvider: this.mapProvider });
+    }
+    /* Mesma config, automacao reaproveitada: se o `walker` acabou de ser
+     * reativado, re-seleciona o waypoint mais proximo (o usuario pode ter
+     * andado manualmente com o modulo desligado). Fora do ramo `chain` para
+     * valer em QUALQUER modo de telemetria que use `EngineRuntime`. */
+    if (!changed && this.automation && next.includes('walker') && !prevHadWalker
+        && this.config?.walker?.startNearestWaypoint === true) {
+      this.automation?.walker?.reselectNearest?.();
     }
     if (!this.adapter) {
       this.connection = new AbortController();
@@ -305,9 +393,9 @@ class EngineRuntime extends EventEmitter {
     this.capabilityBlock = null;
     this.beginStopEpisode();
     this.modules = resolved.modules;
-    this.paused = false;
+    this.paused = !enabled && wasPaused;
     this.last = null;
-    if (this.automatic) {
+    if (this.automatic && !this.paused) {
       this.timer = setInterval(() => { void this.tick(); }, this.intervalMs);
       this.timer.unref?.();
     }
@@ -470,10 +558,17 @@ class EngineRuntime extends EventEmitter {
      * havia movimento/combate entregue, ainda precisamos interromper. */
     const wasActive = !this.paused;
     const pending = this.moving || this.engaged;
-    if (this.frameAutomation) this.automation?.walker?.notifySkipped();
+    if (this.frameAutomation) {
+      this.automation?.walker?.notifySkipped();
+      this.frameAutomation.interrupt?.();
+    }
     this.paused = true;
     this.epoch++;
     this.stopTimer();
+    if (wasActive) this.emit('change', this.state);
+    if (this.inFlight && this.adapter?.releaseWalk && (wasActive || pending)) {
+      void this.adapter.releaseWalk().catch(() => {});
+    }
     await this.inFlight;
     if (this.adapter && (wasActive || pending)) {
       const record = await this.requestStop('pause');
@@ -521,6 +616,12 @@ class EngineRuntime extends EventEmitter {
     this.beginStopEpisode();
     this.paused = false;
     this.last = null;
+    /* Retomada com `startNearestWaypoint`: o usuario pode ter pausado e andado
+     * manualmente. Re-seleciona o waypoint mais proximo em vez de continuar
+     * puxando para o indice antigo. Nao afeta quem tem a opcao desligada. */
+    if (this.modules.includes('walker') && this.config?.walker?.startNearestWaypoint === true) {
+      this.automation?.walker?.reselectNearest?.();
+    }
     if (this.automatic) {
       this.timer = setInterval(() => { void this.tick(); }, this.intervalMs);
       this.timer.unref?.();
@@ -538,6 +639,14 @@ class EngineRuntime extends EventEmitter {
     if (this.creatureSource && this.modules.some(name => name === 'target' || name === 'walker')) {
       snapshot = mergeCreatureSnapshot(snapshot, this.creatureSource(), this.now());
     }
+    /* Superficie de estado de combate/acompanhamento do ultimo tick do motor. */
+    const fstate = this.frameAutomation ? this.frameAutomation.state : null;
+    const last = this.last || {};
+    snapshot = { ...snapshot,
+      targetId: last.targetId ?? snapshot.targetId ?? null,
+      wildCount: last.wildCount ?? null,
+      creaturesAvailable: last.creaturesAvailable ?? snapshot.creaturesAvailable ?? null,
+      pokemonFollow: fstate?.pokemonFollow ?? null };
     return snapshot;
   }
 
@@ -604,7 +713,7 @@ class EngineRuntime extends EventEmitter {
         random: config?.walker?.seed != null ? createSeededRandom(config.walker.seed) : undefined });
       this.configSignature = JSON.stringify(config);
       this.frameAutomation = config && config.telemetry && config.telemetry.mode === 'chain'
-        ? createFrameAutomation(this.config || config || {}) : null;
+        ? createFrameAutomation(this.config || config || {}, undefined, { mapProvider: this.mapProvider }) : null;
     }
     if (!this.adapter) {
       this.connection = new AbortController();
@@ -634,9 +743,15 @@ class EngineRuntime extends EventEmitter {
       player: telemetry.player !== undefined ? telemetry.player : (telemetry.position
         ? { id: telemetry.playerId, pos: telemetry.position, name: telemetry.playerName } : null) } };
     const now = this.now();
-    const decision = this.frameAutomation.tick(frame, now);
-    const orders = normalizeOrders(decision.orders);
     const walker = this.automation?.walker;
+    const walkerActive = this.modules.includes('walker') && Boolean(walker);
+    const frameContext = {
+      walkerActive,
+      projectedPos: walkerActive ? walker.chainDiagnostics.projectedPosition : null,
+      corridorAhead: walkerActive && typeof walker.peekAheadTiles === 'function' ? walker.peekAheadTiles(3) : [],
+    };
+    const decision = this.frameAutomation.tick(frame, now, frameContext);
+    const orders = normalizeOrders(decision.orders);
     let chainStep = false;
     if (this.modules.includes('walker') && walker) {
       const walkerOrders = [];
@@ -650,6 +765,11 @@ class EngineRuntime extends EventEmitter {
         tick: telemetry.seq,
       };
       const repeated = decision.phase === 'await-frame';
+      const holdOnRepeat = decision.pokemonFollow?.holdWalker === true
+        || this.frameAutomation?.state?.fighting === true
+        || Boolean(this.frameAutomation?.state?.revive)
+        || this.frameAutomation?.state?.awaitingPostRevive === true
+        || this.frameAutomation?.state?.awaitingBestTile === true;
       /* BUG #2 (REVISAO_WALKER_2026-12-01): a guarda exigia
        * `intervalMs >= PROD_MIN_INTERVAL_MS` (5000) para ligar o chain. Baixar
        * o intervalo de LEITURA em teste/ajuste desligava o motor de projecao
@@ -663,28 +783,52 @@ class EngineRuntime extends EventEmitter {
         && Number.isInteger(telemetry.seq);
       const ready = limitedChain && chainFrameReady(snapshot);
       const reconciliation = ready && !repeated ? walker.reconcileChain(sample) : null;
-      const walkInterruptingOrder = orders.some(o => ['attack', 'capture', 'useWith'].includes(o.name))
-        || (decision.pauseWalker && orders.length > 0);
+      const walkInterruptingOrder = orders.some(o => ['attack', 'capture', 'useWith'].includes(o.name)
+        || (o.name === 'order' && o.extra?.keepWalk !== true))
+        || (decision.pauseWalker && orders.some(o => o.extra?.keepWalk !== true));
       const mayProject = ready && !decision.pauseWalker && !walkInterruptingOrder;
+
+      const remainingWindowMs = () => {
+        const ageMs = Math.max(0, snapshot.ageMs ?? now - (telemetry.sampledAtMs ?? now));
+        return Math.max(0, (Number.isFinite(chainIntervalMs) ? chainIntervalMs : PROD_MIN_INTERVAL_MS) - ageMs);
+      };
+      const computeWindowOpts = () => {
+        if (decision.pokemonFollow?.mode === 'dynamic' && decision.pokemonFollow.holdWalker === false
+            && Number.isFinite(decision.pokemonFollow.distance)) {
+          const recoverDist = decision.pokemonFollow.recoverDist ?? 5;
+          const releaseDist = decision.pokemonFollow.releaseDist ?? 3;
+          const d0 = decision.pokemonFollow.distance;
+          const maxSteps = d0 <= releaseDist
+            ? Math.max(4, Math.min(8, recoverDist + 2))
+            : Math.max(2, Math.min(5, (recoverDist - d0) + 2));
+          return { maxSteps };
+        }
+        return undefined;
+      };
 
       if (limitedChain && snapshot.stale && !walkInterruptingOrder && chainFrameValido(snapshot)) {
         walker.suspenderPorAmostraAtrasada();
-      } else if ((limitedChain && (!ready || walkInterruptingOrder)) || (decision.pauseWalker && !repeated)) {
+      } else if ((limitedChain && (!ready || walkInterruptingOrder || (repeated && holdOnRepeat)))
+          || (decision.pauseWalker && (!repeated || holdOnRepeat))) {
         walker.notifySkipped();
-      } else if (repeated && ready && !walkInterruptingOrder) {
+      } else if (repeated && ready && !walkInterruptingOrder && !holdOnRepeat) {
         decision.walk = walker.stepChain(sample, walkerRecorder, now);
+        if (!walkerOrders.length && decision.walk?.reason === 'await-position-sample'
+            && decision.pokemonFollow?.status === 'release') {
+          const windowMs = remainingWindowMs();
+          if (windowMs >= 300 && walker.openChainWindow(sample, now, windowMs, null, computeWindowOpts())) {
+            decision.walk = walker.stepChain(sample, walkerRecorder, now);
+          }
+        }
         if (walkerOrders.length) {
           decision.phase = 'walker';
           decision.pauseWalker = false;
           decision.allowMovement = true;
         }
       } else if (!decision.pauseWalker) {
-        const ageMs = Math.max(0, snapshot.ageMs ?? now - (telemetry.sampledAtMs ?? now));
-        /* Janela de projecao = intervalo REAL da telemetria (nao 5000 fixo),
-         * descontando a idade da amostra: o hold precisa cobrir ate' a
-         * proxima leitura de fato, seja 2 s ou 5 s. */
-        const windowMs = Math.max(0, (Number.isFinite(chainIntervalMs) ? chainIntervalMs : PROD_MIN_INTERVAL_MS) - ageMs);
-        if (mayProject && walker.openChainWindow(sample, now, windowMs, reconciliation)) {
+        const windowMs = remainingWindowMs();
+        const windowOpts = computeWindowOpts();
+        if (mayProject && walker.openChainWindow(sample, now, windowMs, reconciliation, windowOpts)) {
           decision.walk = walker.stepChain(sample, walkerRecorder, now);
         } else if (walker.canWalkObserved(now)) {
           decision.walk = walker.step(sample, walkerRecorder, now);
@@ -712,7 +856,11 @@ class EngineRuntime extends EventEmitter {
     }
     let superseded = false;
     for (const order of orders) {
-      if (this.paused || epoch !== this.epoch) break;
+      if (this.paused || epoch !== this.epoch) {
+        if (chainStep && walker?.chainStepPending) walker.settleChainStep(null);
+        break;
+      }
+      const isChainWalk = chainStep && order.name === 'walk';
       let commandName = order.name;
       let commandParam = order.parameter;
       if (commandName === 'capture' && !this.adapter.supportedCommands.includes('capture')
@@ -725,15 +873,17 @@ class EngineRuntime extends EventEmitter {
         };
       }
       if (!this.adapter.supportedCommands.includes(commandName)) {
-        if (chainStep) walker.settleChainStep(false);
-        faults.push({ name: order.name, error: 'Comando sem suporte: ' + order.name });
+        if (commandName === 'order') continue;
+        const msg = 'Comando sem suporte: ' + order.name;
+        if (isChainWalk) walker.settleChainStep(false, { error: msg });
+        faults.push({ name: order.name, error: msg });
         continue;
       }
       try {
         const adapter = this.adapter;
         const canDispatch = () => {
           if (this.paused || epoch !== this.epoch || this.adapter !== adapter) return false;
-          if (!chainStep) return true;
+          if (!isChainWalk) return true;
           const current = adapter.getSnapshot();
           return walker.canSendChainStep(this.now()) && !!current && chainFrameReady(current) && current.telemetry.seq === telemetry.seq;
         };
@@ -741,25 +891,54 @@ class EngineRuntime extends EventEmitter {
           ? adapter.command(commandName, commandParam, { pid: this.pid, extra: order.extra, canDispatch })
           : SUPERSEDED_WALK, commandName, commandName === 'walk' ? adapter.walkTimeoutMs : undefined);
         if (ack === SUPERSEDED_WALK || ack?.cancelled) {
-          walker.settleChainStep(null);
-          superseded = true;
-          decision.walk = { action: 'hold', emitted: [], reason: 'superseded-walk' };
+          if (isChainWalk) {
+            walker.settleChainStep(null);
+            superseded = true;
+            decision.walk = { action: 'hold', emitted: [], reason: 'superseded-walk' };
+          }
           continue;
         }
-        if (chainStep) walker.settleChainStep(isPositiveAck(ack), ack);
-        if (!isPositiveAck(ack) && ack?.transient !== true) faults.push({ name: order.name, error: 'Comando sem ACK positivo' });
+        if (isChainWalk) walker.settleChainStep(isPositiveAck(ack), ack);
+        if (isPositiveAck(ack) && (decision.phase === 'combo' || decision.phase === 'skill')
+            && (order.name === 'potion' || order.name === 'talk')) {
+          this.frameAutomation?.recordComboDispatched?.(this.now(), order.name, order.parameter);
+        }
+        if (!isPositiveAck(ack) && ack?.transient !== true && !(commandName === 'order' && ack?.unsupported === true)) {
+          faults.push({ name: order.name, error: ack?.error || 'Comando sem ACK positivo' });
+        }
       } catch (error) {
-        if (chainStep) walker.settleChainStep(false);
+        if (isChainWalk) {
+          walker.settleChainStep(false, {
+            error: error.message,
+            ...(typeof error.minimized === 'boolean' ? { minimized: error.minimized } : {}),
+            ...(typeof error.focused === 'boolean' ? { focused: error.focused } : {}),
+            ...(typeof error.windowState === 'string' ? { windowState: error.windowState } : {}),
+            ...(typeof error.windowStateChanged === 'boolean' ? { windowStateChanged: error.windowStateChanged } : {}),
+          });
+        }
         faults.push({ name: order.name, error: error.message });
       }
     }
     const result = { status: decision.phase, emitted: superseded ? [] : orders.map(o => [o.name, o.parameter]),
       allowMovement: decision.allowMovement, monitor: decision.monitor, targetId: decision.targetId,
-      effectVerified: decision.effectVerified, wildCount: decision.wildCount, walk: decision.walk || null, faults };
-    if (faults.length || (!superseded && (orders.length || decision.walk?.action === 'move' || decision.walk?.action === 'advance'))) {
+      effectVerified: decision.effectVerified, wildCount: decision.wildCount,
+      creaturesAvailable: decision.creaturesAvailable, pokemonFollow: decision.pokemonFollow || null,
+      walk: decision.walk || null, faults };
+    /* Emite `change` tambem quando a superficie de estado de combate/acompanhamento
+     * mudou (nao somente quando o walker se moveu): phases/targetId/wildCount/
+     * creaturesAvailable/pokemonFollow sao consumidos pela UI e pelo monitor. */
+    const prev = this.last;
+    const stateChanged = !prev
+      || prev.status !== result.status
+      || prev.allowMovement !== result.allowMovement
+      || (prev.targetId ?? null) !== (result.targetId ?? null)
+      || (prev.wildCount ?? null) !== (result.wildCount ?? null)
+      || (prev.creaturesAvailable ?? null) !== (result.creaturesAvailable ?? null)
+      || JSON.stringify(prev.pokemonFollow ?? null) !== JSON.stringify(result.pokemonFollow ?? null);
+    if (epoch === this.epoch) this.last = result;
+    if (epoch === this.epoch && (faults.length || stateChanged || (!superseded && (orders.length || decision.walk?.action === 'move' || decision.walk?.action === 'advance')))) {
       this.emit('change', this.state);
     }
-    if (epoch === this.epoch) this.last = result;
     return result;
   }
 

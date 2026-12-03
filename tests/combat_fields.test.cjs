@@ -375,4 +375,71 @@ test('stand and combo-enabled movement produce no warning', () => {
     .some(i => i.path === 'target.monsters.0.movement'), false);
 });
 
+test('Chain telemetry unlocks Target when creatures are available even at 4.2s ageMs, and explains Blind mode honestly', () => {
+  const context = diagnostics();
+  const published = require('../reconstruction/app/ui/diagnostics.js');
+  const schema = require('../reconstruction/app/ui/schema.js');
+
+  for (const [diag, cfgFactory] of [
+    [context.PkaDiagnostics, () => context.PkaSchema.createConfig()],
+    [published, () => schema.createConfig()],
+  ]) {
+    const config = cfgFactory();
+    config.target.combo.enabled = false;
+    config.target.monsters = [{ name: 'Rat*', movement: 'stand' }];
+
+    const chainLive = {
+      source: 'chain',
+      online: true,
+      stale: false,
+      ageMs: 4200,
+      telemetry: {
+        source: 'chain',
+        mode: 'chain',
+        nativeVerified: true,
+        pulseVersion: 3,
+        position: { x: 100, y: 200, z: 7 },
+        creaturesAvailable: true,
+      },
+    };
+    const liveIssues = diag.targetStartIssues(config, chainLive);
+    assert.equal(liveIssues.length, 0, 'chain online com criaturas disponíveis deve liberar Target sem erro de conexão');
+
+    const chainBlind = {
+      ...chainLive,
+      telemetry: { ...chainLive.telemetry, creaturesAvailable: false },
+    };
+    const blindIssues = diag.targetStartIssues(config, chainBlind);
+    assert.equal(blindIssues.length, 1);
+    assert.equal(blindIssues[0].action, 'connection');
+    assert.match(blindIssues[0].message, /Modo chain \(Blind\)/u);
+    assert.doesNotMatch(blindIssues[0].message, /PokeAlliance\.exe/u);
+
+    const chainStale = { ...chainLive, stale: true };
+    const staleIssues = diag.targetStartIssues(config, chainStale);
+    assert.ok(staleIssues.some(i => i.action === 'connection'));
+
+    const rpmAged = {
+      source: 'rpm',
+      capabilities: { walkerKeyboard: true, targetKeyboard: true },
+      online: true,
+      stale: false,
+      ageMs: 4200,
+      telemetry: { nativeVerified: true, pulseVersion: 3, automationVersion: 1, position: { x: 100, y: 200, z: 7 } },
+    };
+    assert.ok(diag.targetStartIssues(config, rpmAged).some(i => i.action === 'connection'));
+
+    const cfgPokeStop = cfgFactory();
+    cfgPokeStop.target.monsters = [{ name: '*', movement: 'stand' }];
+    cfgPokeStop.target.combo.enabled = true;
+    cfgPokeStop.target.combo.usePokeStop = true;
+    const pokeStopIssues = diag.targetStartIssues(cfgPokeStop, chainLive);
+    const ps = pokeStopIssues.find(i => i.path === 'target.combo.usePokeStop');
+    assert.ok(ps, 'deve manter aviso de PokeStop quando ativado no chain');
+    assert.match(ps.message, /no modo chain o estado do PokeStop não é lido/u);
+    assert.doesNotMatch(ps.message, /PokeAlliance\.exe/u);
+  }
+});
+
+
 
