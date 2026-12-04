@@ -2442,10 +2442,11 @@ test('EngineRuntime Dynamic Lure: limita passos por janela (lure-pace), envia fo
   });
   await s.runtime.setModules('all', true, 77, { telemetry: { mode: 'chain', intervalMs: 5000 }, ...fullCfg });
 
-  // Seq 1: player (100,100), pet (101,100) -> dist 1 <= 3 -> maxSteps = 7; follow order emitido sem interromper walk
+  // Seq 1: player (100,100), pet (101,100) -> dist 1 <= leash: aproveita a janela cheia de 5s
   s.publish(1, 10000, pos(100), { creatures: [{ id: 8, hp: 90, type: 3, ownPokemon: true, name: 'Pet', pos: pos(101) }] });
   await s.drive(10000, 14950);
-  assert.equal(s.steps.length, 7, 'Dynamic Lure limita janela 5s ao teto de passos para nao telar o Pokemon');
+  assert.ok(s.steps.length > 7, 'Dynamic Lure preenche a janela de 5s (antes travava em ~6-7 passos)');
+  assert.ok(s.steps.length <= 16, 'teto de passos por janela (CHAIN_WINDOW_STEPS_MAX) respeitado: ' + s.steps.length);
   assert.equal(ordered.length >= 1, true, 'Dynamic Lure envia follow order durante a caminhada');
   assert.equal(ordered[0].dx > 0 && ordered[0].dx <= 3, true);
   assert.equal(releases >= 1, true, 'lure-pace solta a seta antes do proximo frame');

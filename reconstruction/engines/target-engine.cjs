@@ -27,8 +27,17 @@ const SKILL_RETRY_MS = 300;
  *     Medicine), sem abrir chat.
  * Qualquer valor invalido (contem `!`, longo demais) cai no caminho de talk. */
 const POKESTOP_TEXT = '!pokestop';
+/* Hotkey: 4 tentativas em ~1,6 s, como o Shiba mediu (`PokeStop sem
+ * confirmacao apos quatro tentativas`). Talk (chat): mandar `!pokestop` 4x
+ * seguidas em 1,2 s pode gerar flood/mute no servidor — no canal de chat
+ * disparamos 1x limpo por entrada e seguimos o fluxo. */
 const POKESTOP_ATTEMPTS = 4;
+const POKESTOP_TALK_ATTEMPTS = 1;
 const POKESTOP_RETRY_MS = 400;
+
+function pokestopAttempts(combo) {
+  return resolvePokestopHotkey(combo) ? POKESTOP_ATTEMPTS : POKESTOP_TALK_ATTEMPTS;
+}
 
 /* Resolve a hotkey OPCIONAL de PokeStop. Vazio/invalido => null (o chamador
  * cai no `talk '!pokestop'`). Preenchido e plausivel => a tecla. */
@@ -425,6 +434,10 @@ function createTargetEngine(config, options = {}) {
       ...target,
       maxDistance: target.maxDistance ?? (rows.length ? Math.max(...rows.map(row => Number.isFinite(row.range) ? row.range : 8)) : 8),
       priorityMode: target.priorityMode ?? (rows.length ? 'highestPriorityList' : 'nearest'),
+      /* `monsters: []` (modulo target ATIVO) = atacar qualquer selvagem
+       * (curinga `*`), contrato legado. O "target desligado" NAO usa lista
+       * vazia: `frameConfigFor` tambem remove `target` de `modulos`, e
+       * `combateAtivo` (via modulos) e' quem impede o combate. */
       monsters: Array.isArray(target.monsters) && target.monsters.length === 0 ? ['*'] : target.monsters,
       globalCooldownMs: gcd === undefined ? DEFAULT_GLOBAL_COOLDOWN_MS
         : Number.isFinite(gcd) && gcd >= 0 ? Math.max(DEFAULT_GLOBAL_COOLDOWN_MS, gcd) : gcd,
@@ -948,7 +961,7 @@ function createTargetEngine(config, options = {}) {
     const pokeStopReadyGate = combo.usePokeStop === true && comboEnabled && !lowHpOnly && !emergencyComboStart
       && state.comboIndex === 0 && !context.hotkeysBlocked
       && (bestTileEnabled ? state.bestTileDone === true : true)
-      && state.pokeStopTries < POKESTOP_ATTEMPTS;
+      && state.pokeStopTries < pokestopAttempts(combo);
     if (pokeStopReadyGate) {
       if (state.pokeStopAt.ready(now, POKESTOP_RETRY_MS)) {
         const pokeHotkey = resolvePokestopHotkey(combo);

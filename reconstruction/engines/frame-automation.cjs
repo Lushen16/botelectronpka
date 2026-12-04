@@ -59,6 +59,12 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
   let dynamicRegrouping = false;
   let leashHolding = false;
   let lastFollowOrderAt = -Infinity;
+  /* Deduplicacao de `order`: guarda destino + amostra do ultimo order emitido.
+   * Sem isso, em hold/lure-pace sem nova leitura o follow reenvia o MESMO
+   * destino a cada ~450 ms (medido: 9-10 cliques por janela de 5 s, o "Dugtrio,
+   * move!" empilhado). */
+  let lastOrderTileKey = null;
+  let lastOrderSeq = null;
   let lastRegroupOrderAt = -Infinity;
   let freshPausedWalker = false;
   let lastPokemonFollow = null;
@@ -144,6 +150,8 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     leashHolding = false;
     lastFollowOrderAt = -Infinity;
     lastRegroupOrderAt = -Infinity;
+    lastOrderTileKey = null;
+    lastOrderSeq = null;
     freshPausedWalker = false;
   }
   function reset() {
@@ -422,12 +430,23 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
           repeated,
         });
         if (chosen) {
-          orders.push({
-            name: 'order',
-            parameter: { pos: chosen.pos, dx: chosen.dx, dy: chosen.dy },
-            extra: { keepWalk: true, source: 'dynamic-lure-follow' },
-          });
-          lastFollowOrderAt = now;
+          /* Dedup: nao reenviar o MESMO tile destino se a amostra nao mudou
+           * (mesmo seq). Durante hold/lure-pace sem nova leitura, os cliques
+           * repetidos empilham "Dugtrio, move!" sem efeito novo. Nova amostra
+           * (seq diferente) libera o reenvio mesmo que o tile coincida. */
+          const destKey = chosen.pos.x + ',' + chosen.pos.y + ',' + chosen.pos.z;
+          const sameDest = destKey === lastOrderTileKey;
+          const noNewSample = seq !== null && seq === lastOrderSeq;
+          if (!(sameDest && noNewSample)) {
+            orders.push({
+              name: 'order',
+              parameter: { pos: chosen.pos, dx: chosen.dx, dy: chosen.dy },
+              extra: { keepWalk: true, source: 'dynamic-lure-follow' },
+            });
+            lastOrderTileKey = destKey;
+            lastOrderSeq = seq;
+            lastFollowOrderAt = now;
+          }
         }
       }
     };

@@ -205,36 +205,45 @@ test('RPM combat readiness asks for Medicine and Revive hotkeys', () => {
  *   fase dura 1.375 ms de mediana
  * Ele NAO trava a hunt: 4 tentativas e segue.
  */
-test('PokeStop is sent before the combo, up to 4 attempts, then the flow continues', () => {
+test('PokeStop canal TALK: envia !pokestop 1x (sem flood) e segue o fluxo', () => {
   const engine = createTargetEngine({ target: {
     combo: { enabled: true, useNativeSequence: true, usePokeStop: true, sequenceText: 'm5' },
   } });
   const recorder = createRecorder();
   const t = telemetry();
-  // Default plug-and-play: hotkey VAZIA -> `!pokestop` via talk atomico.
+  // Default plug-and-play: hotkey VAZIA -> `!pokestop` via talk atomico, 1x.
   const pokeStops = () => recorder.events.filter(e => e.name === 'talk' && e.parameter === '!pokestop').length;
 
   engine.step(t, recorder, 0);
-  /* O Pokemon permanece parado no lugar: `!pokestop` sai SOZINHO (sem attack)
-   * antes do combo — e' o comando que mantem o corpo parado. */
   assert.equal(recorder.events[0].name, 'talk', 'PokeStop segura o Pokemon antes de atacar');
   assert.equal(recorder.events[0].parameter, '!pokestop', 'primeiro comando e o !pokestop');
   assert.equal(recorder.events.filter(e => e.name === 'attack').length, 0,
     'nao ataca durante o PokeStop (Pokemon fica parado)');
-  assert.equal(pokeStops(), 1, 'manda !pokestop antes do combo');
+  assert.equal(pokeStops(), 1, 'manda !pokestop 1x no canal talk');
 
+  // Retries NAO repetem o talk (evita flood/mute no chat): continua em hole ate seguir.
   engine.step(t, recorder, 400);
-  assert.equal(pokeStops(), 2, 'respeita o intervalo de retry');
-  assert.equal(recorder.events.filter(e => e.name === 'attack').length, 0);
   engine.step(t, recorder, 800);
-  assert.equal(pokeStops(), 3);
   engine.step(t, recorder, 1200);
-  assert.equal(pokeStops(), 4);
-
-  engine.step(t, recorder, 1600);
-  assert.equal(pokeStops(), 4, 'nao passa de 4 tentativas');
+  assert.equal(pokeStops(), 1, 'canal talk nao repete !pokestop (1x limpo)');
   assert.ok(recorder.events.some(e => e.parameter === '!autocombo'),
-    'depois das 4 tentativas o combo sai normalmente');
+    'depois do PokeStop o combo sai normalmente');
+});
+
+test('PokeStop canal HOTKEY: mantem 4 tentativas (comportamento do Shiba)', () => {
+  const engine = createTargetEngine({ target: {
+    combo: { enabled: true, useNativeSequence: true, usePokeStop: true, sequenceText: 'm5', pokestopHotkey: 'F9' },
+  } });
+  const recorder = createRecorder();
+  const t = telemetry();
+  const presses = () => recorder.events.filter(e => e.name === 'hotkey' && e.parameter === 'F9').length;
+  engine.step(t, recorder, 0);
+  engine.step(t, recorder, 400);
+  engine.step(t, recorder, 800);
+  engine.step(t, recorder, 1200);
+  assert.equal(presses(), 4, 'hotkey tenta 4x (Shiba)');
+  engine.step(t, recorder, 1600);
+  assert.equal(presses(), 4, 'nao passa de 4 tentativas no canal hotkey');
 });
 
 test('PokeStop com hotkey preenchida usa a tecla e nao digita no chat', () => {

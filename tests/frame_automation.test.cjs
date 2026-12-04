@@ -1072,19 +1072,11 @@ test('PokeStop: apos o Best Tile resolver, o Pokemon fica parado com o !pokestop
     'nao pode atacar nem andar: o PokeStop mantem o Pokemon parado');
   assert.equal(r0.pauseWalker, true, 'Pokemon parado durante o PokeStop');
 
-  /* Logo apos o envio (antes do intervalo de 400 ms): segura, sem comando. */
-  const rWait = engine.tick(frame(2), 100);
-  assert.equal(rWait.phase, 'pokestop-wait');
-  assert.deepEqual(rWait.orders, []);
-  assert.equal(rWait.pauseWalker, true);
-
-  /* Complete as tentativas de PokeStop (intervalo 400 ms) e libere o combo. */
-  engine.tick(frame(3), 450);
-  engine.tick(frame(4), 900);
-  engine.tick(frame(5), 1400);
-  const combo = engine.tick(frame(6), 1900);
+  /* Canal talk = 1 disparo limpo (sem flood). No tick seguinte o gate ja'
+   * esgotou (1 tentativa) e o combo segue. */
+  const combo = engine.tick(frame(2), 450);
   assert.equal(combo.orders.some(o => o.parameter === 'c'), true,
-    'depois do PokeStop, o combo sai: ' + JSON.stringify(combo.orders));
+    'depois do PokeStop talk (1x), o combo sai: ' + JSON.stringify(combo.orders));
 });
 
 
@@ -1353,4 +1345,59 @@ test('coleira: perfil legado dynamic usa leash default 6/4 (sem pausar em 5 SQM)
   const r2 = engine.tick(snapshot(2, petAt(2)), 100, { walkerActive: false });
   assert.equal(r2.pokemonFollow.holdWalker, true, 'dist 8 > leash 6: pausa');
   assert.equal(r2.pokemonFollow.status, 'leash');
+});
+
+
+/* ============================================================================
+ * Walker nao pode ser pausado pelo combate quando o modulo target esta OFF.
+ * O desligamento real e em `modulos` (frameConfigFor remove target e seta
+ * monsters:[]), e `combateAtivo` deriva de `modulos`. Aqui garantimos que,
+ * com so walker ativo, um selvagem na tela nao trava o Walker.
+ * ========================================================================== */
+test('target OFF (modulos sem target): selvagem na tela NAO pausa o Walker', () => {
+  const creatures = [
+    { id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Diglett', pos: pos(10) },
+    { id: 1, hp: 100, type: 1, name: 'Wild', healthPercent: 100, canAttack: true, pos: pos(11) },
+  ];
+  const snap = { online: true, telemetry: { seq: 1, player: { id: 9, name: 'D', pos: pos(10) },
+    healthPercent: 100, creaturesAvailable: true, creatures } };
+  const base = { target: { maxDistance: 15, combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c', lureDelay: 0, bestTileEnabled: false } },
+    walker: { waypoints: [{ action: 'walk', pos: pos(50) }] } };
+
+  const off = createFrameAutomation({ ...base, target: { ...base.target, monsters: [] } }, ['walker']);
+  const rOff = off.tick(snap, 0, { walkerActive: true });
+  assert.equal(rOff.pauseWalker, false, 'target OFF nao pode pausar o Walker');
+  assert.equal(rOff.orders.some(o => o.name === 'attack'), false, 'target OFF nao ataca');
+
+  const on = createFrameAutomation(base, ['target', 'walker']);
+  const rOn = on.tick(snap, 0, { walkerActive: true });
+  assert.equal(rOn.orders.some(o => o.name === 'attack'), true, 'target ON ataca qualquer selvagem');
+});
+
+
+/* ============================================================================
+ * ORDER DEDUP: o follow reenviava o MESMO tile destino a cada ~450 ms na mesma
+ * amostra (hold/lure-pace), empilhando "Dugtrio, move!". Agora: mesmo destino +
+ * mesmo `seq` (sem nova leitura) = nao reenvia.
+ * ========================================================================== */
+test('order follow: dedup por seq reduz spam — nao mais 9-10 cliques por amostra', () => {
+  const engine = createFrameAutomation({ target: { monsters: [],
+    luring: { frontEnabled: true, frontRegroupMargin: 5, frontRegroupSteps: 3, leashMaxSqm: 6, leashResumeSqm: 4 } } });
+  const ctx = { walkerActive: true, corridorAhead: [pos(11), pos(12), pos(13)], projectedPos: pos(13) };
+  const petAt = x => ({ creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Dugtrio', pos: pos(x) }] });
+  // 100 ticks (5 s) da MESMA amostra (seq 1). Antes: ~9-10 orders. Agora: poucos,
+  // e nunca o MESMO destino duas vezes seguidas na mesma amostra.
+  const dests = [];
+  for (let at = 0; at < 5000; at += 50) {
+    const r = engine.tick(snapshot(1, petAt(9)), at, ctx);
+    const o = r.orders.find(x => x.name === 'order');
+    if (o) dests.push(o.parameter.pos.x + ',' + o.parameter.pos.y);
+  }
+  assert.ok(dests.length <= 3, 'dedup reduz o spam (foi ' + dests.length + ' em 100 ticks)');
+  for (let i = 1; i < dests.length; i++) {
+    assert.notEqual(dests[i], dests[i - 1], 'nunca o mesmo destino consecutivo: ' + JSON.stringify(dests));
+  }
+  // Nova amostra (seq 2) libera o reenvio mesmo com mesmo destino.
+  const fresh = engine.tick(snapshot(2, petAt(9)), 5000, ctx);
+  assert.ok(fresh.orders.some(o => o.name === 'order'), 'nova amostra libera o reenvio');
 });

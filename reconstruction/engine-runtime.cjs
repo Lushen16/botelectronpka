@@ -18,6 +18,9 @@ const { realPosition } = require('./engines/shared.cjs');
 
 const CORE_MODULES = Object.freeze(['target', 'walker', 'healer']);
 const MODULES = Object.freeze(['target', 'walker', 'healer', 'looting']);
+/* Teto de passos por janela de lure dinamico. O walker-engine ja' limita a
+ * CHAIN_MAX_STEPS (20); aqui evitamos pedir mais do que a janela cabe. */
+const CHAIN_WINDOW_STEPS_MAX = 16;
 const SUPERSEDED_WALK = Symbol('passo cancelado antes do envio');
 
 function isPositiveAck(ack) {
@@ -745,9 +748,11 @@ class EngineRuntime extends EventEmitter {
     const now = this.now();
     const walker = this.automation?.walker;
     const walkerActive = this.modules.includes('walker') && Boolean(walker);
+    const walkerDiag = walkerActive ? walker.chainDiagnostics : null;
+    const walkerCardinalMs = Number(walkerDiag?.timing?.cardinalStepMs) || null;
     const frameContext = {
       walkerActive,
-      projectedPos: walkerActive ? walker.chainDiagnostics.projectedPosition : null,
+      projectedPos: walkerDiag ? walkerDiag.projectedPosition : null,
       corridorAhead: walkerActive && typeof walker.peekAheadTiles === 'function' ? walker.peekAheadTiles(3) : [],
     };
     const decision = this.frameAutomation.tick(frame, now, frameContext);
@@ -798,9 +803,23 @@ class EngineRuntime extends EventEmitter {
           const recoverDist = decision.pokemonFollow.recoverDist ?? 5;
           const releaseDist = decision.pokemonFollow.releaseDist ?? 3;
           const d0 = decision.pokemonFollow.distance;
-          const maxSteps = d0 <= releaseDist
+          /* Teto de passos por janela: antes era fixo (<=8), o que fazia o
+           * Walker despachar ~6 passos (~2,4 s) e passar os ~2,6 s restantes da
+           * janela de 5 s em `hold: lure-pace` — ~50% do tempo parado mesmo com
+           * o Pokemon dentro da coleira/heldArrow livre (medido no log real:
+           * 24/26 janelas terminaram em lure-pace com 6 passos). Agora o teto
+           * e' dimensionado pela JANELA: quantos passos cabem em `remainingMs`
+           * ao `cardinalStepMs` calibrado, com folga e clamp. O comprimento do
+           * corredor (buildCorridor) e' 64 nos; o `deadline`/`chain-budget`
+           * cortam naturalmente se nao couber. Vale so' com o Pokemon dentro do
+           * leash/adiante (holdWalker false); fora do leash continua pausando. */
+          const stepMs = Math.max(180, walkerCardinalMs || 400);
+          const roomMs = Math.max(0, remainingWindowMs());
+          const byWindow = Math.ceil(roomMs / stepMs) + 1;
+          const base = d0 <= releaseDist
             ? Math.max(4, Math.min(8, recoverDist + 2))
             : Math.max(2, Math.min(5, (recoverDist - d0) + 2));
+          const maxSteps = Math.min(CHAIN_WINDOW_STEPS_MAX, Math.max(base, byWindow));
           return { maxSteps };
         }
         return undefined;
