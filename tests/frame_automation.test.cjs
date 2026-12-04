@@ -25,7 +25,7 @@ for (const count of [7, 8]) {
         combo: {
           enabled: true, useNativeSequence: true, nativeHotkey: 'c', lureDelay: 1000,
           perfectingLureEnabled: true, perfectingLureHpPercent: 50, perfectingLureRange: 3,
-          useMedicineBeforeCombo: true, medicineHotkey: 'm',
+          useMedicineBeforeCombo: true, medicineHotkey: 'm', clusterLureEnabled: false,
         },
       },
       hoenn: { perfectLure: false, perfectLureTimeoutMs: 10000 },
@@ -60,7 +60,7 @@ test('Perfect interrompe a espera do PokeStop quando o Diglett atinge o limite',
 test('Perfect conta a borda a partir do Pokémon afastado do treinador', () => {
   const engine = createFrameAutomation({ target: {
     monsters: [{ name: '*', range: 3, minCount: 2 }], maxDistance: 3,
-    combo: { enabled: true, sequenceText: 'm1', perfectingLureEnabled: true, perfectingLureRange: 2 },
+    combo: { enabled: true, sequenceText: 'm1', perfectingLureEnabled: true, perfectingLureRange: 2, clusterLureEnabled: false },
   } });
   const observed = (seq, petPos) => snapshot(seq, { creatures: [
     ...(petPos ? [{ ...pet, pos: petPos }] : []),
@@ -403,6 +403,7 @@ test('B3: passo temporizado preserva contexto BOX e respeita espera do Perfect L
       combo: {
         enabled: true, sequenceText: 'm1,m2', stepDelay: 300,
         perfectingLureEnabled: true, perfectingLureRange: 1, perfectingLureHpPercent: 30,
+        clusterLureEnabled: false,
       },
     },
   };
@@ -464,7 +465,7 @@ test('pos-revive com waitForPokemon=false nao entra em loop na mesma janela e ag
       combo: {
         enabled: true, useNativeSequence: true, nativeHotkey: 'c', lureDelay: 1000,
         perfectingLureEnabled: true, perfectingLureRange: 3, perfectingLureHpPercent: 30,
-        bestTileEnabled: true, finishRemainingCount: 0,
+        bestTileEnabled: true, finishRemainingCount: 0, clusterLureEnabled: false,
       },
       autoRevive: { enabled: true, hotkey: 'f', interval: 1500, waitForPokemon: false },
     },
@@ -580,7 +581,7 @@ test('BestTile integrado no frame-automation emite uma ordem para tile 8/8, agua
   assert.deepEqual(o2.orders.some(o => o.name === 'potion' && o.parameter === 'c'), true);
 });
 
-test('Dynamic Lure emite follow order keepWalk relativo a projectedPos durante caminhada e respeita cooldown rapido', () => {
+test('Dynamic Lure emite follow order keepWalk relativo a projectedPos durante caminhada e 1 order por sampleSeq', () => {
   const cfg = { target: { monsters: [], luring: { frontEnabled: true, frontRegroupMargin: 5, frontRegroupSteps: 3 } } };
   const engine = createFrameAutomation(cfg, undefined, { mapProvider: () => ({ tile: () => ({ walkable: true }) }) });
   const snap1 = snapshot(1, { creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(10) }] });
@@ -595,7 +596,8 @@ test('Dynamic Lure emite follow order keepWalk relativo a projectedPos durante c
   assert.deepEqual(r1.orders[0].parameter, { pos: pos(13), dx: 3, dy: 0 });
   assert.equal(r1.orders[0].extra.keepWalk, true);
 
-  // Mesmo seq (await-frame) antes do cooldown 450ms: nao reenvia order
+  // MESMO sampleSeq (seq 1), projecao avancando e cooldown vencido: NAO reenvia.
+  // O dedupe e' por amostra de telemetria, nao por destino (que muda por tick).
   const rMidHold = engine.tick(snap1, 300, {
     walkerActive: true,
     projectedPos: pos(12),
@@ -603,27 +605,22 @@ test('Dynamic Lure emite follow order keepWalk relativo a projectedPos durante c
   });
   assert.deepEqual(rMidHold.orders, []);
 
-  // Apos cooldown 450ms, mesmo com projectedPos avancado para (15,10) e pet ainda desatualizado em (10,10),
-  // segue ordenando 3 SQM a frente no corredor (pos(18), dx: 3) sem cair para 1 SQM!
   const rMidAhead1 = engine.tick(snap1, 450, {
     walkerActive: true,
     projectedPos: pos(15),
     corridorAhead: [pos(16), pos(17), pos(18)],
   });
-  assert.equal(rMidAhead1.orders.length, 1);
-  assert.deepEqual(rMidAhead1.orders[0].parameter, { pos: pos(18), dx: 3, dy: 0 });
-  assert.equal(rMidAhead1.orders[0].extra.keepWalk, true);
+  assert.deepEqual(rMidAhead1.orders, [], 'mesmo seq, mesmo com proj avancando e cooldown vencido: no maximo 1 order/amostra');
 
-  // Outro pulso rapido apos mais 450ms (t=900)
   const rMidAhead2 = engine.tick(snap1, 900, {
     walkerActive: true,
     projectedPos: pos(16),
     corridorAhead: [pos(17), pos(18), pos(19)],
   });
-  assert.equal(rMidAhead2.orders.length, 1);
-  assert.deepEqual(rMidAhead2.orders[0].parameter, { pos: pos(19), dx: 3, dy: 0 });
+  assert.deepEqual(rMidAhead2.orders, []);
 
-  // Em amostra nova onde o pet ficou para tras em (10,10) e o player em (14,10) (dist 4 > Liberar 3): puxa 1 SQM a frente
+  // Amostra NOVA (seq 2) libera o follow mesmo que o destino coincida. Pet para
+  // tras em (10,10) e player em (14,10) (dist 4 > Liberar 3): puxa 1 SQM a frente.
   const snap2 = snapshot(2, {
     player: { id: 9, name: 'Demo', pos: pos(14) },
     creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(10) }],
@@ -920,6 +917,7 @@ test('Perfect Lure no modo chain libera quando >=75% ja fechou e o restante esta
       combo: {
         enabled: true, useNativeSequence: true, nativeHotkey: 'c', lureDelay: 0,
         bestTileEnabled: false, perfectingLureEnabled: true, perfectingLureRange: 3, perfectingLureHpPercent: 30,
+        clusterLureEnabled: false,
       },
       autoRevive: { enabled: true, hotkey: 'f', interval: 1500, waitForPokemon: false },
     },
@@ -970,6 +968,7 @@ test('Perfect Lure NAO libera cedo com <75% na box, excesso >=3 SQM ou boxMode=t
       combo: {
         enabled: true, useNativeSequence: true, nativeHotkey: 'c', lureDelay: 0,
         bestTileEnabled: false, perfectingLureEnabled: true, perfectingLureRange: 3, perfectingLureHpPercent: 30,
+        clusterLureEnabled: false,
       },
     },
   });
@@ -1400,6 +1399,82 @@ test('order follow: dedup por seq reduz spam — nao mais 9-10 cliques por amost
   // Nova amostra (seq 2) libera o reenvio mesmo com mesmo destino.
   const fresh = engine.tick(snapshot(2, petAt(9)), 5000, ctx);
   assert.ok(fresh.orders.some(o => o.name === 'order'), 'nova amostra libera o reenvio');
+});
+
+/* ============================================================================
+ * ORDER DEDUP POR SAMPLE-SEQ (2cf89f8 mediu 9-11 follow orders por janela).
+ * A projecao (`proj`) avanca a cada tick dentro da MESMA amostra (~480 ms),
+ * entao o destino recalculado muda e o dedupe ANTIGO por destino furava. A regra
+ * agora e' 1 follow `order` por sampleSeq, liberando no seq seguinte.
+ * ========================================================================== */
+test('order follow: mesmo com proj avancando 10 ticks na mesma amostra, emite no maximo 1 order por seq e libera no seq seguinte', () => {
+  const engine = createFrameAutomation({ target: { monsters: [],
+    luring: { frontEnabled: true, frontRegroupMargin: 5, frontRegroupSteps: 3, leashMaxSqm: 6, leashResumeSqm: 4 } } });
+  const petAt = x => ({ creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Dugtrio', pos: pos(x) }] });
+  /* 10 ticks do MESMO seq 1, com `projectedPos` mudando (projecao avanca) e
+   * corredor diferente a cada tick. Antes: ~10 orders. Agora: 1. */
+  let sameSeqOrders = 0;
+  for (let i = 0; i < 10; i += 1) {
+    const proj = pos(13 + i);
+    const ctx = { walkerActive: true, corridorAhead: [pos(11 + i), pos(12 + i), pos(13 + i)], projectedPos: proj };
+    const r = engine.tick(snapshot(1, petAt(9)), i * 480, ctx);
+    if (r.orders.some(o => o.name === 'order')) sameSeqOrders += 1;
+  }
+  assert.equal(sameSeqOrders, 1, 'exatamente 1 follow order por sampleSeq (foi ' + sameSeqOrders + ')');
+
+  /* Amostra nova (seq 2) libera o proximo order. */
+  const fresh = engine.tick(snapshot(2, petAt(9)), 5000,
+    { walkerActive: true, corridorAhead: [pos(11), pos(12), pos(13)], projectedPos: pos(13) });
+  assert.ok(fresh.orders.some(o => o.name === 'order'), 'seq novo libera 1 order de novo');
+});
+
+
+/* ============================================================================
+ * FRENTE 2 (d) — Escapes preservados no modo cluster: HP baixo do Perfect
+ * libera o combo na hora, e a trava do Dig (`skillLockUntil`) continua
+ * bloqueando reancoragem/ataque.
+ * ========================================================================== */
+test('Frente 2 (d): HP baixo do Perfect libera o combo mesmo em modo cluster (padrao) com cluster incompleto', () => {
+  const engine = createFrameAutomation({
+    target: {
+      monsters: [{ name: '*', range: 15, minCount: 8 }], maxDistance: 15,
+      combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c',
+        perfectingLureEnabled: true, perfectingLureRange: 2, perfectingLureHpPercent: 30 },
+    },
+    hoenn: { perfectLure: false, minWildsToEngage: 8, perfectLureTimeoutMs: 10000 },
+  });
+  /* 2 mobs no raio (cluster parcial), pet com HP 25% <= 30 -> libera ja. */
+  const frame = { online: true, telemetry: { seq: 1, player: { id: 9, name: 'D', pos: pos(10) },
+    healthPercent: 100, creaturesAvailable: true,
+    ownPokemon: { id: 50, pos: pos(10), healthPercent: 25 },
+    creatures: [enemy(1), enemy(2), pet] } };
+  const result = engine.tick(frame, 0, { walkerActive: true });
+  assert.ok(result.orders.some(o => o.parameter === 'c'), 'HP baixo libera o combo na hora');
+});
+
+test('Frente 2 (d): trava do Dig (skillLockUntil) bloqueia a REANCORAGEM do Best Tile durante a janela', () => {
+  const map = { tile: () => ({ walkable: true }) };
+  const engine = createFrameAutomation({
+    target: {
+      monsters: [{ name: '*', range: 15, minCount: 1 }], maxDistance: 15,
+      combo: { enabled: true, sequenceText: 'm5', stepDelay: 100,
+        skillLockMoves: 'm5', skillLockMs: 3000,
+        bestTileEnabled: true, perfectingLureEnabled: false, useNativeSequence: false },
+    },
+    hoenn: { bestTile: true, bestTileRange: 4, bestTileMaxWaitMs: 20000, minWildsToEngage: 1 },
+  }, ['walker', 'target'], { mapProvider: () => map });
+  /* Pet longe de um alvo: Best Tile quer reancorar, mas a trava do Dig segura. */
+  const frame = (seq) => ({ online: true, telemetry: { seq, player: { id: 9, name: 'D', pos: pos(10) },
+    healthPercent: 100, creaturesAvailable: true,
+    ownPokemon: { id: 50, pos: pos(10), healthPercent: 100 },
+    creatures: [{ id: 1, hp: 100, type: 1, name: 'Wild', pos: pos(15) }, pet] } });
+  /* Arma a trava de Dig (3 s a partir de t=0). */
+  engine.recordComboDispatched(0, 'talk', 'm5');
+  const locked = engine.tick(frame(1), 1000, { walkerActive: true });
+  assert.equal(locked.orders.some(o => o.name === 'order'), false, 'nao reancora durante a trava do Dig');
+  /* Depois da janela (t > 3000) a reancoragem pode voltar. */
+  const after = engine.tick(frame(2), 3500, { walkerActive: true });
+  assert.ok(after.orders.some(o => o.name === 'order'), 'apos a janela, Best Tile pode reancorar');
 });
 
 

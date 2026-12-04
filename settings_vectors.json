@@ -1649,7 +1649,8 @@
             "perfectingSkillMask": [],
             "perfectingReboxEnabled": false,
             "bestTileEnabled": false,
-            "targetCreaturesEnabled": true
+            "targetCreaturesEnabled": true,
+            "clusterLureEnabled": true
           },
           "autoRevive": {
             "enabled": false,
@@ -1985,7 +1986,8 @@
             "perfectingSkillMask": [],
             "perfectingReboxEnabled": false,
             "bestTileEnabled": false,
-            "targetCreaturesEnabled": true
+            "targetCreaturesEnabled": true,
+            "clusterLureEnabled": true
           },
           "autoRevive": {
             "enabled": false,
@@ -2320,7 +2322,8 @@
             "perfectingSkillMask": [],
             "perfectingReboxEnabled": false,
             "bestTileEnabled": false,
-            "targetCreaturesEnabled": true
+            "targetCreaturesEnabled": true,
+            "clusterLureEnabled": true
           },
           "autoRevive": {
             "enabled": false,
@@ -2645,7 +2648,8 @@
             "perfectingSkillMask": [],
             "perfectingReboxEnabled": false,
             "bestTileEnabled": false,
-            "targetCreaturesEnabled": true
+            "targetCreaturesEnabled": true,
+            "clusterLureEnabled": true
           },
           "autoRevive": {
             "enabled": false,
@@ -2975,7 +2979,8 @@
             "perfectingSkillMask": [],
             "perfectingReboxEnabled": false,
             "bestTileEnabled": false,
-            "targetCreaturesEnabled": true
+            "targetCreaturesEnabled": true,
+            "clusterLureEnabled": true
           },
           "autoRevive": {
             "enabled": false,
@@ -3321,7 +3326,8 @@
             "perfectingSkillMask": [],
             "perfectingReboxEnabled": false,
             "bestTileEnabled": false,
-            "targetCreaturesEnabled": true
+            "targetCreaturesEnabled": true,
+            "clusterLureEnabled": true
           },
           "autoRevive": {
             "enabled": false,
@@ -3678,7 +3684,8 @@
             "perfectingSkillMask": [],
             "perfectingReboxEnabled": false,
             "bestTileEnabled": false,
-            "targetCreaturesEnabled": true
+            "targetCreaturesEnabled": true,
+            "clusterLureEnabled": true
           },
           "autoRevive": {
             "enabled": false,
@@ -3880,7 +3887,8 @@
                   "perfectingSkillMask": [],
                   "perfectingReboxEnabled": false,
                   "bestTileEnabled": false,
-                  "targetCreaturesEnabled": true
+                  "targetCreaturesEnabled": true,
+                  "clusterLureEnabled": true
                 },
                 "autoRevive": {
                   "enabled": false,
@@ -4225,7 +4233,8 @@
                   "perfectingSkillMask": [],
                   "perfectingReboxEnabled": false,
                   "bestTileEnabled": false,
-                  "targetCreaturesEnabled": true
+                  "targetCreaturesEnabled": true,
+                  "clusterLureEnabled": true
                 },
                 "autoRevive": {
                   "enabled": false,
@@ -4393,7 +4402,8 @@
                   "perfectingSkillMask": [],
                   "perfectingReboxEnabled": false,
                   "bestTileEnabled": false,
-                  "targetCreaturesEnabled": true
+                  "targetCreaturesEnabled": true,
+                  "clusterLureEnabled": true
                 },
                 "autoRevive": {
                   "enabled": false,
@@ -4738,7 +4748,8 @@
                   "perfectingSkillMask": [],
                   "perfectingReboxEnabled": false,
                   "bestTileEnabled": false,
-                  "targetCreaturesEnabled": true
+                  "targetCreaturesEnabled": true,
+                  "clusterLureEnabled": true
                 },
                 "autoRevive": {
                   "enabled": false,
@@ -4906,7 +4917,8 @@
                   "perfectingSkillMask": [],
                   "perfectingReboxEnabled": false,
                   "bestTileEnabled": false,
-                  "targetCreaturesEnabled": true
+                  "targetCreaturesEnabled": true,
+                  "clusterLureEnabled": true
                 },
                 "autoRevive": {
                   "enabled": false,
@@ -5074,7 +5086,8 @@
                   "perfectingSkillMask": [],
                   "perfectingReboxEnabled": false,
                   "bestTileEnabled": false,
-                  "targetCreaturesEnabled": true
+                  "targetCreaturesEnabled": true,
+                  "clusterLureEnabled": true
                 },
                 "autoRevive": {
                   "enabled": false,
@@ -5254,7 +5267,8 @@
                   "perfectingSkillMask": [],
                   "perfectingReboxEnabled": false,
                   "bestTileEnabled": false,
-                  "targetCreaturesEnabled": true
+                  "targetCreaturesEnabled": true,
+                  "clusterLureEnabled": true
                 },
                 "autoRevive": {
                   "enabled": false,
@@ -5422,7 +5436,8 @@
                   "perfectingSkillMask": [],
                   "perfectingReboxEnabled": false,
                   "bestTileEnabled": false,
-                  "targetCreaturesEnabled": true
+                  "targetCreaturesEnabled": true,
+                  "clusterLureEnabled": true
                 },
                 "autoRevive": {
                   "enabled": false,
@@ -5590,7 +5605,8 @@
                   "perfectingSkillMask": [],
                   "perfectingReboxEnabled": false,
                   "bestTileEnabled": false,
-                  "targetCreaturesEnabled": true
+                  "targetCreaturesEnabled": true,
+                  "clusterLureEnabled": true
                 },
                 "autoRevive": {
                   "enabled": false,
@@ -5777,7 +5793,8 @@
                   "perfectingSkillMask": [],
                   "perfectingReboxEnabled": false,
                   "bestTileEnabled": false,
-                  "targetCreaturesEnabled": true
+                  "targetCreaturesEnabled": true,
+                  "clusterLureEnabled": true
                 },
                 "autoRevive": {
                   "enabled": false,
@@ -5945,7 +5962,8 @@
                   "perfectingSkillMask": [],
                   "perfectingReboxEnabled": false,
                   "bestTileEnabled": false,
-                  "targetCreaturesEnabled": true
+                  "targetCreaturesEnabled": true,
+                  "clusterLureEnabled": true
                 },
                 "autoRevive": {
                   "enabled": false,
@@ -6125,7 +6143,8 @@
                   "perfectingSkillMask": [],
                   "perfectingReboxEnabled": false,
                   "bestTileEnabled": false,
-                  "targetCreaturesEnabled": true
+                  "targetCreaturesEnabled": true,
+                  "clusterLureEnabled": true
                 },
                 "autoRevive": {
                   "enabled": false,

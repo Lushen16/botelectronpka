@@ -5,7 +5,7 @@ const test = require('node:test');
 const { createAutomation, createRecorder, createProtocolSink, gateReason } = require('../reconstruction/automation.cjs');
 const { createWalkerEngine } = require('../reconstruction/engines/walker-engine.cjs');
 const { createPathPlanner } = require('../reconstruction/pathfinder.cjs');
-const { createTargetEngine, findBestTile, countFreeSurrounding, effectiveFinishThreshold, isShiny } = require('../reconstruction/engines/target-engine.cjs');
+const { createTargetEngine, findBestTile, countFreeSurrounding, effectiveFinishThreshold, isShiny, selectCluster, clusterTargetFor, clusterConvergenceWaitMs, highestPriorityIds } = require('../reconstruction/engines/target-engine.cjs');
 const { pickLureOrderTile } = require('../reconstruction/engines/lure-engine.cjs');
 const { createHealerEngine } = require('../reconstruction/engines/healer-engine.cjs');
 const { DIRECTIONS } = require('../reconstruction/engines/shared.cjs');
@@ -424,7 +424,7 @@ test('healer swaps back to the return pokemon after the heal cycle', () => {
 
 test('automation heals before fighting and walks while luring', () => {
   const configValue = config({
-    target: { combo: { enabled: true, sequenceText: 'm1' } },
+    target: { combo: { enabled: true, sequenceText: 'm1', clusterLureEnabled: false } },
     hoenn: { perfectLure: true, minWildsToEngage: 3, potionHpPercent: 50, potionHotkey: 'F1' },
     walker: { waypoints: [{ action: 'walk', pos: { x: 110, y: 100, z: 7 } }] },
   });
@@ -864,7 +864,7 @@ test('healer safety blocks healMove while pokemon is switching', () => {
 
 
 test('combo perfect lure holds combo when monster is outside 3x3 of own pokemon', () => {
-  const engine = createTargetEngine(config({ target: { combo: { enabled: true, sequenceText: 'm1', perfectingLureEnabled: true, perfectingLureRange: 1, perfectingLureHpPercent: 30 } } }));
+  const engine = createTargetEngine(config({ target: { combo: { enabled: true, sequenceText: 'm1', perfectingLureEnabled: true, perfectingLureRange: 1, perfectingLureHpPercent: 30, clusterLureEnabled: false } } }));
   const recorder = createRecorder();
   const pet = { id: 99, pos: { x: 100, y: 100, z: 7 }, healthPercent: 100 };
   const monsterFar = { id: 7, name: 'Magnemite', pos: { x: 105, y: 100, z: 7 }, canAttack: true, creatureType: 1, healthPercent: 100 };
@@ -927,7 +927,7 @@ test('healthy Pokemon still opens the perfect lure gate under hoenn.perfectLureM
 test('perfect lure timeout waits in box waypoints and opens outside them', () => {
   const engine = createTargetEngine(config({
     target: { combo: { enabled: true, sequenceText: 'm1', stepDelay: 250,
-      perfectingLureEnabled: true, perfectingLureRange: 1 } },
+      perfectingLureEnabled: true, perfectingLureRange: 1, clusterLureEnabled: false } },
     hoenn: { perfectLure: true, minWildsToEngage: 1, perfectLureMinHp: 0, perfectLureTimeoutMs: 1000 },
   }));
   const recorder = createRecorder();
@@ -1030,6 +1030,7 @@ test('Perfect Lure com hoenn.perfectLure false espera TODOS no raio usando perfe
       combo: {
         enabled: true, useNativeSequence: true, nativeHotkey: 'c',
         perfectingLureEnabled: true, perfectingLureRange: 3, perfectingLureHpPercent: 30,
+        clusterLureEnabled: false,
       },
     },
     hoenn: { perfectLure: false, minWildsToEngage: 1, perfectLureMinHp: 60, perfectLureTimeoutMs: 10000 },
@@ -1145,6 +1146,7 @@ test('Trocar de targetId com comboIndex === 0 preserva BestTile, Perfect Lure e 
       combo: {
         enabled: true, useNativeSequence: true, nativeHotkey: 'c', lureDelay: 1000,
         bestTileEnabled: true, perfectingLureEnabled: true, perfectingLureRange: 3, perfectingLureHpPercent: 30,
+        clusterLureEnabled: false,
       },
     },
     hoenn: { minWildsToEngage: 1, bestTileMaxWaitMs: 2500, perfectLureTimeoutMs: 1200 },
@@ -1461,3 +1463,137 @@ test('BestTile muda de um tile aberto sem alvos para uma clareira que cobre cinc
   });
   assert.notDeepEqual(occupied.pos, pick.pos, 'um terceiro ocupando o destino anterior invalida a ordem pendente');
 });
+
+/* ============================================================================
+ * FRENTE 2 — AGRUPAMENTO INTELIGENTE (Cluster AoE + Convergencia Ativa).
+ * ==========================================================================*/
+
+test('Frente 2 (b): 5 mobs juntos + 1 preso a 7 SQM atras de parede -> cluster fecha com os 5 e ignora o desgarrado', () => {
+  /* Parede solida a leste de x=13 (o mob preso fica do outro lado). */
+  const wall = new Set();
+  for (let y = -10; y <= 30; y += 1) wall.add(`13,${y},7`);
+  const map = { tile: p => (p?.z === 7 ? { walkable: !wall.has(`${p.x},${p.y},${p.z}`), notPathable: wall.has(`${p.x},${p.y},${p.z}`) } : null) };
+  const cluster5 = [[10,10],[11,10],[10,11],[11,11],[12,10]].map(([x,y],i) => creature(i + 1, x, y));
+  const straggler = creature(99, 18, 10);              /* 7 SQM do nucleo, atras da parede */
+  const wilds = [...cluster5, straggler];
+
+  const cluster = selectCluster(wilds, 2);
+  assert.ok(cluster, 'deve achar nucleo denso');
+  /* O desgarrado NAO entra no conjunto que fecha a box. */
+  assert.equal(cluster.inAoE.some(m => m.id === 99), false, 'mob preso a 7 SQM nao conta para fechar');
+  assert.equal(cluster.withinMargin.some(m => m.id === 99), false, 'desgarrado fora do nucleo+2');
+  assert.ok(cluster.inAoE.length >= 5, 'os 5 do nucleo fecham o cluster');
+
+  /* A ancora resolve longe da parede e NAO espera o 6o mob. */
+  const engine = createTargetEngine(config({
+    target: {
+      monsters: [{ name: '*', range: 12, minCount: 8 }], maxDistance: 12,
+      combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c',
+        perfectingLureEnabled: true, perfectingLureRange: 2, perfectingLureHpPercent: 30 },
+    },
+    hoenn: { perfectLure: false, minWildsToEngage: 8, perfectLureTimeoutMs: 10000 },
+  }), { mapProvider: () => map });
+  const tel = (tick) => ({
+    tick, position: { x: 10, y: 12, z: 7 }, playerName: 'Ash',
+    ownPokemon: { id: 50, pos: { x: 10, y: 10, z: 7 }, healthPercent: 90 },
+    healthPercent: 100, pokemonName: 'Diglett', creatures: wilds,
+  });
+  /* clusterTarget para minCount 8 = ceil(6) = 6; com 5 no raio e o desgarrado
+   * fora, a espera ativa expira (maxDist entre os 5 <= 2 -> wait 0) e libera. */
+  const res = engine.step(tel(1), createRecorder(), 0);
+  assert.equal(res.action, 'combo', 'libera pro combo com os 5 do cluster, sem esperar o preso');
+});
+
+test('Frente 2 (default): cluster liga sem o campo; soh clusterLureEnabled:false volta ao legado', () => {
+  const baseCfg = (extra = {}) => config({
+    target: {
+      monsters: [{ name: '*', range: 15, minCount: 8 }], maxDistance: 15,
+      combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c',
+        perfectingLureEnabled: true, perfectingLureRange: 2, perfectingLureHpPercent: 30, ...extra },
+    },
+    hoenn: { perfectLure: false, minWildsToEngage: 8, perfectLureTimeoutMs: 10000 },
+  });
+  const wilds = [...[[99,100],[101,100],[100,99],[100,101]].map(([x,y],i)=>creature(i+1,x,y)),
+    creature(20, 103, 100), creature(21, 100, 103)];
+  const tel = (tick) => ({
+    tick, position: { x: 100, y: 101, z: 7 }, playerName: 'Ash',
+    ownPokemon: { id: 50, pos: { x: 100, y: 100, z: 7 }, healthPercent: 90 },
+    healthPercent: 100, pokemonName: 'Diglett', creatures: wilds,
+  });
+  const map = { tile: () => ({ walkable: true }) };
+  /* SEM o campo: o cluster age por padrao (espera ativa de 450 ms; segura em t=0). */
+  const defEngine = createTargetEngine(baseCfg(), { mapProvider: () => map });
+  const held = defEngine.step(tel(1), createRecorder(), 0);
+  assert.equal(held.reason, 'waiting-perfect-lure', 'padrao ligado: espera ativa do cluster');
+  assert.equal(held.needed, 6, 'alvo do cluster = 6 (ceil 0.75*8)');
+  /* clusterLureEnabled:false -> legado: o mesmo cenario nao usa meta de 6 do cluster. */
+  const offEngine = createTargetEngine(baseCfg({ clusterLureEnabled: false }), { mapProvider: () => map });
+  const off = offEngine.step(tel(1), createRecorder(), 0);
+  assert.notEqual(off.needed, 6, 'desligado nao usa o clusterTarget do cluster');
+});
+
+test('Frente 2 (c): minCount=8 -> clusterTarget=6 (nao 3); espera ativa <=2200 ms e libera sem exigir nova amostra', () => {
+  assert.equal(clusterTargetFor(8), 6, 'minCount 8 -> ceil(0.75*8)=6');
+  assert.equal(clusterTargetFor(3), 3, 'minCount <=3 usa o proprio valor');
+  assert.equal(clusterTargetFor(4), 3, 'minCount 4 -> ceil(3)=3');
+  /* Espera ativa limitada pela fisica: (d - radius)*450, teto 2200. */
+  assert.equal(clusterConvergenceWaitMs(2, 2), 0, 'no raio: sem espera');
+  assert.equal(clusterConvergenceWaitMs(3, 2), 450);
+  assert.equal(clusterConvergenceWaitMs(4, 2), 900);
+  assert.ok(clusterConvergenceWaitMs(10, 2) <= 2200, 'nunca passa de 2200 ms');
+  assert.ok(clusterConvergenceWaitMs(10, 2) < 5000, 'sempre < janela de 5 s');
+
+  const map = { tile: () => ({ walkable: true }) };
+  const engine = createTargetEngine(config({
+    target: {
+      monsters: [{ name: '*', range: 15, minCount: 8 }], maxDistance: 15,
+      combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c',
+        perfectingLureEnabled: true, perfectingLureRange: 2, perfectingLureHpPercent: 30 },
+    },
+    hoenn: { perfectLure: false, minWildsToEngage: 8, perfectLureTimeoutMs: 10000 },
+  }), { mapProvider: () => map });
+  /* 4 no raio 2 + 2 chegando (dist 3, dentro do nucleo+2 mas fora do AoE):
+   * clusterTarget 6. Espera ativa = (3-2)*450 = 450 ms. */
+  const wilds = [...[[99,100],[101,100],[100,99],[100,101]].map(([x,y],i)=>creature(i+1,x,y)),
+    creature(20, 103, 100), creature(21, 100, 103)];
+  const tel = (tick) => ({
+    tick, position: { x: 100, y: 101, z: 7 }, playerName: 'Ash',
+    ownPokemon: { id: 50, pos: { x: 100, y: 100, z: 7 }, healthPercent: 90 },
+    healthPercent: 100, pokemonName: 'Diglett', creatures: wilds,
+  });
+  const held = engine.step(tel(1), createRecorder(), 0);
+  assert.equal(held.reason, 'waiting-perfect-lure', 'ainda dentro da espera ativa');
+  assert.equal(held.needed, 6, 'a meta e 6 mobs, nunca 3');
+  /* Mesma amostra (sem nova leitura); passou a espera ativa (>=450) e ja tem
+   * >= max(2, floor(6*0.6)=3) no raio: libera o combo SEM exigir amostra nova. */
+  const rec = createRecorder();
+  const released = engine.step(tel(1), rec, 500);
+  assert.equal(released.action, 'combo', 'espera ativa vencida com >= parcial libera sem nova amostra');
+  assert.ok(rec.events.some(e => e.name === 'hotkey' && e.parameter === 'c'));
+});
+
+test('Frente 2 (e): desgarrados nao alteram cursor idx/confirmedAbs/lap do Walker', () => {
+  const { createWalkerEngine: makeWalker } = require('../reconstruction/engines/walker-engine.cjs');
+  const waypoints = [
+    { action: 'walk', pos: { x: 10, y: 10, z: 7 } },
+    { action: 'walk', pos: { x: 14, y: 10, z: 7 } },
+    { action: 'walk', pos: { x: 18, y: 10, z: 7 } },
+  ];
+  const make = () => makeWalker({ walker: { waypoints, loop: true, stepIntervalMs: 0 } });
+  const sample = (tick, x) => ({ tick, position: { x, y: 10, z: 7 }, playerId: 1 });
+  /* Dois walkers identicos; o segundo recebe telemetria com "desgarrados"
+   * (criaturas irrelevantes). O cursor so' depende da posicao confirmada — os
+   * desgarrados nao podem mudar index/absIndex/lap. */
+  const clean = make();
+  const messy = make();
+  const sink = { command() {} };
+  const seq = [[1, 10], [2, 11], [3, 12], [4, 13]];
+  for (const [tick, x] of seq) {
+    clean.step(sample(tick, x), sink, 0);
+    messy.step({ ...sample(tick, x), creatures: [creature(900, 60, 60), creature(901, 5, 40)] }, sink, 0);
+  }
+  assert.equal(messy.state.index, clean.state.index, 'idx intocado por desgarrados');
+  assert.equal(messy.state.absIndex, clean.state.absIndex, 'confirmedAbs intocado por desgarrados');
+  assert.equal(messy.state.lap, clean.state.lap, 'lap intocado por desgarrados');
+});
+

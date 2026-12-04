@@ -319,3 +319,19 @@ test('plug-and-play PokeStop/AutoCombo: defaults para usuario novo e perfis lega
   configured.target.combo.autocomboBootstrap = 3;
   assert.throws(() => settings.validateConfig(configured), /Disparos de !autocombo/u);
 });
+
+test('clusterLureEnabled: padrao true para usuario novo e perfil legado; false manual preservado', () => {
+  const uiSchema = require('../reconstruction/app/ui/schema.js');
+  // Usuario novo: cluster ligado por padrao.
+  const fresh = settings.validateConfig(uiSchema.createConfig());
+  assert.equal(fresh.target.combo.clusterLureEnabled, true, 'novo perfil: cluster candidato por padrao');
+  // Perfil legado SEM o campo: fillDefaults aplica o default (true).
+  const legacy = uiSchema.createConfig();
+  delete legacy.target.combo.clusterLureEnabled;
+  assert.equal(settings.validateConfig(legacy).target.combo.clusterLureEnabled, true,
+    'legado sem o campo herda o padrao true');
+  // Desligar manualmente volta ao comportamento antigo.
+  const off = uiSchema.createConfig();
+  off.target.combo.clusterLureEnabled = false;
+  assert.equal(settings.validateConfig(off).target.combo.clusterLureEnabled, false, 'off manual preservado');
+});

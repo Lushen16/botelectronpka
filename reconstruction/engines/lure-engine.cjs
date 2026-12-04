@@ -133,7 +133,8 @@ function createLureEngine(config, options = {}) {
 
 function pickLureOrderTile(map, anchorPos, petPos, options = {}) {
   if (!isPosition(anchorPos) || !isPosition(petPos) || anchorPos.z !== petPos.z) return null;
-  const mode = options.mode === 'follow' ? 'follow' : 'regroup';
+  const mode = options.mode === 'follow' ? 'follow'
+    : options.mode === 'anchor' ? 'anchor' : 'regroup';
   const wilds = Array.isArray(options.wilds) ? options.wilds : [];
   const maxAhead = Number.isInteger(options.maxAhead) && options.maxAhead >= 1 ? options.maxAhead : 3;
   const releaseDist = Number.isFinite(options.releaseDist) ? options.releaseDist : 3;
@@ -184,6 +185,39 @@ function pickLureOrderTile(map, anchorPos, petPos, options = {}) {
   };
 
   if (mode === 'regroup') return pickRegroupTile('regroup');
+  if (mode === 'anchor') {
+    /* FRENTE 2 — ANCORA NO CENTROIDE DO CLUSTER.
+     * O cluster ja' esta' formado/adiantado durante a lure; em vez de empurrar o
+     * summon para ALEM do grupo (`follow` projeta o corredor), ancora no tile
+     * ABERTO (OTMM, 3x3/5x5 longe de parede) mais proximo do centroide, que
+     * ainda deixe a maior parte dos mobs no raio de AoE. Sem centroide valido
+     * cai no regroup. `anchorPos` aqui e' o centroide desejado. */
+    const aoeRadius = Number.isInteger(options.aoeRadius) && options.aoeRadius >= 1 ? options.aoeRadius : 2;
+    const center = isPosition(options.centroid) ? options.centroid : anchorPos;
+    const ring = Math.max(1, Math.min(2, Math.floor(Number.isFinite(releaseDist) ? releaseDist : 2)));
+    let best = null;
+    for (let dx = -ring; dx <= ring; dx += 1) {
+      for (let dy = -ring; dy <= ring; dy += 1) {
+        const cand = { x: petPos.x + dx, y: petPos.y + dy, z: petPos.z };
+        if (cand.x === anchorPos.x && cand.y === anchorPos.y) continue;
+        if (!inViewport(cand) || !isWalkable(cand) || isWild(cand)) continue;
+        const free = freeNeighbors(cand);
+        const centroidDist = distance(cand, center);
+        const inAoe = wilds.reduce((sum, w) => sum
+          + (w?.pos && w.healthPercent !== 0 && distance(cand, w.pos) <= aoeRadius ? 1 : 0), 0);
+        if (!best
+            || free > best.free
+            || (free === best.free && inAoe > best.inAoe)
+            || (free === best.free && inAoe === best.inAoe && centroidDist < best.centroidDist)
+            || (free === best.free && inAoe === best.inAoe && centroidDist === best.centroidDist
+              && distance(cand, petPos) < best.petDist)) {
+          best = { pos: cand, dx: cand.x - anchorPos.x, dy: cand.y - anchorPos.y, free, inAoe, centroidDist,
+            petDist: distance(cand, petPos) };
+        }
+      }
+    }
+    return best ? { pos: best.pos, dx: best.dx, dy: best.dy, mode: 'anchor' } : pickRegroupTile('anchor');
+  }
 
   const corridorAhead = Array.isArray(options.corridorAhead) ? options.corridorAhead : [];
   const ahead = corridorAhead.filter(p => isPosition(p) && p.z === anchorPos.z

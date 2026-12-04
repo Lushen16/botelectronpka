@@ -242,6 +242,103 @@ function countOuterFree(map, center) {
   return free;
 }
 
+/* ============================================================================
+ * FRENTE 2 — AGRUPAMENTO INTELIGENTE (Cluster AoE + Convergencia Ativa).
+ *
+ * Em vez de contar todos os selvagens da TELA (contagem bruta) ou so' os que
+ * orbitam o summon, escolhe o SUBCONJUNTO DENSO: o mob cujo raio de AoE contem
+ * mais selvagens (alvos prioritarios pesam 2x). Mobs a mais de
+ * `aoeRadius + CLUSTER_STRAGGLER_MARGIN` SQM do nucleo sao DESGARRADOS e
+ * ignorados para fechar a box — um bicho preso atras de parede/bobina nunca
+ * congela o combate nem puxa o centroide.
+ *
+ * `clusterTarget` e' CONTAGEM DE MOBS, nunca SQM:
+ *   minCount <= 3 ? minCount : ceil(minCount * 0.75).
+ *
+ * A convergencia e' ativa e limitada pela fisica (<= 2200 ms, sempre < 5000):
+ *   convergenceWaitMs = clamp((d - aoeRadius) * 450, 0, 2200)
+ * onde `d` e' a distancia (Chebyshev) do mob mais distante do conjunto ate' o
+ * centroide/ancora. Nao exige "2 amostras estaveis".
+ * ==========================================================================*/
+const CLUSTER_STRAGGLER_MARGIN = 2;
+const CLUSTER_CONVERGENCE_MS_PER_SQM = 450;
+const CLUSTER_CONVERGENCE_MAX_MS = 2200;
+
+/** Contagem-alvo do cluster (mobs), nunca limitada pelo raio em SQM. */
+function clusterTargetFor(minCount) {
+  const base = Number.isInteger(minCount) && minCount > 0 ? minCount : 1;
+  return base <= 3 ? base : Math.ceil(base * 0.75);
+}
+
+/** Espera ativa limitada pela fisica para os mobs convergirem (<= 2200 ms). */
+function clusterConvergenceWaitMs(maxDist, aoeRadius) {
+  const radius = Number.isInteger(aoeRadius) && aoeRadius >= 1 ? aoeRadius : 2;
+  if (!Number.isFinite(maxDist)) return CLUSTER_CONVERGENCE_MAX_MS;
+  const excess = Math.max(0, maxDist - radius);
+  return Math.min(CLUSTER_CONVERGENCE_MAX_MS, Math.round(excess * CLUSTER_CONVERGENCE_MS_PER_SQM));
+}
+
+/** IDs dos selvagens que casam com a regra de MAIOR prioridade (menor indice). */
+function highestPriorityIds(pool, rules) {
+  const ids = new Set();
+  if (!Array.isArray(rules) || !rules.length || !Array.isArray(pool)) return ids;
+  let best = Infinity;
+  for (const rule of rules) {
+    if (rule && Number.isFinite(rule.priority) && rule.priority < best) best = rule.priority;
+  }
+  if (!Number.isFinite(best)) return ids;
+  for (const mob of pool) {
+    const rule = findMatchingRule(mob?.name, rules);
+    if (rule && rule.priority === best && Number.isInteger(mob.id)) ids.add(mob.id);
+  }
+  return ids;
+}
+
+/**
+ * Seleciona o cluster denso dentro do raio de AoE.
+ * @returns {null|{core,centroid,inAoE,withinMargin,priorityInAoE,maxDist,radius}}
+ */
+function selectCluster(wilds, aoeRadius, options = {}) {
+  const radius = Number.isInteger(aoeRadius) && aoeRadius >= 1 ? aoeRadius : 2;
+  const priorityIds = options.priorityIds instanceof Set ? options.priorityIds : null;
+  const valid = (Array.isArray(wilds) ? wilds : []).filter(m => m && m.pos
+    && Number.isFinite(m.pos.x) && Number.isFinite(m.pos.y) && m.healthPercent !== 0);
+  if (!valid.length) return null;
+  const weight = m => (priorityIds && priorityIds.has(m.id) ? 2 : 1);
+  /* Nucleo: posicao que maximiza a soma PONDERADA de mobs no raio de AoE.
+   * Desempate por mais mobs (bruto) e depois pela menor soma de distancias. */
+  let core = null;
+  for (const m of valid) {
+    let score = 0;
+    let count = 0;
+    let spread = 0;
+    for (const o of valid) {
+      const d = chebyshev(m.pos, o.pos);
+      if (d <= radius) { score += weight(o); count += 1; spread += d; }
+    }
+    if (!core || score > core.score
+        || (score === core.score && count > core.count)
+        || (score === core.score && count === core.count && spread < core.spread)) {
+      core = { pos: m.pos, score, count, spread };
+    }
+  }
+  if (!core) return null;
+  /* Conjunto candidato: mobs ate' `radius + margem` do nucleo (inclui os que
+   * ainda estao chegando). Desgarrados (mais longe) ficam de fora. */
+  const withinMargin = valid.filter(m => chebyshev(core.pos, m.pos) <= radius + CLUSTER_STRAGGLER_MARGIN);
+  const sealed = valid.filter(m => chebyshev(core.pos, m.pos) <= radius);
+  if (!sealed.length) return null;
+  const centroid = {
+    x: Math.round(sealed.reduce((s, m) => s + m.pos.x, 0) / sealed.length),
+    y: Math.round(sealed.reduce((s, m) => s + m.pos.y, 0) / sealed.length),
+    z: sealed[0].pos.z,
+  };
+  const inAoE = valid.filter(m => chebyshev(centroid, m.pos) <= radius);
+  const priorityInAoE = priorityIds ? inAoE.filter(m => priorityIds.has(m.id)).length : 0;
+  const maxDist = withinMargin.reduce((max, m) => Math.max(max, chebyshev(centroid, m.pos)), 0);
+  return { core, centroid, inAoE, withinMargin, priorityInAoE, maxDist, radius };
+}
+
 /** Bounded 8-directional BFS measuring shortest step distance without diagonal corner-cutting. */
 function reachableBestTileSteps(map, start, maxSteps, playerPos, blockedSet = null) {
   const visited = new Map();
@@ -750,8 +847,33 @@ function createTargetEngine(config, options = {}) {
     const hasExplicitMinCount = rules.some(r => Number.isInteger(r?.minCount) && r.minCount > 1);
     const lureReady = (perfectLure || !hasExplicitMinCount) && minWilds > 0 && detected >= minWilds;
     const inCombat = forceClear || context.inCombat === true;
+    /* FRENTE 2 — gate do cluster. Em modo cluster (opt-in), um cluster denso com
+     * pelo menos a fracao parcial (ou alvo prioritario) e' razao para ENTRAR no
+     * combate e deixar a convergencia ativa decidir esperar/soltar — sem isso o
+     * gate inicial devolveria `luring` e nunca avaliaria o cluster. */
+    const clusterOn = comboEnabled && perfectingLureEnabled && !forceClear
+      && (combo.clusterLureEnabled !== false && hoenn.clusterLureEnabled !== false);
+    let gateCluster = null;
+    if (clusterOn) {
+      const aoeRadiusGate = Number.isInteger(combo.perfectingLureRange) && combo.perfectingLureRange >= 1
+        ? combo.perfectingLureRange : 2;
+      const gateClusterBase = hasExplicitMinCount
+        ? Math.max(...rules.filter(r => Number.isInteger(r?.minCount) && r.minCount > 1).map(r => r.minCount))
+        : (minWilds > 0 ? minWilds : 1);
+      const cluster = selectCluster(pool, aoeRadiusGate, { priorityIds: highestPriorityIds(pool, rules) });
+      if (cluster) {
+        const cTarget = clusterTargetFor(gateClusterBase);
+        const partialOk = Math.max(2, Math.floor(cTarget * 0.6));
+        /* O gate exige a fracao PARCIAL do cluster (nao basta 1 alvo isolado):
+         * senao um unico mob prioritario na tela engataria o combate e travaria
+         * a rota. A prioridade continua pesando na escolha do cluster e como
+         * escape DENTRO da espera ativa. */
+        if (cluster.inAoE.length >= partialOk) gateCluster = cluster;
+      }
+    }
 
-    if (!inCombat && !isHpEmergency && !isPerfectHpEmergency && !isShinyPriority && !minCountSatisfied && !lureReady) {
+    if (!inCombat && !isHpEmergency && !isPerfectHpEmergency && !isShinyPriority && !minCountSatisfied
+        && !lureReady && !gateCluster) {
       clearTarget();
       return { action: 'luring', emitted: [], detected, needed: minWilds || target.monsters?.find(r => r?.minCount > 1)?.minCount || 1 };
     }
@@ -848,6 +970,7 @@ function createTargetEngine(config, options = {}) {
               }
               if (!state.bestTileDone) {
                 if (context.canOrder !== false && context.suppressOrder !== true
+                    && now >= state.skillLockUntil
                     && (state.bestTileTarget?.z !== evaluation.pos.z || chebyshev(state.bestTileTarget, evaluation.pos) !== 0)
                     && state.bestTileOrderedSeq !== (telemetry.tick ?? null)
                     && state.bestTileAt.ready(now, bestTileRetry)) {
@@ -930,8 +1053,44 @@ function createTargetEngine(config, options = {}) {
         ? Math.min(minWilds, maxCapacity) : 0;
       const requiredInBox = Math.max(1, targetCount, hoennFloor);
       const boxConditionMet = monstersInBox.length >= requiredInBox;
+      /* FRENTE 2 — modo CLUSTER (LIGADO por padrao; desligue com
+       * `combo.clusterLureEnabled === false` ou `hoenn.clusterLureEnabled === false`).
+       * Substitui a espera por "box cheia no
+       * raio do pet" pela convergencia ativa sobre o SUBCONJUNTO DENSO:
+       *   - clusterTarget = mobs (minCount<=3?minCount:ceil(0.75*minCount));
+       *   - desgarrados (> aoeRadius+2 do nucleo) NAO contam para fechar;
+       *   - espera ativa limitada pela fisica (<=2200 ms, < 5000);
+       *   - libera ao convergir, ao vencer a espera com >= max(2, floor(0.6*alvo))
+       *     no raio (ou alvo prioritario), por HP baixo ou por timeout.
+       * Desligado, o comportamento e' o legado (boxClosingConverged). */
+      const clusterActive = (combo.clusterLureEnabled !== false && hoenn.clusterLureEnabled !== false)
+        && !useMask;
       let boxClosingConverged = false;
-      if (!boxConditionMet && !isTimeout && !isPerfectHpEmergency
+      if (clusterActive) {
+        const aoeRadius = Number.isInteger(combo.perfectingLureRange) && combo.perfectingLureRange >= 1
+          ? combo.perfectingLureRange : 2;
+        const priorityIds = highestPriorityIds(effectivePool, rules);
+        const cluster = selectCluster(effectivePool, aoeRadius, { priorityIds });
+        if (cluster) {
+          const baseMin = explicitRuleMin > 1 ? explicitRuleMin : (minWilds > 0 ? minWilds : 1);
+          const clusterTarget = clusterTargetFor(baseMin);
+          const inAoE = cluster.inAoE.length;
+          const convWaitMs = clusterConvergenceWaitMs(cluster.maxDist, aoeRadius);
+          const waited = now - state.perfectLureSince;
+          const partialOk = Math.max(2, Math.floor(clusterTarget * 0.6));
+          const priorityOk = cluster.priorityInAoE >= 1;
+          const converged = inAoE >= clusterTarget;
+          const waitElapsed = waited >= convWaitMs;
+          const release = isPerfectHpEmergency || isTimeout
+            || converged || (waitElapsed && (inAoE >= partialOk || priorityOk));
+          if (!release) {
+            return { action: 'combat', emitted, targetId: creature.id,
+              reason: 'waiting-perfect-lure', inBox: inAoE, needed: clusterTarget,
+              clusterTarget, convergenceWaitMs: convWaitMs, clusterInAoE: inAoE };
+          }
+        }
+        /* Sem cluster (nenhum selvagem valido): cai no combo para seguir a rota. */
+      } else if (!boxConditionMet && !isTimeout && !isPerfectHpEmergency
           && context.frameCommands === true && context.boxMode !== true && context.allowPerfectLureTimeout !== false
           && !useMask && range >= 2 && effectivePool.length >= requiredInBox
           && monstersInBox.length >= Math.max(1, Math.ceil(requiredInBox * 0.75))) {
@@ -944,7 +1103,7 @@ function createTargetEngine(config, options = {}) {
         }
       }
 
-      if (!isPerfectHpEmergency && !isTimeout && !boxConditionMet && !boxClosingConverged) {
+      if (!clusterActive && !isPerfectHpEmergency && !isTimeout && !boxConditionMet && !boxClosingConverged) {
         /* Sobrevivente de uma lure PERFECT ja' fechada: se tem ao menos 1
          * selvagem na box, libera o combo para ele sem esperar o Min Count
          * inteiro de novo. Logica escopada a `perfectLure` (ver finishCombo). */
@@ -1206,4 +1365,5 @@ function createTargetEngine(config, options = {}) {
   };
 }
 
-module.exports = { createTargetEngine, nativeComboWaitMs, ATTACK_RETRY_MS, SKILL_RETRY_MS, isShiny, effectiveFinishThreshold, findBestTile, countFreeSurrounding, countOuterFree, resolvePokestopHotkey, POKESTOP_TEXT, resolveSkillLockMs, nativeComboLockMs, DEFAULT_SKILL_LOCK_MS };
+module.exports = { createTargetEngine, nativeComboWaitMs, ATTACK_RETRY_MS, SKILL_RETRY_MS, isShiny, effectiveFinishThreshold, findBestTile, countFreeSurrounding, countOuterFree, resolvePokestopHotkey, POKESTOP_TEXT, resolveSkillLockMs, nativeComboLockMs, DEFAULT_SKILL_LOCK_MS,
+  selectCluster, clusterTargetFor, clusterConvergenceWaitMs, highestPriorityIds };

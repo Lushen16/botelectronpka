@@ -1,6 +1,6 @@
 'use strict';
 
-const { createTargetEngine, isShiny, effectiveFinishThreshold } = require('./target-engine.cjs');
+const { createTargetEngine, isShiny, effectiveFinishThreshold, selectCluster, highestPriorityIds } = require('./target-engine.cjs');
 const { createHealerEngine, createSafeHealerCycle } = require('./healer-engine.cjs');
 const { createFrameCapture } = require('./capture-engine.cjs');
 const { createAlertsEngine } = require('./alerts-engine.cjs');
@@ -87,6 +87,12 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
    * move!" empilhado). */
   let lastOrderTileKey = null;
   let lastOrderSeq = null;
+  /* `sampleSeq` do ultimo order de follow/regroup emitido. Em modo chain a
+   * projecao avanca por tick dentro da MESMA amostra e o destino recalculado
+   * muda, furando o dedupe por destino. Travar por seq garante 1 `order` por
+   * amostra de telemetria (o log 2cf89f8 media 9-11/janela). */
+  let lastFollowOrderSeq = null;
+  let lastRegroupOrderSeq = null;
   let lastRegroupOrderAt = -Infinity;
   let freshPausedWalker = false;
   let lastPokemonFollow = null;
@@ -175,6 +181,8 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     lastRegroupOrderAt = -Infinity;
     lastOrderTileKey = null;
     lastOrderSeq = null;
+    lastFollowOrderSeq = null;
+    lastRegroupOrderSeq = null;
     freshPausedWalker = false;
   }
   function reset() {
@@ -492,6 +500,9 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       const wilds = frame.creatures.filter(c => c && c.canAttack === true && c.healthPercent !== 0);
       if (pokemonFollow.holdWalker === true) {
         const minGap = repeated ? DYNAMIC_REGROUP_RETRY_MS : DYNAMIC_REGROUP_ORDER_MS;
+        /* 1 regroup `order` por amostra: mesma razao do follow (projecao muda
+         * o destino por tick sem nova leitura). */
+        if (seq !== null && seq === lastRegroupOrderSeq) return;
         if (now - lastRegroupOrderAt < minGap) return;
         const chosen = pickLureOrderTile(map, frame.position, frame.ownPokemon.pos, { mode: 'regroup', wilds });
         if (chosen) {
@@ -500,6 +511,7 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
             parameter: { pos: chosen.pos, dx: chosen.dx, dy: chosen.dy },
             extra: { source: 'lure-regroup' },
           });
+          lastRegroupOrderSeq = seq;
           lastRegroupOrderAt = now;
         }
         return;
@@ -512,33 +524,55 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
         const observedRange = repeated
           ? (Number.isFinite(pokemonFollow.distance) ? pokemonFollow.distance : distance(frame.position, frame.ownPokemon.pos))
           : distance(anchor, frame.ownPokemon.pos);
-        const chosen = pickLureOrderTile(map, anchor, frame.ownPokemon.pos, {
-          mode: 'follow',
-          corridorAhead: context.corridorAhead || [],
-          wilds,
-          range: observedRange,
-          releaseDist: pokemonFollow.releaseDist ?? luring.frontRegroupSteps,
-          maxAhead: 3,
-          repeated,
-        });
-        if (chosen) {
-          /* Dedup: nao reenviar o MESMO tile destino se a amostra nao mudou
-           * (mesmo seq). Durante hold/lure-pace sem nova leitura, os cliques
-           * repetidos empilham "Dugtrio, move!" sem efeito novo. Nova amostra
-           * (seq diferente) libera o reenvio mesmo que o tile coincida. */
-          const destKey = chosen.pos.x + ',' + chosen.pos.y + ',' + chosen.pos.z;
-          const sameDest = destKey === lastOrderTileKey;
-          const noNewSample = seq !== null && seq === lastOrderSeq;
-          if (!(sameDest && noNewSample)) {
-            orders.push({
-              name: 'order',
-              parameter: { pos: chosen.pos, dx: chosen.dx, dy: chosen.dy },
-              extra: { keepWalk: true, source: 'dynamic-lure-follow' },
+        /* Dedup ANTES de escolher o tile: em modo chain a projecao (`proj`)
+         * avanca a cada tick dentro da MESMA amostra (~480 ms), entao o
+         * `pickLureOrderTile` devolve um destino diferente por tick e o dedupe
+         * por destino nunca casa. A regra correta e' 1 follow `order` por
+         * `sampleSeq` (amostra de telemetria). Nova amostra libera; `seq`
+         * ausente (sem identidade de amostra) cai no intervalo de tempo. */
+        if (seq !== null && seq === lastFollowOrderSeq) return;
+        if (seq === null && now - lastFollowOrderAt < DYNAMIC_FOLLOW_ORDER_MS) return;
+        /* FRENTE 2: quando o cluster esta' formado/adiantado, ancora o summon
+         * no tile ABERTO do centroide (1 order limpo por seq) em vez de
+         * empurra-lo para ALEM do grupo. Opt-in por `clusterLureEnabled`. */
+        const clusterOn = settings.combo?.clusterLureEnabled !== false && hoenn.clusterLureEnabled !== false;
+        let chosen = null;
+        if (clusterOn) {
+          const aoeRadius = Number.isInteger(settings.combo?.perfectingLureRange)
+            && settings.combo.perfectingLureRange >= 1 ? settings.combo.perfectingLureRange : 2;
+          const priorityIds = highestPriorityIds(wilds, settings.monsters || []);
+          const cluster = selectCluster(wilds, aoeRadius, { priorityIds });
+          if (cluster) {
+            chosen = pickLureOrderTile(map, frame.position, frame.ownPokemon.pos, {
+              mode: 'anchor',
+              centroid: cluster.centroid,
+              wilds,
+              aoeRadius,
+              releaseDist: pokemonFollow.releaseDist ?? luring.frontRegroupSteps,
             });
-            lastOrderTileKey = destKey;
-            lastOrderSeq = seq;
-            lastFollowOrderAt = now;
           }
+        }
+        if (!chosen) {
+          chosen = pickLureOrderTile(map, anchor, frame.ownPokemon.pos, {
+            mode: 'follow',
+            corridorAhead: context.corridorAhead || [],
+            wilds,
+            range: observedRange,
+            releaseDist: pokemonFollow.releaseDist ?? luring.frontRegroupSteps,
+            maxAhead: 3,
+            repeated,
+          });
+        }
+        if (chosen) {
+          orders.push({
+            name: 'order',
+            parameter: { pos: chosen.pos, dx: chosen.dx, dy: chosen.dy },
+            extra: { keepWalk: true, source: chosen.mode === 'anchor' ? 'cluster-anchor' : 'dynamic-lure-follow' },
+          });
+          lastFollowOrderSeq = seq;
+          lastOrderTileKey = chosen.pos.x + ',' + chosen.pos.y + ',' + chosen.pos.z;
+          lastOrderSeq = seq;
+          lastFollowOrderAt = now;
         }
       }
     };

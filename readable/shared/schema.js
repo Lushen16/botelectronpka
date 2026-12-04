@@ -180,6 +180,10 @@
             ]),
             r("perfectingReboxEnabled", "Rebox"),
             r("bestTileEnabled", "Best Tile"),
+            d(
+              r("clusterLureEnabled", "Agrupamento inteligente (Cluster)", !0),
+              "ON (padrão): junta os monstros em um cluster denso, ignora desgarrados presos e solta o combo quando o grupo converge. OFF: comportamento antigo (contagem bruta da tela).",
+            ),
             r("targetCreaturesEnabled", "Marcar alvo no combo", !0),
           ]),
           n("autoRevive", "Revive automático", [

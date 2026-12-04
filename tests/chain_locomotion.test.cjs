@@ -115,7 +115,7 @@ test('seta contínua não solta em luring/chain-budget e só solta quando o comb
     config: {
       target: {
         monsters: [{ name: '*', range: 20, minCount: 2, priority: 1 }],
-        combo: { enabled: true, sequenceText: '!autocombo', perfectingLureEnabled: true, perfectingLureRange: 2 },
+        combo: { enabled: true, sequenceText: '!autocombo', perfectingLureEnabled: true, perfectingLureRange: 2, clusterLureEnabled: false },
       },
       walker: { waypoints: [point(180)] },
     },
