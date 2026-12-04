@@ -68,7 +68,7 @@ async function runLiveAudit(window, runtime, getSessions) {
       }
       report.walker.afterStart = runtime.state;
       if (runtime.state.modules.includes('walker') && !runtime.state.paused) {
-        await evaluate('document.getElementById("pause-all").click();true');
+        await evaluate('window.pka.pause().then(() => true)');
         await delay(300);
         report.walker.afterPause = runtime.state;
       }

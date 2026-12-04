@@ -118,6 +118,26 @@ test('save rejects a stale revision', () => {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('saveAsync serializes concurrent edits and preserves the prior file on a revision conflict', async () => {
+  const dir = temporary();
+  try {
+    const store = createRouteStore(dir);
+    const id = 'wk_A.lua';
+    const filename = path.join(dir, id);
+    fs.writeFileSync(filename, ROUTE_LUA);
+    const expectedRevision = store.revision(id);
+    const first = store.saveAsync(id, config(), { expectedRevision });
+    const second = store.saveAsync(id, config(), { expectedRevision });
+    const [saved, stale] = await Promise.allSettled([first, second]);
+    assert.equal(saved.status, 'fulfilled');
+    assert.equal(store.revision(id), saved.value.revision);
+    assert.equal(stale.status, 'rejected');
+    assert.match(stale.reason.message, /alterado fora do bot/u);
+    assert.equal(fs.readFileSync(filename + '.bak', 'utf8'), ROUTE_LUA);
+    assert.ok(fs.readdirSync(dir).every(entry => !entry.endsWith('.tmp')));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('reserved names and unsafe ids are rejected', () => {
   assert.equal(validRouteId('wk_folder/route.lua'), false);
   assert.equal(validRouteId('wk_folder\\route.lua'), false);

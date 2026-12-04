@@ -953,7 +953,7 @@ test('runFrameTick reancora autoRevive.interval apos latencia real de attack + c
       maxDistance: 15,
       combo: {
         enabled: true, useNativeSequence: true, nativeHotkey: 'c', lureDelay: 0,
-        bestTileEnabled: false, perfectingLureEnabled: false,
+        bestTileEnabled: false, perfectingLureEnabled: false, autocomboBootstrap: 0,
       },
       autoRevive: { enabled: true, hotkey: 'f', interval: 1500, waitForPokemon: false },
     },

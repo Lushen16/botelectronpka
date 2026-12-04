@@ -32,6 +32,7 @@
 const CARDINAL = 10;
 const DIAGONAL = 14;
 const UNKNOWN_PENALTY = 10;
+const DISTANT_CREATURE_COST_STEPS = 6;
 const MAX_NODES_DEFAULT = 6000;
 const CACHE_MS_DEFAULT = 750;
 
@@ -55,7 +56,7 @@ const keyOf = (x, y, z) => x + ',' + y + ',' + z;
 
 /* Fila de prioridade minima simples: o pior caso e' mapa pequeno e limite de
  * nos, entao o custo de um heap binario aqui e' irrelevante. Folga de parede
- * entra no modo cardinal (useTurnTie) como criterio secundario lexicografico
+ * entra na busca que pede folga como criterio secundario lexicografico
  * `(f, hug, turns)` — nunca soma no custo `g`/`f`, nunca alonga o caminho. */
 const heapLessDefault = (a, b) => a.f < b.f;
 const heapLessTurns = (a, b) => a.f < b.f - 1e-6
@@ -132,39 +133,51 @@ function createPathPlanner(options = {}) {
     return tile.walkable ? 0 : -1;       // -1 = parede
   }
 
-  function search(map, from, goal, timing, exhausted) {
+  function search(map, from, goal, timing, exhausted, referenceOrder = false, terrain = map) {
     const goalKind = classify(map, goal.x, goal.y, goal.z);
     if (goalKind < 0 || (timing?.knownOnly && goalKind !== 0)) return null;
     if (samePosition(from, goal)) return { direction: null, remaining: 0, ...(timing ? { directions: [], cost: 0 } : {}) };
-    /* Folga de parede: quantas das quatro laterais sao parede CONFIRMADA
-     * (`-1`, vista e nao caminhavel). Usada como desempate leve no modo
-     * temporal. Desconhecido/livre nao conta. */
+    const preferClearance = timing?.preferClearance === true;
+    const wallMap = preferClearance ? terrain : map;
+    /* Na hunt, mede paredes do terreno sem confundir criaturas com paredes. */
     const wallSides = (x, y, z) => {
       let walls = 0;
-      if (classify(map, x + 1, y, z) === -1) walls += 1;
-      if (classify(map, x - 1, y, z) === -1) walls += 1;
-      if (classify(map, x, y + 1, z) === -1) walls += 1;
-      if (classify(map, x, y - 1, z) === -1) walls += 1;
+      if (classify(wallMap, x + 1, y, z) === -1) walls += 1;
+      if (classify(wallMap, x - 1, y, z) === -1) walls += 1;
+      if (classify(wallMap, x, y + 1, z) === -1) walls += 1;
+      if (classify(wallMap, x, y - 1, z) === -1) walls += 1;
       return walls;
     };
     const heuristic = (x, y) => {
       if (!timing) return octile(x, y, goal.x, goal.y);
       const dx = Math.abs(x - goal.x), dy = Math.abs(y - goal.y);
-      const cardinal = timing.cardinalStepMs;
-      const diagonal = Math.min(2 * cardinal, timing.diagonalStepMs);
-      // O piso comum do OTMM é a referência do tempo restante. O custo
-      // acumulado de cada vizinho ainda usa a velocidade real do piso.
+      /* Heuristica ADMISSIVEL: o custo real de um passo e' `stepMs *
+       * terrainFactor`, e `terrainFactor` pode cair a `MIN_TERRAIN_FACTOR`
+       * (piso do OTMM). Usar o passo CHEIO superestimava o tempo restante em
+       * piso rapido -> A* inadmissivel -> caminho subotimo (reproduzido: gri
+       * de 4x4 com tiles `speed:20` deu 1701.7 contra 1660.7 do Dijkstra).
+       * O piso garante `h <= custo real` sem deixar de guiar a busca. */
+      const factor = referenceOrder ? 1 : MIN_TERRAIN_FACTOR;
+      const cardinal = timing.cardinalStepMs * factor;
+      const diagonal = Math.min(2 * cardinal, (timing.diagonalStepMs + (referenceOrder ? 0 : 1)) * factor);
       if (diagonal < cardinal) return diagonal * Math.max(dx, dy);
       return cardinal * Math.abs(dx - dy) + diagonal * Math.min(dx, dy);
     };
 
     const useTurnTie = Boolean(timing && timing.diagonalStepMs >= timing.cardinalStepMs * 2);
+    const useWallTie = preferClearance || useTurnTie;
     const stateKey = (x, y, dir) => useTurnTie ? keyOf(x, y, from.z) + ',' + dir : keyOf(x, y, from.z);
     const startKey = stateKey(from.x, from.y, null);
-    const open = new Heap(useTurnTie ? heapLessTurns : heapLessDefault);
+    const open = new Heap(useWallTie ? heapLessTurns : heapLessDefault);
     const gScore = new Map([[startKey, 0]]);
     const bestHug = new Map([[startKey, 0]]);
     const bestTurns = new Map([[startKey, 0]]);
+    // A heading can improve the remaining turn count. It cannot make up
+    // a worse cost or wall contact at the same tile.
+    const bestAtTile = useTurnTie && !referenceOrder ? new Map() : null;
+    const betterTileScore = (g, hug, otherG, otherHug) =>
+      g < otherG - 1e-6 || (Math.abs(g - otherG) <= 1e-6 && hug < otherHug);
+    bestAtTile?.set(keyOf(from.x, from.y, from.z), { g: 0, hug: 0 });
     const came = new Map();
     const closed = new Set();
     open.push({ x: from.x, y: from.y, f: heuristic(from.x, from.y), g: 0, dir: null, turns: 0, hug: 0 });
@@ -175,6 +188,8 @@ function createPathPlanner(options = {}) {
       const current = open.pop();
       const currentKey = stateKey(current.x, current.y, current.dir);
       if (closed.has(currentKey)) continue;
+      const tileBest = bestAtTile?.get(keyOf(current.x, current.y, from.z));
+      if (tileBest && betterTileScore(tileBest.g, tileBest.hug, current.g, current.hug)) continue;
       closed.add(currentKey);
       if (current.x === goal.x && current.y === goal.y) { goalKey = currentKey; break; }
       if (++nodes > maxNodes) {
@@ -199,18 +214,22 @@ function createPathPlanner(options = {}) {
         const duration = timing
           ? (diagonal ? timing.diagonalStepMs + 1 : timing.cardinalStepMs) * terrainFactor(map.tile({ x, y, z: from.z }))
           : stepCost;
-        const weight = duration + (kind === 1 ? (timing?.cardinalStepMs ?? UNKNOWN_PENALTY) : 0);
-        /* Desempate lexicografico por folga de parede: so' no modo cardinal
-         * (useTurnTie) e so' em passo CARDINAL. Nunca soma em `g`, portanto nunca
-         * troca um caminho mais curto por outro mais longo; no modo misto
-         * diagonal preserva exatamente a escolha original do A*. */
+        const soft = timing?.softTiles;
+        const softOccupied = soft?.has(keyOf(x, y, from.z))
+          || (diagonal && (soft?.has(keyOf(x, current.y, from.z)) || soft?.has(keyOf(current.x, y, from.z))));
+        const creatureCost = softOccupied ? timing.cardinalStepMs * DISTANT_CREATURE_COST_STEPS : 0;
+        const weight = duration + (kind === 1 ? (timing?.cardinalStepMs ?? UNKNOWN_PENALTY) : 0) + creatureCost;
+        /* Contato com parede so' desempata planos de mesmo custo. */
         const cost = current.g + weight;
-        const hug = useTurnTie && !diagonal ? current.hug + wallSides(x, y, from.z) : current.hug;
+        const hug = preferClearance || (useTurnTie && !diagonal) ? current.hug + wallSides(x, y, from.z) : current.hug;
         const turns = useTurnTie && current.dir !== null && current.dir !== dir ? current.turns + 1 : current.turns;
+        const tileKey = useTurnTie ? keyOf(x, y, from.z) : null;
+        const tileBest = bestAtTile?.get(tileKey);
+        if (tileBest && betterTileScore(tileBest.g, tileBest.hug, cost, hug)) continue;
         const prevCost = gScore.get(neighborKey) ?? Infinity;
         const prevHug = bestHug.get(neighborKey) ?? Infinity;
         const prevTurns = bestTurns.get(neighborKey) ?? Infinity;
-        if (useTurnTie) {
+        if (useWallTie) {
           if (cost > prevCost + 1e-6) continue;
           if (Math.abs(cost - prevCost) <= 1e-6) {
             if (hug > prevHug) continue;
@@ -222,6 +241,9 @@ function createPathPlanner(options = {}) {
         gScore.set(neighborKey, cost);
         bestHug.set(neighborKey, hug);
         bestTurns.set(neighborKey, turns);
+        if (bestAtTile && (!tileBest || betterTileScore(cost, hug, tileBest.g, tileBest.hug))) {
+          bestAtTile.set(tileKey, { g: cost, hug });
+        }
         came.set(neighborKey, { key: currentKey, dir, cost: weight });
         open.push({ x, y, f: cost + heuristic(x, y), g: cost, dir, turns, hug });
       }
@@ -279,13 +301,26 @@ function createPathPlanner(options = {}) {
     const map = getMap();
     if (!map || typeof map.tile !== 'function') return null;
     const blocked = new Set(blockedTiles.map(p => keyOf(p.x, p.y, p.z)));
+    const softTiles = timing?.softOccupants?.length
+      ? new Set(timing.softOccupants.map(p => keyOf(p.x, p.y, p.z))) : null;
     const accessible = { tile: p => blocked.has(keyOf(p.x, p.y, p.z))
       ? { seen: true, walkable: false } : map.tile(p) };
+    const timedSearch = options => {
+      let exhausted = false;
+      const exact = search(accessible, from, to, options, () => { exhausted = true; }, false, map);
+      if (!exact && !exhausted) return null;
+      if (exact && options.preferClearance) return exact;
+      // Preserve the prior route choice at equal cost: changing the order of
+      // diagonal and cardinal steps can change the samples used by the walker.
+      const fallback = search(accessible, from, to, options, undefined, true, map);
+      if (exact) return fallback && Math.abs(fallback.cost - exact.cost) <= 1e-6 ? fallback : exact;
+      return fallback ? { ...fallback, optimal: false } : null;
+    };
     try {
       // Prioriza um caminho confirmado e conserva a exploração de uma tile
       // por amostra quando só existe uma rota pelo desconhecido.
-      return search(accessible, from, to, { ...timing, knownOnly: true })
-        ?? search(accessible, from, to, timing);
+      const known = timedSearch({ ...timing, softTiles, knownOnly: true });
+      return known ?? (timing?.knownOnly ? null : timedSearch({ ...timing, softTiles }));
     } catch { return null; }
   }
 

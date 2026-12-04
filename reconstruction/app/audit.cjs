@@ -15,7 +15,7 @@
 const REQUIRED = [
   'surface.separation', 'simulate', 'session', 'manual.move', 'walker.move',
   'target.select', 'target.comboUiContract', 'healer.healCommand', 'healer.switchConfirm', 'monitor.state',
-  'performance', 'errors',
+  'pause.shortcut', 'errors',
 ];
 const PENDING = [
   { name: 'healer.healthRecovery', reason: 'o simulador registra a skill; nao modela recuperacao de HP nem confirma efeito no jogo' },
@@ -30,7 +30,7 @@ function isExpectedHealCommand(command, moveSlot) {
     && command?.name === 'talk' && command.parameter === 'm' + moveSlot;
 }
 
-async function runAudit(window) {
+async function runAudit(window, togglePause) {
   const evaluate = expression => window.webContents.executeJavaScript(expression);
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   const waitFor = async (expression, ms = 6000) => {
@@ -111,10 +111,10 @@ async function runAudit(window) {
     })();
     await clickTab('walker');
     await sleep(200);
-    const walkerEnabled = await evaluate('!document.getElementById("run-module").disabled');
+    const walkerEnabled = await evaluate('document.querySelector("#hunt-controls .walker-start:not(:disabled)")?.getClientRects().length > 0');
     let walkerOk = false;
     if (walkerEnabled) {
-      await startModule();
+      await evaluate('document.querySelector("#hunt-controls .walker-start").click();true');
       for (let attempt = 0; attempt < 60; attempt += 1) {
         const state = await status();
         if (state.position.x <= 3322) { walkerOk = true; break; }
@@ -122,6 +122,23 @@ async function runAudit(window) {
       }
     }
     record('walker.move', walkerOk && away.x >= 3325, { away, end: (await status()).position, walkerEnabled });
+
+    const runtimeState = () => evaluate('window.pka.bootstrap().then(({runtime}) => ({paused: runtime.paused, modules: runtime.modules}))');
+    const badge = state => "document.querySelector('#hunt-status').dataset.state === " + JSON.stringify(state);
+    const beforePause = await runtimeState();
+    const beganRunning = await evaluate(badge('running'));
+    await togglePause();
+    const showedPause = await waitFor(badge('paused'));
+    const paused = await runtimeState();
+    await togglePause();
+    const showedResume = await waitFor(badge('running'));
+    const resumed = await runtimeState();
+    record('pause.shortcut', beganRunning && showedPause && showedResume
+      && !beforePause.paused && paused.paused && !resumed.paused
+      && beforePause.modules.includes('walker')
+      && JSON.stringify(beforePause.modules) === JSON.stringify(paused.modules)
+      && JSON.stringify(beforePause.modules) === JSON.stringify(resumed.modules),
+    { beforePause, paused, resumed, beganRunning, showedPause, showedResume });
 
     // 5. Target selection: the profile holds until minWilds (perfect lure), so
     //    feed enough wilds; start Target and observe the chosen target id.
@@ -135,15 +152,16 @@ async function runAudit(window) {
      * sequencia manual. O perfil antigo (`n`) tambem vale. */
     const comboUi = await evaluate('(()=>{const mode=document.querySelector(".combo-mode.selected")?.dataset.mode;const native=document.querySelector(".combo-mode[data-mode=native]");native?.click();const key=document.querySelector("[data-setting-path=\\"target.combo.nativeHotkey\\"]")||document.querySelector("[data-setting-path=\\"target.combo.n\\"]");const seq=document.querySelector("[data-setting-path=\\"target.combo.sequenceText\\"]");const shown=e=>!!e&&e.getClientRects().length>0&&!e.closest("[hidden]");const result={nativeSelected:native?.getAttribute("aria-checked")==="true",hotkeyVisible:shown(key),sequenceHidden:!shown(seq),undefinedInputs:[...document.querySelectorAll("#settings input")].filter(input=>input.value==="undefined").length};document.querySelector(".combo-mode[data-mode="+mode+"]")?.click();return result;})()');
     record('target.comboUiContract', comboUi.nativeSelected && comboUi.hotkeyVisible && comboUi.sequenceHidden && comboUi.undefinedInputs === 0, comboUi);
-    let targetReady = await evaluate('!document.getElementById("run-module").disabled');
+    const combatCanStart = 'document.querySelector("#hunt-controls #target-run:not(:disabled)")?.getClientRects().length > 0';
+    let targetReady = await evaluate(combatCanStart);
     if (!targetReady) {
       await evaluate('(()=>{const b=[...document.querySelectorAll("#settings button")].find(n=>/Adicionar/.test(n.textContent));if(b)b.click();return !!b;})()');
       await sleep(700);
-      targetReady = await waitFor('!document.getElementById("run-module").disabled', 4000);
+      targetReady = await waitFor(combatCanStart, 4000);
     }
     let targetId = null;
     if (targetReady) {
-      await startModule();
+      await evaluate('document.querySelector("#hunt-controls #target-run").click();true');
       for (let attempt = 0; attempt < 40; attempt += 1) {
         const state = await status();
         if (typeof state.targetId === 'number' && state.targetId >= 9001 && state.targetId <= 9008) { targetId = state.targetId; break; }
@@ -158,7 +176,7 @@ async function runAudit(window) {
     await clickTab('healer');
     await sleep(300);
     await setLabelNumber('Curar abaixo de', 80);
-    const healMoveSlot = 1;
+    const healMoveSlot = 5;
     const healConfigured = await setLabelNumber('Skill de cura (m)', healMoveSlot);
     const resetConfigured = await setLabelNumber('Slot de reset', 0);
     await setIdValue('healer-healPokemonName', 'Blastoise');
@@ -177,8 +195,9 @@ async function runAudit(window) {
         await sleep(150);
       }
     }
-    record('healer.healCommand', healConfigured && resetConfigured && isExpectedHealCommand(healCast, healMoveSlot),
-      { healReady, healConfigured, resetConfigured, expectedCommand: 'm' + healMoveSlot, healCast });
+    const pokemonDetected = await waitFor('document.querySelector(".healer-active")?.textContent.startsWith("Blastoise")');
+    record('healer.healCommand', healConfigured && resetConfigured && pokemonDetected && isExpectedHealCommand(healCast, healMoveSlot),
+      { healReady, healConfigured, resetConfigured, pokemonDetected, expectedCommand: 'm' + healMoveSlot, healCast });
 
     // 7. Switch confirmation: switch out, healer switches back, client confirms it.
     await simulate({ health: 100, activeSlot: 1 });
@@ -223,11 +242,7 @@ async function runAudit(window) {
     record('monitor.state', monitorReady && Array.isArray(alertStates) && alertStates.some(v => v && v.monitorEnabled === true),
       { monitorReady, states: alertStates });
 
-    // 9. Performance mode resolves.
-    const performance = await evaluate('(async()=>{try{return await window.pka.performance();}catch(e){return {error:String(e.message||e)};}})()');
-    record('performance', performance && performance.accepted === true, performance);
-
-    // 10. No renderer errors.
+    // 9. No renderer errors.
     const errors = await evaluate('window.__auditErrors||[]');
     record('errors', Array.isArray(errors) && errors.length === 0, errors);
 

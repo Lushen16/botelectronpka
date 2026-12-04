@@ -211,14 +211,21 @@ test('PokeStop is sent before the combo, up to 4 attempts, then the flow continu
   } });
   const recorder = createRecorder();
   const t = telemetry();
-  const pokeStops = () => recorder.events.filter(e => e.parameter === '!pokestop').length;
+  // Default plug-and-play: hotkey VAZIA -> `!pokestop` via talk atomico.
+  const pokeStops = () => recorder.events.filter(e => e.name === 'talk' && e.parameter === '!pokestop').length;
 
   engine.step(t, recorder, 0);
-  assert.equal(recorder.events[0].name, 'attack', 'ataca antes de qualquer talk');
+  /* O Pokemon permanece parado no lugar: `!pokestop` sai SOZINHO (sem attack)
+   * antes do combo — e' o comando que mantem o corpo parado. */
+  assert.equal(recorder.events[0].name, 'talk', 'PokeStop segura o Pokemon antes de atacar');
+  assert.equal(recorder.events[0].parameter, '!pokestop', 'primeiro comando e o !pokestop');
+  assert.equal(recorder.events.filter(e => e.name === 'attack').length, 0,
+    'nao ataca durante o PokeStop (Pokemon fica parado)');
   assert.equal(pokeStops(), 1, 'manda !pokestop antes do combo');
 
   engine.step(t, recorder, 400);
   assert.equal(pokeStops(), 2, 'respeita o intervalo de retry');
+  assert.equal(recorder.events.filter(e => e.name === 'attack').length, 0);
   engine.step(t, recorder, 800);
   assert.equal(pokeStops(), 3);
   engine.step(t, recorder, 1200);
@@ -228,6 +235,29 @@ test('PokeStop is sent before the combo, up to 4 attempts, then the flow continu
   assert.equal(pokeStops(), 4, 'nao passa de 4 tentativas');
   assert.ok(recorder.events.some(e => e.parameter === '!autocombo'),
     'depois das 4 tentativas o combo sai normalmente');
+});
+
+test('PokeStop com hotkey preenchida usa a tecla e nao digita no chat', () => {
+  const engine = createTargetEngine({ target: {
+    combo: { enabled: true, useNativeSequence: true, usePokeStop: true, sequenceText: 'm5', pokestopHotkey: 'F9' },
+  } });
+  const recorder = createRecorder();
+  engine.step(telemetry(), recorder, 0);
+  const cmd = recorder.events.find(e => e.name === 'hotkey' || e.name === 'talk');
+  assert.equal(cmd.name, 'hotkey', 'PokeStop com hotkey sai como hotkey, nao talk');
+  assert.equal(cmd.parameter, 'F9', 'usa a hotkey configurada');
+});
+
+test('PokeStop cai no talk quando a config legada traz um comando de chat', () => {
+  /* Perfil antigo/errado salvou "!pokestop" no lugar da hotkey: e' tratado como
+   * hotkey vazia -> talk atomico de `!pokestop` (mesmo comportamento plug-and-play). */
+  const engine = createTargetEngine({ target: {
+    combo: { enabled: true, useNativeSequence: true, usePokeStop: true, sequenceText: 'm5', pokestopHotkey: '!pokestop' },
+  } });
+  const recorder = createRecorder();
+  engine.step(telemetry(), recorder, 0);
+  assert.equal(recorder.events[0].name, 'talk', 'valor de chat cai no talk atomico');
+  assert.equal(recorder.events[0].parameter, '!pokestop', 'envia o comando !pokestop');
 });
 
 test('PokeStop is skipped when usePokeStop is off', () => {
@@ -435,9 +465,10 @@ test('Chain telemetry unlocks Target when creatures are available even at 4.2s a
     cfgPokeStop.target.combo.usePokeStop = true;
     const pokeStopIssues = diag.targetStartIssues(cfgPokeStop, chainLive);
     const ps = pokeStopIssues.find(i => i.path === 'target.combo.usePokeStop');
-    assert.ok(ps, 'deve manter aviso de PokeStop quando ativado no chain');
-    assert.match(ps.message, /no modo chain o estado do PokeStop não é lido/u);
-    assert.doesNotMatch(ps.message, /PokeAlliance\.exe/u);
+    /* No chain o PokeStop FUNCIONA (motor segura por tempo, sem depender de
+     * conditionEvents). Nao pode haver issue bloqueando o Target por PokeStop. */
+    assert.equal(ps, undefined, 'PokeStop no chain NAO pode bloquear o Target');
+    assert.equal(pokeStopIssues.length, 0, 'PokeStop ligado no chain deve liberar o Target');
   }
 });
 

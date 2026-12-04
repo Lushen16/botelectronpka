@@ -289,3 +289,33 @@ test('Dynamic Lure aceita Recuperar 2..8 e Liberar 1..7 (< Recuperar) mantendo c
     assert.equal(reloaded.target.luring.frontRegroupSteps, expLib);
   }
 });
+
+
+test('plug-and-play PokeStop/AutoCombo: defaults para usuario novo e perfis legados', () => {
+  const uiSchema = require('../reconstruction/app/ui/schema.js');
+  // Usuario novo (createConfig): hotkey de PokeStop vazia; bootstrap 1. */
+  const fresh = uiSchema.createConfig();
+  const v = settings.validateConfig(fresh);
+  assert.equal(v.target.combo.pokestopHotkey, '', 'hotkey PokeStop vazia por padrao (talk)');
+  assert.equal(v.target.combo.autocomboBootstrap, 1, 'bootstrap padrao 1 disparo');
+  // Perfil legado sem os campos: validateConfig nao inventa os campos nem quebra. */
+  const legacy = uiSchema.createConfig();
+  delete legacy.target.combo.pokestopHotkey;
+  delete legacy.target.combo.autocomboBootstrap;
+  const lv = settings.validateConfig(legacy);
+  assert.equal('pokestopHotkey' in lv.target.combo, false, 'legado sem hotkey: campo ausente, sem erro');
+  assert.equal('autocomboBootstrap' in lv.target.combo, false, 'legado sem bootstrap: campo ausente, sem erro');
+  // Valores validos sao preservados. */
+  const configured = uiSchema.createConfig();
+  configured.target.combo.pokestopHotkey = 'F9';
+  configured.target.combo.autocomboBootstrap = 2;
+  const cv = settings.validateConfig(configured);
+  assert.equal(cv.target.combo.pokestopHotkey, 'F9');
+  assert.equal(cv.target.combo.autocomboBootstrap, 2);
+  // Valor de chat legado em pokestopHotkey e' sanitizado para vazio (talk). */
+  configured.target.combo.pokestopHotkey = '!pokestop';
+  assert.equal(settings.validateConfig(configured).target.combo.pokestopHotkey, '', '!pokestop -> vazio (talk)');
+  // Bootstrap fora de 0..2 e' rejeitado. */
+  configured.target.combo.autocomboBootstrap = 3;
+  assert.throws(() => settings.validateConfig(configured), /Disparos de !autocombo/u);
+});

@@ -1237,7 +1237,7 @@ test('effectiveFinishThreshold e isShiny por nome respeitam Deixar Shiny ligado/
     count: 0, ignoreShiny: false, active: false,
   });
   assert.deepEqual(effectiveFinishThreshold({ leaveShinyEnabled: true, leaveShinyCount: 2, finishIgnoreShiny: false }), {
-    count: 2, ignoreShiny: false, active: true,
+    count: 2, ignoreShiny: true, active: true,
   });
   assert.deepEqual(effectiveFinishThreshold({ finishRemainingCount: 1, finishIgnoreShiny: true }), {
     count: 1, ignoreShiny: true, active: true,
@@ -1362,4 +1362,101 @@ test('pickLureOrderTile prefere SQM aberto 8/8 ao acompanhar corredor perto de p
   });
   assert.equal(reg.dx > 0 && reg.dx <= 2, true);
   assert.deepEqual(reg.pos, { x: 102, y: 102, z: 7 });
+});
+
+/* ============================================================================
+ * BEST TILE — CLAREIRA COM PAREDE/BOBINAS A DIREITA E CINCO MOBS AO CENTRO.
+ *
+ * Cenario descrito pelo usuario (Dugtrio junto a bobinas na borda superior
+ * direita; cinco Magnemite a esquerda em espaco aberto). O pet 8/8 ENCOSTADO na
+ * parede/bobina era declarado `alreadyOptimal` e nunca se procurava um tile mais
+ * aberto no alcance. Reproduzido em fixture: pet em (38,4) com parede em x=39 e
+ * y=0; o motor escolhia (37,3) (outerFree 11, encostado) em vez da arena aberta
+ * a oeste. Correcao: a posicao ATUAL pontua como candidata e perde para um tile
+ * com mais folga 5x5.
+ * ========================================================================== */
+test('BestTile sai de tile 8/8 encostado em parede/bobina para arena aberta a oeste na clareira descrita', () => {
+  const W = 40, H = 30;
+  const wall = { seen: true, walkable: false };
+  const free = { seen: true, walkable: true };
+  // parede/bobinas na coluna direita (x=39) e na linha de cima (y=0)
+  const map = { tile: p => (p.x < 0 || p.y < 0 || p.x >= W || p.y >= H || p.x === W - 1 || p.y === 0) ? wall : free };
+  const player = { x: 38, y: 5, z: 7 };
+  const pool = [
+    creature(1, 30, 5, { name: 'Magnemite' }), creature(2, 29, 6, { name: 'Magnemite' }),
+    creature(3, 28, 5, { name: 'Magnemite' }), creature(4, 31, 7, { name: 'Magnemite' }),
+    creature(5, 27, 6, { name: 'Magnemite' }),
+  ];
+
+  /* Pet encostado na parede (8/8 local, mas anel 5x5 pobre): deve sair. */
+  const pinned = findBestTile(map, { x: 38, y: 4, z: 7 }, player, pool, 4);
+  assert.equal(pinned.alreadyOptimal, false, 'tile 8/8 encostado nao pode ser declarado otimo');
+  assert.ok(pinned.outerFree >= 12, 'destino deve ter folga 5x5 de arena aberta; obteve ' + pinned.outerFree);
+  assert.ok(pinned.pos.x < 38, 'deve mover para oeste, afastando-se da parede/bobina: ' + JSON.stringify(pinned.pos));
+  assert.ok(countFreeSurrounding(map, pinned.pos, player) >= 7, 'destino precisa de 7-8 vizinhos abertos');
+  assert.equal(map.tile(pinned.pos).walkable, true, 'destino tem de ser caminhavel');
+
+  /* Ja' numa arena aberta de verdade: permanece (sem ida-e-volta). */
+  const openTile = findBestTile(map, { x: 20, y: 20, z: 7 }, { x: 20, y: 22, z: 7 }, pool, 4);
+  assert.equal(openTile.alreadyOptimal, true, 'arena aberta 8/8 com folga nao deve se mover');
+  assert.deepEqual(openTile.pos, { x: 20, y: 20, z: 7 });
+});
+
+test('BestTile rejeita destino nao caminhavel/ocupado e prefere vizinhanca 7-8 livre no alcance', () => {
+  /* Piso todo livre (8/8) exceto uma parede em (13,10) e o tile do player. */
+  const map = { tile: p => (p?.z === 7 ? { walkable: !(p.x === 13 && p.y === 10) } : null) };
+  const player = { x: 10, y: 10, z: 7 };
+  // Comeca num tile 5/8 (parede a leste + player a oeste + canto de monstro)
+  const own = { x: 10, y: 9, z: 7 };
+  const pool = [creature(1, 10, 10, { name: 'Rat' })];
+  const ev = findBestTile(map, own, player, pool, 4);
+  assert.equal(ev.alreadyOptimal, false);
+  assert.equal(map.tile(ev.pos).walkable, true, 'nunca escolhe tile nao caminhavel');
+  assert.equal(ev.free >= 7, true, 'destino precisa de 7-8 vizinhos livres, obteve ' + ev.free);
+  assert.notDeepEqual(ev.pos, { x: 10, y: 10, z: 7 }, 'nunca escolhe o tile do treinador');
+  assert.notDeepEqual(ev.pos, { x: 10, y: 10, z: 7 });
+});
+
+test('BestTile aplica histerese: com pet em tile bom e pedido pendente, nao reordena por ganho irrelevante', () => {
+  const W = 40, H = 30;
+  const wall = { seen: true, walkable: false };
+  const free = { seen: true, walkable: true };
+  const map = { tile: p => (p.x < 0 || p.y < 0 || p.x >= W || p.y >= H || p.x === W - 1 || p.y === 0) ? wall : free };
+  const player = { x: 38, y: 5, z: 7 };
+  const pool = [creature(1, 30, 5), creature(2, 29, 6), creature(3, 28, 5), creature(4, 31, 7), creature(5, 27, 6)];
+  const own = { x: 38, y: 4, z: 7 };
+
+  /* Sem pedido anterior: escolhe a arena aberta a oeste. */
+  const first = findBestTile(map, own, player, pool, 4);
+  assert.equal(first.alreadyOptimal, false);
+
+  /* Pedido pendente num tile igualmente aberto (35,4, outerFree 16): a
+   * histerese mantem o pedido (sem ganho relevante) em vez de trocar de
+   * destino a cada amostra. */
+  const held = findBestTile(map, own, player, pool, 4, { previous: { x: 35, y: 4, z: 7 } });
+  assert.deepEqual(held.pos, { x: 35, y: 4, z: 7 }, 'pedido pendente bom nao pode ser trocado por empate');
+
+  /* Pedido pendente ruim (37,3, outerFree 11, encostado): ganho relevante de
+   * folga 5x5 justifica trocar. */
+  const upgraded = findBestTile(map, own, player, pool, 4, { previous: { x: 37, y: 3, z: 7 } });
+  assert.equal(upgraded.outerFree >= 12, true, 'ganho relevante de folga deve trocar o destino');
+  assert.notDeepEqual(upgraded.pos, { x: 37, y: 3, z: 7 });
+});
+
+test('BestTile muda de um tile aberto sem alvos para uma clareira que cobre cinco Magnemite', () => {
+  const map = { tile: ({ x, y }) => ({ seen: true, walkable: x >= 100 && x <= 113 && y >= 100 && y <= 111 }) };
+  const pet = { x: 110, y: 105, z: 7 };
+  const player = { x: 111, y: 109, z: 7 };
+  const pack = [[104, 104], [104, 105], [105, 104], [105, 105], [106, 105]]
+    .map(([x, y], i) => creature(i + 1, x, y, { name: 'Magnemite' }));
+  const pick = findBestTile(map, pet, player, pack, 6);
+  assert.equal(pick.aoeCount, 5);
+  assert.equal(pick.free, 8);
+  assert.equal(pick.alreadyOptimal, false);
+
+  const occupied = findBestTile(map, pet, player, pack, 6, {
+    previous: pick.pos,
+    occupants: [...pack, { pos: pick.pos, healthPercent: 100 }],
+  });
+  assert.notDeepEqual(occupied.pos, pick.pos, 'um terceiro ocupando o destino anterior invalida a ordem pendente');
 });

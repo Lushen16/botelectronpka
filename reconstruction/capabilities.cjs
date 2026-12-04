@@ -226,14 +226,22 @@ function requirementsFor(modules = [], config = {}) {
     /* Ataque + interrupcao. `attack` sai sempre (target-engine.cjs:407). */
     push('target', 'target', ['attack', INTERRUPT_COMMAND]);
 
-    /* `talk` do alvo: healSkill (274-285), lureSkill (426-432), PokeStop (535)
-     * e Best Tile. Sao caminhos independentes; qualquer um exige `talk`. */
+    /* `talk` do alvo: healSkill (274-285), lureSkill (426-432), Best Tile. Sao
+     * caminhos independentes; qualquer um exige `talk`. */
     const talkPaths = [];
     if (target.healSkill?.enabled === true) talkPaths.push('healSkill');
     if (target.lureSkill?.enabled === true) talkPaths.push('lureSkill');
-    if (combo.usePokeStop === true) talkPaths.push('PokeStop');
     if (comboRequirement(combo) === 'talk') talkPaths.push('combo');
     if (talkPaths.length) push('target', 'target-talk', ['talk']);
+
+    /* PokeStop plug-and-play: com `pokestopHotkey` preenchida exige `hotkey`
+     * (tecla da action bar); vazia exige `talk` (`!pokestop` atomico). Assim o
+     * combo nativo NAO recusa o Target quando o fallback e' talk. */
+    if (combo.usePokeStop === true) {
+      const pokestopHotkey = typeof combo.pokestopHotkey === 'string' ? combo.pokestopHotkey.trim() : '';
+      if (pokestopHotkey && !pokestopHotkey.includes('!')) push('target', 'target-pokestop', ['hotkey']);
+      else push('target', 'target-pokestop-talk', ['talk']);
+    }
 
     const comboCmd = comboRequirement(combo);
     if (comboCmd === 'combo') push('target', 'combo', ['combo']);

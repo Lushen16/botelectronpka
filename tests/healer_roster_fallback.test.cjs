@@ -21,6 +21,30 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 
 const { createHealerEngine } = require(path.join(__dirname, '..', 'reconstruction', 'engines', 'healer-engine.cjs'));
+const healerModel = require('../reconstruction/app/ui/healer-model.js');
+
+test('Healer detects the observed Pokémon and accepts a fresh chain session with no roster', () => {
+  const ownPokemon = { name: 'Dugtrio', healthPercent: 35 };
+  const telemetry = { nativeVerified: true, pulseVersion: 3, ownPokemon, mode: 'chain', intervalMs: 5000 };
+  const session = { pid: 7, online: true, ageMs: 4000, telemetry };
+  const config = { healer: { healHpPercent: 40, healPokemonName: 'dugtrio', returnPokemonName: '' } };
+  const runtime = { modules: [], paused: true };
+  assert.deepEqual(healerModel.activeEntry(telemetry), ownPokemon);
+  assert.equal(healerModel.autoPlan(config, session, runtime)?.pid, 7);
+  assert.equal(healerModel.autoPlan(config, session, { modules: ['walker'], paused: true, pid: 7 }), null);
+  assert.equal(healerModel.autoPlan(config, { ...session, stale: true }, runtime), null);
+  assert.equal(healerModel.activeEntry({ ...telemetry, switchPending: true }), null);
+});
+
+test('Healer uses the configured skill and never sends m0 when reset is disabled', () => {
+  const engine = createHealerEngine({ healer: {
+    healPokemonName: 'Dugtrio', healHpPercent: 50, healMoveSlot: 5, healResetSlot: 0,
+  } }, { switchBeforeHeal: true });
+  const telemetry = { healthPercent: 50, ownPokemon: { name: 'Dugtrio' } };
+  const sink = { command() {} };
+  assert.deepEqual(engine.step(telemetry, sink, 0).emitted, [['talk', 'm5']]);
+  assert.deepEqual(engine.step({ ...telemetry, healthPercent: 100 }, sink, 1000).emitted, []);
+});
 
 const CFG = {
   healer: {

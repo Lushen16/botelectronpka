@@ -51,8 +51,25 @@ function createRelaunchHandler({
   argv = process.argv,
   pid = process.pid,
   execPath = process.execPath,
+  cleanupTimeoutMs = 2500,
 } = {}) {
   let inProgress = false;
+
+  /* Limita uma etapa de limpeza para que o relaunch NUNCA fique preso: com uma
+   * sessao de jogo viva, `engineRuntime.close()` (stop + adapter.close) pode
+   * demorar ou travar; sem teto o IPC `pka-app:relaunch` jamais resolvia e o
+   * botao "Atualizacao" ficava em "Atualizando..." para sempre, sem reiniciar. */
+  const bounded = async (fn, ms = cleanupTimeoutMs) => {
+    if (typeof fn !== 'function') return;
+    let timer;
+    try {
+      await Promise.race([
+        Promise.resolve().then(fn),
+        new Promise(resolve => { timer = setTimeout(resolve, ms); }),
+      ]);
+    } catch { /* limpeza best-effort: o relaunch tem de prosseguir */ }
+    finally { if (timer) clearTimeout(timer); }
+  };
 
   return async function relaunch() {
     if (inProgress) return { accepted: false, busy: true };
@@ -62,10 +79,10 @@ function createRelaunchHandler({
       try { unregisterShortcuts?.(); } catch {}
       try { closeLook?.(); } catch {}
       try { closeMonitor?.(); } catch {}
-      try { await closeRuntime?.(); } catch {}
+      await bounded(closeRuntime);
       try { stopProviders?.(); } catch {}
-      try { await session?.defaultSession?.clearCache?.(); } catch {}
-      try { await session?.defaultSession?.clearCodeCaches?.({}); } catch {}
+      await bounded(() => session?.defaultSession?.clearCache?.());
+      await bounded(() => session?.defaultSession?.clearCodeCaches?.({}));
       if (env && typeof env === 'object') {
         delete env.ELECTRON_RUN_AS_NODE;
         delete env.ELECTRON_NO_ASAR;

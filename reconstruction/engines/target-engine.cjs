@@ -17,15 +17,72 @@ const SKILL_RETRY_MS = 300;
  *   - fase `Aguardando confirmacao de PokeStop` dura 1.375 ms de mediana
  *
  * Ele tenta 4x e SEGUE o fluxo mesmo sem confirmacao — nao trava a hunt por
- * causa do pokestop. `combo.usePokeStop === true` na config real. */
+ * causa do pokestop. `combo.usePokeStop === true` na config real.
+ *
+ * ENVIO: PLUG-AND-PLAY. `combo.pokestopHotkey` e' OPCIONAL e vazio por padrao.
+ *   - VAZIO (padrao): manda `!pokestop` via `talk` ATOMICO (Enter -> WM_CHAR
+ *     em rajada -> Enter, sem sleep por caractere) e o `walker_input.py`
+ *     reafirma a seta do HeldArrow logo depois, para o Walker nao micro-parar.
+ *   - PREENCHIDO: manda a tecla da action bar via `hotkey` (mesmo canal do
+ *     Medicine), sem abrir chat.
+ * Qualquer valor invalido (contem `!`, longo demais) cai no caminho de talk. */
 const POKESTOP_TEXT = '!pokestop';
 const POKESTOP_ATTEMPTS = 4;
 const POKESTOP_RETRY_MS = 400;
+
+/* Resolve a hotkey OPCIONAL de PokeStop. Vazio/invalido => null (o chamador
+ * cai no `talk '!pokestop'`). Preenchido e plausivel => a tecla. */
+function resolvePokestopHotkey(combo) {
+  const raw = combo && typeof combo.pokestopHotkey === 'string' ? combo.pokestopHotkey.trim() : '';
+  if (!raw || raw.includes('!') || raw.length > 32) return null;
+  return raw;
+}
 
 function nativeComboWaitMs(combo, hoenn) {
   const fallback = hoenn?.comboFallbackMs;
   return Math.max(Number(combo?.stepDelay) || 0,
     Number.isFinite(fallback) && fallback > 0 ? fallback : 3000);
+}
+
+/* TRAVA DE RESOLUCAO DE SKILL (skill lock / cast window).
+ *
+ * Skills de dois tempos como "Dig" entram no chao e so' aplicam o dano alguns
+ * segundos depois. O combo termina no ENVIO da ultima skill; o Revive dispara
+ * `autoRevive.interval` ms depois e CANCELA o segundo tempo do Dig (dano
+ * perdido). Aqui resolvemos, para a skill recem-disparada, quantos ms o combo
+ * ainda precisa de silencio antes de liberar o Revive/troca.
+ *
+ * `combo.skillLockMoves`: lista de slots (ex.: "m5") ou nomes de skill ("dig")
+ * separados por virgula/espaco. `combo.skillLockMs`: janela de resolucao
+ * (padrao DEFAULT_SKILL_LOCK_MS). Sem skill na lista / desligado -> 0 (combo
+ * mantem a velocidade atual, sem atraso extra). */
+const DEFAULT_SKILL_LOCK_MS = 3000;
+function parseSkillLockMoves(raw) {
+  if (typeof raw !== 'string') return [];
+  return raw.split(/[,;\s]+/u).map(v => v.trim().toLowerCase()).filter(Boolean);
+}
+function resolveSkillLockMs(combo, parameter) {
+  if (!combo || typeof parameter !== 'string') return 0;
+  const moves = parseSkillLockMoves(combo.skillLockMoves);
+  if (!moves.length) return 0;
+  const wanted = parameter.trim().toLowerCase();
+  /* `!autocombo` no modo frame tambem e' combo NATIVO (o jogo executa a
+   * sequencia): nao ha' slot para casar, entao arma a trava inteira. */
+  if (wanted === '!autocombo') return nativeComboLockMs(combo);
+  if (!wanted || !moves.includes(wanted)) return 0;
+  const ms = Number(combo.skillLockMs);
+  return Number.isFinite(ms) && ms > 0 ? ms : DEFAULT_SKILL_LOCK_MS;
+}
+/* No combo NATIVO o bot manda um unico `hotkey`/`combo '!autocombo'` e o JOGO
+ * executa a sequencia — nao ha' parametro de slot (`m5`) para casar. Se o
+ * usuario configurou alguma skill na lista, presume-se que o combo nativo a
+ * contem; entao armamos a trava inteira no disparo para nao cortar o Dig pelo
+ * Revive (o gancho do ramo `talk` sozinho nao cobria o modo nativo). */
+function nativeComboLockMs(combo) {
+  const moves = parseSkillLockMoves(combo?.skillLockMoves);
+  if (!moves.length) return 0;
+  const ms = Number(combo.skillLockMs);
+  return Number.isFinite(ms) && ms > 0 ? ms : DEFAULT_SKILL_LOCK_MS;
 }
 
 function rosterUuid(telemetry, name) {
@@ -58,7 +115,7 @@ function effectiveFinishThreshold(combo) {
   if (combo.leaveShinyEnabled === true) {
     const raw = Number(combo.leaveShinyCount ?? combo.finishRemainingCount ?? 2);
     const count = Number.isInteger(raw) && raw > 0 ? raw : 0;
-    return { count, ignoreShiny: combo.finishIgnoreShiny === true, active: count > 0 };
+    return { count, ignoreShiny: true, active: count > 0 };
   }
   if (combo.leaveShinyEnabled === false) {
     return { count: 0, ignoreShiny: false, active: false };
@@ -205,10 +262,29 @@ function reachableBestTileSteps(map, start, maxSteps, playerPos, blockedSet = nu
   return visited;
 }
 
+/* Raio (Chebyshev) usado para contar a cobertura AoE de um tile: quantos
+ * selvagens do pool ficam a <= 2 SQM do centro. E' a mesma nocao de "box" do
+ * Perfect lure, mas so' como criterio de pontuacao do Best Tile. */
+const BEST_TILE_AOE_RADIUS = 2;
+/* Faixa de folga: um tile cujo anel 5x5 tem >= 12 tiles livres e' "arena
+ * aberta"; abaixo disso e' corredor/borda. A comparacao e' por FAIXA, nao por
+ * contagem exata, para nao trocar de destino por 1 tile de diferenca (evita
+ * ordens de move repetidas). */
+const BEST_TILE_OPEN_RING = 12;
+const clearanceBand = outerFree => (Number.isFinite(outerFree) && outerFree >= BEST_TILE_OPEN_RING ? 1 : 0);
+
+/* A mesma margem vale para escolher um destino e substituir uma ordem pendente.
+ * Distancias e a folga fina so' desempatam quando a qualidade e' igual. */
+function compareBestTileQuality(cand, best) {
+  return cand.free - best.free
+    || Number(cand.pathClear) - Number(best.pathClear)
+    || cand.clearanceBand - best.clearanceBand
+    || cand.aoeCount - best.aoeCount;
+}
+
 function isBetterBestTile(cand, best) {
-  if (!best) return true;
-  if (cand.free !== best.free) return cand.free > best.free;
-  if (cand.pathClear !== best.pathClear) return cand.pathClear;
+  const quality = compareBestTileQuality(cand, best);
+  if (quality !== 0) return quality > 0;
   if (cand.bfsSteps !== best.bfsSteps) return cand.bfsSteps < best.bfsSteps;
   if (cand.outerFree !== best.outerFree) return cand.outerFree > best.outerFree;
   if (cand.petSqDist !== best.petSqDist) return cand.petSqDist < best.petSqDist;
@@ -216,25 +292,60 @@ function isBetterBestTile(cand, best) {
   return cand.trainerDist < best.trainerDist;
 }
 
-function findBestTile(map, ownPos, playerPos, pool = [], range = 4) {
+/* Monta a pontuacao de um tile em `cand`. `bfsSteps` e' o custo de passos desde
+ * a posicao do pet (pathClear = caminho sem monstros). */
+function bestTileCandidate(map, cand, dx, dy, pool, playerPos, pathClear, bfsSteps) {
+  const free = countFreeSurrounding(map, cand, playerPos);
+  const outerFree = countOuterFree(map, cand);
+  return {
+    pos: cand,
+    free,
+    pathClear: pathClear === true,
+    clearanceBand: clearanceBand(outerFree),
+    bfsSteps,
+    aoeCount: pool.reduce((sum, m) => sum + (chebyshev(cand, m.pos) <= BEST_TILE_AOE_RADIUS ? 1 : 0), 0),
+    outerFree,
+    petSqDist: dx * dx + dy * dy,
+    monsterDistSum: pool.reduce((sum, m) => sum + chebyshev(cand, m.pos), 0),
+    trainerDist: playerPos ? chebyshev(playerPos, cand) : 0,
+  };
+}
+
+/**
+ * @param {object} [options]
+ * @param {{x:number,y:number,z:number}|null} [options.previous] destino ja'
+ *   ordenado no ciclo anterior. Serve para histerese: se o novo calculo nao
+ *   trouxer ganho relevante, mantem o anterior e evita nova ordem.
+ */
+function findBestTile(map, ownPos, playerPos, pool = [], range = 4, options = {}) {
   if (!map || typeof map.tile !== 'function'
       || !ownPos || !Number.isFinite(ownPos.x) || !Number.isFinite(ownPos.y) || !Number.isInteger(ownPos.z)) {
     return null;
   }
-  const currentFree = countFreeSurrounding(map, ownPos, playerPos);
-  if (currentFree >= 8) {
-    return { pos: { ...ownPos }, free: currentFree, currentFree, outerFree: countOuterFree(map, ownPos), alreadyOptimal: true };
-  }
   const searchRange = Math.max(1, Math.min(6, Number.isInteger(range) ? range : 4));
-  const wildSet = new Set();
-  if (Array.isArray(pool)) {
-    for (const m of pool) {
-      if (m?.pos && m.pos.z === ownPos.z && m.healthPercent !== 0) wildSet.add(`${m.pos.x},${m.pos.y}`);
+  const occupants = options?.occupants ?? pool;
+  const livingOnFloor = m => m?.pos?.z === ownPos.z && m.healthPercent !== 0
+    && Number.isFinite(m.pos.x) && Number.isFinite(m.pos.y);
+  const targets = Array.isArray(pool) ? pool.filter(livingOnFloor) : [];
+  const occupied = new Set();
+  if (Array.isArray(occupants)) {
+    for (const m of occupants) {
+      if (livingOnFloor(m)) occupied.add(`${m.pos.x},${m.pos.y}`);
     }
   }
   const terrainSteps = reachableBestTileSteps(map, ownPos, searchRange, playerPos, null);
-  const clearSteps = reachableBestTileSteps(map, ownPos, searchRange, playerPos, wildSet);
-  let best = null;
+  const clearSteps = occupied.size ? reachableBestTileSteps(map, ownPos, searchRange, playerPos, occupied) : terrainSteps;
+  /* A posicao ATUAL entra na disputa como candidata (bfsSteps 0, caminho
+   * trivialmente limpo). Antes, um pet num tile 8/8 ENCOSTADO em parede/bobina
+   * era declarado `alreadyOptimal` e nunca se procurava um tile mais aberto no
+   * alcance — era o "Best Tile junto da parede". Com a posicao atual pontuando
+   * como as demais, so' sai do lugar quando um candidato ganha em vizinhos
+   * livres / caminho limpo / folga (5x5) / AoE; empate mantem o mais perto
+   * (bfsSteps 0 vence), entao nao ha' ida-e-volta. */
+  const current = bestTileCandidate(map, { ...ownPos }, 0, 0, targets, playerPos, true, 0);
+  const previous = options?.previous;
+  let best = current;
+  let pending = null;
   for (let dx = -searchRange; dx <= searchRange; dx += 1) {
     for (let dy = -searchRange; dy <= searchRange; dy += 1) {
       if (dx === 0 && dy === 0) continue;
@@ -243,30 +354,27 @@ function findBestTile(map, ownPos, playerPos, pool = [], range = 4) {
       if (!terrainSteps.has(key) || !tileWalkable(map, cand)) continue;
       if (playerPos && cand.x === playerPos.x && cand.y === playerPos.y && cand.z === playerPos.z) continue;
       if (playerPos && (Math.abs(cand.x - playerPos.x) > 7 || Math.abs(cand.y - playerPos.y) > 5)) continue;
-      if (wildSet.has(key)) continue;
-      const free = countFreeSurrounding(map, cand, playerPos);
-      if (free <= currentFree) continue;
+      if (occupied.has(key)) continue;
       const pathClear = clearSteps.has(key);
       const bfsSteps = pathClear ? clearSteps.get(key) : terrainSteps.get(key);
-      const outerFree = countOuterFree(map, cand);
-      const petSqDist = dx * dx + dy * dy;
-      const monsterDistSum = Array.isArray(pool)
-        ? pool.reduce((sum, m) => sum + (m?.pos ? chebyshev(cand, m.pos) : 0), 0)
-        : 0;
-      const trainerDist = playerPos ? chebyshev(playerPos, cand) : 0;
-      const candidate = { pos: cand, free, pathClear, bfsSteps, outerFree, petSqDist, monsterDistSum, trainerDist };
+      const candidate = bestTileCandidate(map, cand, dx, dy, targets, playerPos, pathClear, bfsSteps);
+      if (previous?.z === cand.z && chebyshev(previous, cand) === 0) pending = candidate;
       if (isBetterBestTile(candidate, best)) best = candidate;
     }
   }
-  if (!best) return { pos: { ...ownPos }, free: currentFree, currentFree, outerFree: countOuterFree(map, ownPos), alreadyOptimal: true };
+  /* Histerese: mantem o destino do ciclo anterior se o novo nao trouxer ganho
+   * relevante. O anterior precisa continuar alcancavel e no mesmo andar. */
+  if (best !== current && pending && compareBestTileQuality(best, pending) <= 0) best = pending;
   return {
     pos: best.pos,
     free: best.free,
-    currentFree,
+    currentFree: current.free,
     outerFree: best.outerFree,
+    clearanceBand: best.clearanceBand,
+    aoeCount: best.aoeCount,
     bfsSteps: best.bfsSteps,
     pathClear: best.pathClear,
-    alreadyOptimal: false,
+    alreadyOptimal: best === current,
   };
 }
 
@@ -276,10 +384,25 @@ function createTargetEngine(config, options = {}) {
   const combo = target.combo || {};
   const comboEnabled = combo.enabled === true;
   const ignored = new Set([...ignoredNames(target.ignoredCreaturesText), ...ignoredNames(hoenn.ignoredCreaturesText)]);
+  const ignoredByName = new Map();
+  function shouldIgnore(name) {
+    if (!ignored.size || !name) return false;
+    if (ignoredByName.has(name)) return ignoredByName.get(name);
+    const matches = isIgnored(name, ignored);
+    if (ignoredByName.size >= 256) ignoredByName.clear();
+    ignoredByName.set(name, matches);
+    return matches;
+  }
   const minWilds = Number.isInteger(hoenn.minWildsToEngage) ? hoenn.minWildsToEngage : 0;
   const perfectLure = hoenn.perfectLure === true && hoenn.forceBox !== true;
   const perfectingLureEnabled = combo.perfectingLureEnabled === true || perfectLure;
   const bestTileEnabled = combo.bestTileEnabled === true || hoenn.bestTile === true;
+  const comboSafety = Number(combo.perfectingLureHpPercent ?? NaN);
+  const hoennSafety = Number(hoenn.perfectLureMinHp ?? NaN);
+  const primarySafety = perfectLure ? hoennSafety : comboSafety;
+  const fallbackSafety = perfectLure ? comboSafety : hoennSafety;
+  const safetyHp = Number.isFinite(primarySafety) ? primarySafety
+    : Number.isFinite(fallbackSafety) ? fallbackSafety : 30;
   const state = {
     targetId: null, attackAt: new Cooldown(), attackDispatched: false, targetSince: null,
     attackObservation: null, deferredTargets: new Map(), attackDeadlines: new Map(), attemptsByTarget: new Map(),
@@ -287,8 +410,10 @@ function createTargetEngine(config, options = {}) {
     medicineAt: new Cooldown(), medicinePrepared: false, finishing: null,
     pokeStopTries: 0, pokeStopAt: new Cooldown(), comboPokemonName: null, lastSkillCommand: null, rotationKeys: new Set(),
     bestTileSince: null, bestTileDone: false, bestTileTries: 0, bestTileAt: new Cooldown(),
-    bestTileTarget: null, bestTileOrderedSeq: null, perfectLureSince: null,
+    bestTileTarget: null, bestTileOrderedSeq: null, perfectLureSince: null, survivorRepeat: false,
     healAt: new Cooldown(), lureAt: new Cooldown(), blocked: new Set(),
+    /* Fim da janela de resolucao de skill de dois tempos (Dig). 0 = nenhuma. */
+    skillLockUntil: 0,
   };
   let tickNow = 0;
   let engine = new TargetEngine({}, { now: () => tickNow });
@@ -313,10 +438,12 @@ function createTargetEngine(config, options = {}) {
     return (Array.isArray(telemetry?.creatures) ? telemetry.creatures : [])
       .filter(creature => creature && creature.canAttack === true
         && Number.isInteger(creature.id) && creature.id > 0 && creature.id <= 0xffffffff
-        && creature.creatureType !== 3 && creature.isOwnPokemon !== true
+        && creature.creatureType !== 3 && creature.isOwnPokemon !== true && creature.ownPokemon !== true
+        && (creature.type === undefined || creature.type === 1)
+        && (creature.name == null || typeof creature.name === 'string')
         && creature.creatureType !== 0 && creature.is_player !== true
         && (ownId === undefined || creature.id !== ownId))
-      .filter(creature => !isIgnored(creature.name, ignored));
+      .filter(creature => !shouldIgnore(creature.name));
   }
 
   function candidates(telemetry, player, settings) {
@@ -332,6 +459,19 @@ function createTargetEngine(config, options = {}) {
       return true;
     }
     restartCombo({ preserveBestTile: combo.targetCreaturesEnabled !== false && state.bestTileDone === true });
+    /* Perfect lure com SOBREVIVENTE dentro da box: repete o combo para ele sem
+     * exigir o Min Count inteiro de novo (o Perfect ja' fechou uma vez). So'
+     * vale com `perfectLure` (o Perfect real); `perfectingLureEnabled` sem
+     * `perfectLure` NAO arma — preserva o fluxo pos-revive. Definido APOS o
+     * restart (que nao zera o flag, mas padroniza o ciclo). */
+    if (perfectLure) {
+      const center = telemetry?.ownPokemon?.pos || telemetry?.position;
+      const range = Number.isInteger(combo.perfectingLureRange) && combo.perfectingLureRange >= 1
+        ? combo.perfectingLureRange : 1;
+      const insideBox = Boolean(center) && remaining.some(c => c.pos
+        && Math.max(Math.abs(c.pos.x - center.x), Math.abs(c.pos.y - center.y)) <= range);
+      state.survivorRepeat = insideBox;
+    }
     return false;
   }
 
@@ -347,11 +487,15 @@ function createTargetEngine(config, options = {}) {
         if (boxed.length) working = boxed;
       }
     }
+    /* Alcance/Max Distance contam a partir do POKEMON quando a posicao dele e'
+     * conhecida (`ownPos`); senao do treinador. Sem isto, selvagens colados no
+     * pet mas longe do treinador eram descartados aqui de novo (Perfect lure). */
+    const anchor = ownPos || player;
     if (ownPos && working.some(c => !(c.pos && c.pos.x === ownPos.x && c.pos.y === ownPos.y && c.pos.z === ownPos.z))) {
       const nonOverlapping = working.filter(c => !(c.pos && c.pos.x === ownPos.x && c.pos.y === ownPos.y && c.pos.z === ownPos.z));
-      return engine.selectTarget(player, nonOverlapping, settings);
+      return engine.selectTarget(anchor, nonOverlapping, settings);
     }
-    return engine.selectTarget(player, working, settings);
+    return engine.selectTarget(anchor, working, settings);
   }
 
   function restartCombo(opts = {}) {
@@ -502,8 +646,15 @@ function createTargetEngine(config, options = {}) {
       .filter(v => typeof v === 'string' && /^m[1-9]\d*$/u.test(v));
   }
 
-  function comboReady(now, fallbackDelay) {
-    if (state.comboIndex === 0) return now - state.targetSince >= Math.max(0, Number(combo.lureDelay) || 0);
+  function comboReady(now, fallbackDelay, skipLureDelay = false) {
+    /* `skipLureDelay`: emergencia de HP do Pokemon no inicio do combo — o tank
+     * esta' morrendo, entao NAO espera o `lureDelay` (que existe para os
+     * monstros chegarem). Sem isto, uma amostra nova escolhe o alvo no mesmo
+     * tick e o `lureDelay` adiava o combo justamente quando o HP despencou. */
+    if (state.comboIndex === 0) {
+      if (skipLureDelay) return true;
+      return now - state.targetSince >= Math.max(0, Number(combo.lureDelay) || 0);
+    }
     return state.comboAt.ready(now, Math.max(0, Number(combo.stepDelay) || fallbackDelay));
   }
 
@@ -540,9 +691,11 @@ function createTargetEngine(config, options = {}) {
       const rule = findMatchingRule(creature.name, rules);
       return Boolean(rule) && chebyshev(origin, creature.pos) <= rule.range;
     });
-    // O alcance por regra ja foi aplicado acima; a selecao nao deve filtrar de novo.
+    // O alcance por regra ja foi aplicado acima (a partir do `origin`/pet); a
+    // selecao nao deve filtrar de novo pelo TREINADOR, senao selvagens colados
+    // no Pokemon mas longe do treinador somem do pool. Usa `origin`.
     const pool = inRange.length
-      ? engine.filterCandidates(player, inRange, { ...settings, maxDistance: Number.MAX_SAFE_INTEGER })
+      ? engine.filterCandidates(origin, inRange, { ...settings, maxDistance: Number.MAX_SAFE_INTEGER })
       : [];
     if (state.finishing) {
       if (pool.length && pool.every(creature => state.finishing.has(creature.id))) {
@@ -565,6 +718,9 @@ function createTargetEngine(config, options = {}) {
 
     const emergencyHpGate = Number(target.lowHpComboPercent ?? combo.lowHpComboPercent);
     const isHpEmergency = Number.isInteger(emergencyHpGate) && emergencyHpGate > 0 && Number.isFinite(telemetry.healthPercent) && telemetry.healthPercent <= emergencyHpGate;
+    const petHp = telemetry.ownPokemon?.healthPercent;
+    const isPerfectHpEmergency = comboEnabled && perfectingLureEnabled && safetyHp > 0
+      && Number.isFinite(petHp) && petHp > 0 && petHp <= safetyHp;
     const shinyFound = pool.some(isShiny);
     const isShinyPriority = target.shinyPriorityEnabled === true && shinyFound;
     const minCountSatisfied = checkMinCountMet(pool, rules, minWilds);
@@ -572,7 +728,7 @@ function createTargetEngine(config, options = {}) {
     const lureReady = (perfectLure || !hasExplicitMinCount) && minWilds > 0 && detected >= minWilds;
     const inCombat = context.inCombat === true;
 
-    if (!inCombat && !isHpEmergency && !isShinyPriority && !minCountSatisfied && !lureReady) {
+    if (!inCombat && !isHpEmergency && !isPerfectHpEmergency && !isShinyPriority && !minCountSatisfied && !lureReady) {
       clearTarget();
       return { action: 'luring', emitted: [], detected, needed: minWilds || target.monsters?.find(r => r?.minCount > 1)?.minCount || 1 };
     }
@@ -626,23 +782,13 @@ function createTargetEngine(config, options = {}) {
       }
     }
 
-    const lowHpGate = Number(target.lowHpComboPercent ?? combo.lowHpComboPercent);
-    const lowHpOnly = comboEnabled && Number.isInteger(lowHpGate) && lowHpGate > 0
-      && !(Number.isFinite(health) && health <= lowHpGate);
-
-    const petHp = telemetry?.ownPokemon?.healthPercent ?? telemetry?.healthPercent ?? 100;
-    const comboSafety = combo.perfectingLureHpPercent !== undefined && combo.perfectingLureHpPercent !== null
-      ? Number(combo.perfectingLureHpPercent) : NaN;
-    const hoennSafety = hoenn.perfectLureMinHp !== undefined && hoenn.perfectLureMinHp !== null
-      ? Number(hoenn.perfectLureMinHp) : NaN;
-    const safetyHp = perfectLure
-      ? (Number.isFinite(hoennSafety) ? hoennSafety : Number.isFinite(comboSafety) ? comboSafety : 30)
-      : (Number.isFinite(comboSafety) ? comboSafety : Number.isFinite(hoennSafety) ? hoennSafety : 30);
-    const isPerfectHpEmergency = safetyHp > 0 && petHp <= safetyHp;
+    const lowHpOnly = comboEnabled && Number.isInteger(emergencyHpGate) && emergencyHpGate > 0
+      && !isHpEmergency && !isPerfectHpEmergency;
+    const emergencyComboStart = isPerfectHpEmergency && state.comboIndex === 0;
 
     if (comboEnabled && !lowHpOnly && bestTileEnabled && !state.bestTileDone && state.comboIndex === 0
         && !context.hotkeysBlocked) {
-      if (perfectingLureEnabled && isPerfectHpEmergency) {
+      if (isPerfectHpEmergency) {
         state.bestTileDone = true;
       } else {
         const bestTileRange = Number.isInteger(hoenn.bestTileRange) && hoenn.bestTileRange >= 1
@@ -657,7 +803,11 @@ function createTargetEngine(config, options = {}) {
           if (!ownPos) {
             state.bestTileDone = true;
           } else {
-            const evaluation = findBestTile(map, ownPos, position, pool, bestTileRange);
+            /* `previous` = destino ja' ordenado no ciclo anterior. A histerese
+             * dentro de `findBestTile` evita reordenar para um tile que so'
+             * ganha em desempate fino (era o "move repetido" ao lado da parede). */
+            const evaluation = findBestTile(map, ownPos, position, pool, bestTileRange,
+              { previous: state.bestTileTarget, occupants: telemetry.creatures });
             if (!evaluation || evaluation.alreadyOptimal
                 || (state.bestTileTarget && ownPos.x === state.bestTileTarget.x
                   && ownPos.y === state.bestTileTarget.y && ownPos.z === state.bestTileTarget.z)) {
@@ -674,6 +824,7 @@ function createTargetEngine(config, options = {}) {
               }
               if (!state.bestTileDone) {
                 if (context.canOrder !== false && context.suppressOrder !== true
+                    && (state.bestTileTarget?.z !== evaluation.pos.z || chebyshev(state.bestTileTarget, evaluation.pos) !== 0)
                     && state.bestTileOrderedSeq !== (telemetry.tick ?? null)
                     && state.bestTileAt.ready(now, bestTileRetry)) {
                   state.bestTileTarget = evaluation.pos;
@@ -710,6 +861,9 @@ function createTargetEngine(config, options = {}) {
             return { action: 'combat', emitted, targetId: creature.id,
               reason: 'best-tile-wait', attempt: state.bestTileTries };
           }
+          /* Ja' esta' no melhor tile possivel (sem mapa para refinar o centro):
+           * Best Tile RESOLVIDO — marca para liberar PokeStop/combo. */
+          state.bestTileDone = true;
         } else {
           state.bestTileDone = true;
         }
@@ -767,12 +921,55 @@ function createTargetEngine(config, options = {}) {
       }
 
       if (!isPerfectHpEmergency && !isTimeout && !boxConditionMet && !boxClosingConverged) {
-        return { action: 'combat', emitted, targetId: creature.id,
-          reason: 'waiting-perfect-lure', inBox: monstersInBox.length, needed: requiredInBox };
+        /* Sobrevivente de uma lure PERFECT ja' fechada: se tem ao menos 1
+         * selvagem na box, libera o combo para ele sem esperar o Min Count
+         * inteiro de novo. Logica escopada a `perfectLure` (ver finishCombo). */
+        if (!(state.survivorRepeat === true && monstersInBox.length >= 1)) {
+          return { action: 'combat', emitted, targetId: creature.id,
+            reason: 'waiting-perfect-lure', inBox: monstersInBox.length, needed: requiredInBox };
+        }
       }
     }
 
     const allowAttack = !(comboEnabled && combo.targetCreaturesEnabled === false);
+    /* POKESTOP — "o Pokemon permanece parado no lugar com a hotkey de PokeStop".
+     *
+     * Quando o Best Tile ja' resolveu (ou o Best Tile esta' desligado) e o
+     * PokeStop esta' ligado, ANTES do combo: preta a HOTKEY de PokeStop (mesmo
+     * canal do Medicine, sem abrir chat) e SEGURA o corpo (sem attack, sem
+     * andar) ate' a sequencia de PokeStop terminar. A tecla em si e' o que
+     * mantem o Pokemon parado enquanto a box fecha. Isto roda ANTES do bloco de
+     * attack para que os ticks de espera nao balancem o alvo (o `attack` empurra
+     * o Pokemon/alvo). Depois das tentativas, cai no combo.
+     *
+     * Gate de Best Tile: se o Best Tile esta' ligado, so' age depois de
+     * `state.bestTileDone`; desligado, age direto (nao regride o PokeStop de
+     * quem usa Pokestop sem Best Tile). */
+    const pokeStopReadyGate = combo.usePokeStop === true && comboEnabled && !lowHpOnly && !emergencyComboStart
+      && state.comboIndex === 0 && !context.hotkeysBlocked
+      && (bestTileEnabled ? state.bestTileDone === true : true)
+      && state.pokeStopTries < POKESTOP_ATTEMPTS;
+    if (pokeStopReadyGate) {
+      if (state.pokeStopAt.ready(now, POKESTOP_RETRY_MS)) {
+        const pokeHotkey = resolvePokestopHotkey(combo);
+        if (pokeHotkey) {
+          /* Tecla da action bar (mesmo canal do Medicine): nao abre o chat. */
+          send('hotkey', pokeHotkey);
+        } else {
+          /* Padrao plug-and-play: `!pokestop` via talk ATOMICO. O
+           * walker_input.py reafirma a seta do HeldArrow depois. */
+          send('talk', POKESTOP_TEXT, activeUuid ? { expectedUuid: activeUuid } : undefined);
+        }
+        state.pokeStopTries += 1;
+        state.pokeStopAt.use(now);
+        return { action: 'combat', emitted, targetId: creature.id,
+          reason: 'pokestop', attempt: state.pokeStopTries };
+      }
+      /* Espera entre tentativas: SEGURA o Pokemon parado (sem novo attack nem
+       * walk). A parada e' feita pelo proprio PokeStop ja' enviado. */
+      return { action: 'hold', emitted, targetId: creature.id, reason: 'pokestop-wait' };
+    }
+
     const needsAttack = allowAttack && context.suppressAttack !== true
       && (context.keyboardTransport !== true || !state.attackDispatched);
     for (const [id, deadline] of state.attackDeadlines) if (deadline <= now) state.attackDeadlines.delete(id);
@@ -828,7 +1025,7 @@ function createTargetEngine(config, options = {}) {
       && telemetry.conditions.length > 0 && state.medicineAt.ready(now, 1500);
     const medicineDelay = Number.isFinite(combo.medicineDelayMs) && combo.medicineDelayMs >= 0
       ? combo.medicineDelayMs : 50;
-    if (medicineKey && (prepareMedicine || treatDebuff)) {
+    if (!emergencyComboStart && medicineKey && (prepareMedicine || treatDebuff)) {
       if (!context.hotkeysBlocked && state.medicineAt.ready(now, 1500)) {
         send('hotkey', medicineKey);
         state.medicineAt.use(now);
@@ -839,20 +1036,8 @@ function createTargetEngine(config, options = {}) {
         return { action: 'combat', emitted, targetId: creature.id, reason: 'medicine-wait' };
       }
     }
-    if (medicineKey && !state.medicineAt.ready(now, medicineDelay)) {
+    if (!emergencyComboStart && medicineKey && !state.medicineAt.ready(now, medicineDelay)) {
       return { action: 'combat', emitted, targetId: creature.id, reason: 'medicine-wait' };
-    }
-
-    if (combo.usePokeStop === true && state.comboIndex === 0
-        && state.pokeStopTries < POKESTOP_ATTEMPTS && !context.hotkeysBlocked) {
-      if (state.pokeStopAt.ready(now, POKESTOP_RETRY_MS)) {
-        send('talk', POKESTOP_TEXT, activeUuid ? { expectedUuid: activeUuid } : undefined);
-        state.pokeStopTries += 1;
-        state.pokeStopAt.use(now);
-        return { action: 'combo', emitted, targetId: creature.id,
-          reason: 'pokestop', attempt: state.pokeStopTries };
-      }
-      return { action: 'combat', emitted, targetId: creature.id, reason: 'pokestop-wait' };
     }
 
     if (combo.useNativeSequence === true) {
@@ -861,11 +1046,15 @@ function createTargetEngine(config, options = {}) {
       if (nativeHotkey) {
         if (context.hotkeysBlocked) return { action: 'combat', emitted, targetId: creature.id, native: true };
         if (state.comboIndex === 0) {
-          if (comboReady(now, settings.globalCooldownMs)) {
+          if (comboReady(now, settings.globalCooldownMs, emergencyComboStart)) {
             send('hotkey', nativeHotkey);
             state.comboIndex += 1;
+            state.survivorRepeat = false;
             state.comboAt.use(now);
             state.comboCompletedAt = now;
+            /* Combo nativo pode conter o Dig: trava o Revive pela janela. */
+            const nativeLockMs = nativeComboLockMs(combo);
+            if (nativeLockMs > 0) state.skillLockUntil = Math.max(state.skillLockUntil, now + nativeLockMs);
             state.comboPokemonName = telemetry.pokemonName;
             state.lastSkillCommand = { name: 'hotkey', parameter: nativeHotkey };
             return { action: 'combo', emitted, targetId: creature.id, step: state.comboIndex, native: true };
@@ -885,11 +1074,15 @@ function createTargetEngine(config, options = {}) {
     if (!steps.length) {
       if (combo.useNativeSequence === true && !context.hotkeysBlocked) {
         if (state.comboIndex === 0) {
-          if (comboReady(now, settings.globalCooldownMs)) {
+          if (comboReady(now, settings.globalCooldownMs, emergencyComboStart)) {
             send('combo', '!autocombo', activeUuid ? { expectedUuid: activeUuid } : undefined);
             state.comboIndex += 1;
+            state.survivorRepeat = false;
             state.comboAt.use(now);
             state.comboCompletedAt = now;
+            /* Combo nativo pode conter o Dig: trava o Revive pela janela. */
+            const nativeLockMs = nativeComboLockMs(combo);
+            if (nativeLockMs > 0) state.skillLockUntil = Math.max(state.skillLockUntil, now + nativeLockMs);
             state.comboPokemonName = telemetry.pokemonName;
             state.lastSkillCommand = { name: 'combo', parameter: '!autocombo' };
             return { action: 'combo', emitted, targetId: creature.id, step: state.comboIndex, native: true };
@@ -902,7 +1095,7 @@ function createTargetEngine(config, options = {}) {
       return { action: 'attack', emitted, targetId: creature.id, reason: 'empty-combo' };
     }
     if (state.comboIndex >= steps.length) return { action: 'combat', emitted, targetId: creature.id, reason: 'combo-done' };
-    if (!comboReady(now, settings.globalCooldownMs)) return { action: 'combat', emitted, targetId: creature.id };
+    if (!comboReady(now, settings.globalCooldownMs, emergencyComboStart)) return { action: 'combat', emitted, targetId: creature.id };
     const move = steps[state.comboIndex];
     const guard = activeUuid ? { expectedUuid: activeUuid, attackTargetId: creature.id } : undefined;
     if (!guard && context.keyboardTransport !== true && !context.frameCommands) {
@@ -929,7 +1122,11 @@ function createTargetEngine(config, options = {}) {
     }
     send('talk', move, guard);
     state.comboIndex += 1;
+    state.survivorRepeat = false;
     state.comboAt.use(now);
+    /* Skill de dois tempos (ex.: Dig): segura o Revive ate' o dano resolver. */
+    const lockMs = resolveSkillLockMs(combo, move);
+    if (lockMs > 0) state.skillLockUntil = Math.max(state.skillLockUntil, now + lockMs);
     if (state.comboIndex === steps.length) {
       state.comboCompletedAt = now;
       state.comboPokemonName = telemetry.pokemonName;
@@ -950,11 +1147,24 @@ function createTargetEngine(config, options = {}) {
       if (name === 'talk' || name === 'combo' || name === 'hotkey') state.comboAt.use(timestamp);
       if (state.comboCompletedAt !== null && state.lastSkillCommand?.name === name
           && state.lastSkillCommand.parameter === parameter) state.comboCompletedAt = timestamp;
+      /* Reforca a trava com o instante real do ACK (o `send` acima usa o
+       * `now` do tick; o ACK pode chegar um pouco depois). */
+      const lockMs = resolveSkillLockMs(combo, parameter);
+      if (lockMs > 0 && Number.isFinite(timestamp)) {
+        state.skillLockUntil = Math.max(state.skillLockUntil, timestamp + lockMs);
+      }
     },
+    /* Fim da janela de resolucao (Dig). 0/ausente = sem trava. Consumido pelo
+     * frame-automation para nao disparar Revive/troca durante a skill. */
+    skillLockUntil() { return state.skillLockUntil; },
     inspect(telemetry) {
       if (telemetry.creaturesAvailable === false) return [];
       const player = { ...telemetry.position, name: telemetry.playerName };
-      return candidates(telemetry, player, engineConfig());
+      /* Alcance e Min Count contam a partir do POKEMON (referencePoint), igual ao
+       * `tick`. Usar o treinador aqui fazia `wildCount` zerar quando os selvagens
+       * estavam colados no pet mas longe do treinador (Perfect lure). */
+      const origin = referencePoint(telemetry, player);
+      return engine.filterCandidates(origin, wilds(telemetry), engineConfig());
     },
     clearTarget,
     restartCombo,
@@ -963,12 +1173,12 @@ function createTargetEngine(config, options = {}) {
       engine = new TargetEngine({}, { now: () => tickNow });
       clearTarget();
       Object.assign(state, { targetId: null, attackDispatched: false, comboIndex: 0, comboAt: new Cooldown(),
-        bestTileTarget: null, bestTileOrderedSeq: null, perfectLureSince: null,
+        bestTileTarget: null, bestTileOrderedSeq: null, perfectLureSince: null, survivorRepeat: false,
         healAt: new Cooldown(), lureAt: new Cooldown(), attackAt: new Cooldown(), medicineAt: new Cooldown(),
-        finishing: null, blocked: new Set() });
+        finishing: null, blocked: new Set(), skillLockUntil: 0 });
     },
     get state() { return { targetId: state.targetId, effectVerified: state.targetId !== null && state.effectVerified === true, comboIndex: state.comboIndex, comboCompletedAt: state.comboCompletedAt, comboPokemonName: state.comboPokemonName, blocked: [...state.blocked] }; },
   };
 }
 
-module.exports = { createTargetEngine, nativeComboWaitMs, ATTACK_RETRY_MS, SKILL_RETRY_MS, isShiny, effectiveFinishThreshold, findBestTile, countFreeSurrounding, countOuterFree };
+module.exports = { createTargetEngine, nativeComboWaitMs, ATTACK_RETRY_MS, SKILL_RETRY_MS, isShiny, effectiveFinishThreshold, findBestTile, countFreeSurrounding, countOuterFree, resolvePokestopHotkey, POKESTOP_TEXT, resolveSkillLockMs, nativeComboLockMs, DEFAULT_SKILL_LOCK_MS };

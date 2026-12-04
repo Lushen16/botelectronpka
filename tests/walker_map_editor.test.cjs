@@ -54,7 +54,7 @@ function painel() {
     PkaUI: {
       set: (elem, nome, valor) => { elem[nome] = valor; },
       attribute: (elem, nome, valor) => elem.setAttribute(nome, valor),
-      cycleElement: () => node('div'), drawCycle() {},
+      cycleElement: () => node('div'), drawCycle() {}, icon: () => node('svg'),
     },
     PkaGuildDailyUI: { create: () => ({ refresh() {}, render() {} }) },
   };
@@ -167,6 +167,7 @@ test('minimapa segue posição projetada em tempo real e recarrega quando o OTMM
   const window = {
     PkaWalker: { ...walker, viewport: center => ({ x: center.x - 10, y: center.y - 10, z: center.z, width: 20, height: 20 }) },
     PkaUI: { set: (elem, nome, valor) => { elem[nome] = valor; }, attribute: (elem, nome, valor) => elem.setAttribute(nome, valor),
+      icon: () => node('svg'),
       cycleElement: () => node('div'), drawCycle() {} },
     PkaGuildDailyUI: { create: () => ({ refresh() {}, render() {} }) },
   };

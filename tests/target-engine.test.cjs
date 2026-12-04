@@ -187,6 +187,9 @@ test('wildcard * matches all verified wild hunt monsters including long, unicode
     creature(5, { name: 'Player', is_player: true, creatureType: 0 }),
     creature(6, { name: 'DeadRat', healthPercent: 0, creatureType: 1, canAttack: false }),
     creature(7, { name: null }),
+    creature(8, { ownPokemon: true, creatureType: 1, canAttack: true }),
+    creature(9, { type: 3, canAttack: true }),
+    creature(10, { name: {}, creatureType: 1, canAttack: true }),
   ];
   const accepted = engine.filterCandidates(player, pool).map(c => c.id);
   assert.deepEqual(accepted, [1, 2, 3, 4]);

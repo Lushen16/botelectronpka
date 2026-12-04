@@ -87,7 +87,7 @@ function createAutomation(config, options = {}) {
   const healer = createHealerEngine(hunt ? { ...config,
     hoenn: { ...config.hoenn, potionHpPercent: Number(config.hoenn?.potionHpPercent) > 0 ? resumeAbove : 0 },
     healer: { ...config.healer, healHpPercent: Number(config.healer?.healHpPercent) > 0 ? resumeAbove : 0 },
-  } : config, { switchBeforeHeal: Boolean(hunt) });
+  } : config, { switchBeforeHeal: true });
   const lure = createLureEngine(config, options);
   const consumables = createConsumablesEngine(config);
   const state = { ticks: 0, last: null, lastHotkeyAt: null, recovering: false, revive: null, reviveHandledAt: null };
@@ -127,6 +127,14 @@ function createAutomation(config, options = {}) {
     return state.last;
   }
 
+  /* `nextSendAt` do Revive = prazo pedido, mas nunca antes do fim da janela de
+   * resolucao de uma skill de dois tempos (Dig). Sem trava, `skillLockUntil()`
+   * e 0 e o prazo nao muda. */
+  function reviveDueFrom(base) {
+    const lockUntil = typeof target.skillLockUntil === 'function' ? target.skillLockUntil() : 0;
+    return Number.isFinite(lockUntil) && lockUntil > base ? lockUntil : base;
+  }
+
   function reviveStep(telemetry, output, now) {
     const revive = config.target?.autoRevive;
     if (!enabled('target') || revive?.enabled !== true || typeof revive.hotkey !== 'string' || !revive.hotkey.trim()) {
@@ -150,7 +158,7 @@ function createAutomation(config, options = {}) {
         ? Math.max(configured, nativeComboWaitMs(combo, config.hoenn))
         : configured;
       state.revive = { pokemonName: rotation.comboPokemonName, sentAt: null, sentTick: null,
-        interval, completedAt, nextSendAt: now + interval };
+        interval, completedAt, nextSendAt: reviveDueFrom(now + interval) };
     }
     if (!state.revive) return null;
     const pending = state.revive;
@@ -167,7 +175,7 @@ function createAutomation(config, options = {}) {
        * prazo conta do novo despacho. */
       if (completedAt !== null && completedAt !== pending.completedAt) {
         pending.completedAt = completedAt;
-        pending.nextSendAt = completedAt + pending.interval;
+        pending.nextSendAt = reviveDueFrom(completedAt + pending.interval);
       }
       const hotkeysBlocked = (state.lastHotkeyAt !== null && now - state.lastHotkeyAt < 250)
         || options.hotkeysBlocked?.() === true;

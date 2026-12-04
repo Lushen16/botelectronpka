@@ -16,6 +16,7 @@ test('native AutoCombo UI displays its hotkey only in native mode', () => {
   assert.match(published, /Deixar Shiny:/u);
   assert.match(published, /target\.combo\.leaveShinyEnabled/u);
   assert.match(published, /target\.combo\.leaveShinyCount/u);
+  assert.doesNotMatch(published, /"Deixar Shiny para trás"/u);
 });
 
 test('native AutoCombo persists a configured hotkey and accepts older profiles', () => {

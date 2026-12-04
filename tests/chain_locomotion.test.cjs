@@ -2422,7 +2422,7 @@ test('B4: EngineRuntime.state.phases emite apenas strings validas compativeis co
   assert.match(blindPh.target, /Blind/u);
 });
 
-test('EngineRuntime Dynamic Lure: limita passos por janela (lure-pace), envia follow keepWalk, agrupa em 5 SQM e libera em 3 SQM', async t => {
+test('EngineRuntime Dynamic Lure: limita passos por janela (lure-pace), envia follow keepWalk, nao pausa por Recuperar e so pausa pela coleira', async t => {
   const ordered = [];
   let releases = 0;
   const fullCfg = {
@@ -2450,30 +2450,29 @@ test('EngineRuntime Dynamic Lure: limita passos por janela (lure-pace), envia fo
   assert.equal(ordered[0].dx > 0 && ordered[0].dx <= 3, true);
   assert.equal(releases >= 1, true, 'lure-pace solta a seta antes do proximo frame');
 
-  // Seq 2: player (106,100), pet (101,100) -> dist = 5 (>= Recuperar 5): segura walker e ordena reagrupamento
+  // Seq 2: player (106,100), pet (101,100) -> dist 5 (<= leash 6): CONTINUA andando (lure dinamico)
   const stepsBeforeHold = s.steps.length;
   const ordersBeforeHold = ordered.length;
   s.publish(2, 15000, pos(106), { creatures: [{ id: 8, hp: 90, type: 3, ownPokemon: true, name: 'Pet', pos: pos(101) }] });
-  await s.at(15000);
-  assert.equal(s.steps.length, stepsBeforeHold, 'dist >= 5 segura o walker');
-  assert.equal(s.runtime.state.pokemonFollow.holdWalker, true);
-  assert.equal(s.runtime.state.pokemonFollow.status, 'regroup');
-  assert.ok(ordered.length > ordersBeforeHold, 'regroup deve emitir order para puxar o Pokemon');
-  assert.ok(ordered.at(-1).dx < 0 && Math.abs(ordered.at(-1).dx) <= 2, 'order de regroup aponta entre player e pet');
+  await s.drive(15000, 16000);
+  assert.equal(s.runtime.state.pokemonFollow.holdWalker, false, 'dist 5 <= leash: continua andando');
+  assert.ok(s.steps.length > stepsBeforeHold, 'lure dinamico NAO pausa em Recuperar');
+  assert.ok(ordered.length > ordersBeforeHold, 'emite order de follow para o Pokemon acompanhar');
 
-  // Seq 3: player (106,100), pet (102,100) -> dist = 4 (> Liberar 3): histerese mantem parado
-  s.publish(3, 20000, pos(106), { creatures: [{ id: 8, hp: 90, type: 3, ownPokemon: true, name: 'Pet', pos: pos(102) }] });
+  // Seq 3: player (106,100), pet (98,100) -> dist 8 (> leash 6, atras): pausa pela coleira
+  const stepsBeforeLeash = s.steps.length;
+  s.publish(3, 20000, pos(106), { creatures: [{ id: 8, hp: 90, type: 3, ownPokemon: true, name: 'Pet', pos: pos(98) }] });
   await s.at(20000);
-  assert.equal(s.runtime.state.pokemonFollow.status, 'holding-front');
+  assert.equal(s.runtime.state.pokemonFollow.status, 'leash');
   assert.equal(s.runtime.state.pokemonFollow.holdWalker, true);
-  assert.equal(s.steps.length, stepsBeforeHold);
+  assert.equal(s.steps.length, stepsBeforeLeash, 'pet atras alem do leash: pausa');
 
-  // Seq 4: player (106,100), pet (103,100) -> dist = 3 (<= Liberar 3): libera e retoma caminhada
-  s.publish(4, 25000, pos(106), { creatures: [{ id: 8, hp: 90, type: 3, ownPokemon: true, name: 'Pet', pos: pos(103) }] });
+  // Seq 4: player (106,100), pet (102,100) -> dist 4 (<= leashResume 4): retoma caminhada
+  s.publish(4, 25000, pos(106), { creatures: [{ id: 8, hp: 90, type: 3, ownPokemon: true, name: 'Pet', pos: pos(102) }] });
   await s.at(25000);
   assert.equal(s.runtime.state.pokemonFollow.status, 'in-range');
   assert.equal(s.runtime.state.pokemonFollow.holdWalker, false);
-  assert.ok(s.steps.length > stepsBeforeHold, 'deve retomar caminhada ao atingir distancia de Liberar');
+  assert.ok(s.steps.length > stepsBeforeLeash, 'deve retomar caminhada ao atingir leashResume');
 });
 
 test('EngineRuntime retoma caminhada no mesmo frame apos revive-finished final e apos release de Dynamic Lure', async t => {
@@ -2536,13 +2535,13 @@ test('EngineRuntime retoma caminhada no mesmo frame apos revive-finished final e
     },
   });
   await s2.runtime.setModules('target', true, 77, { telemetry: { mode: 'chain', intervalMs: 5000 }, ...dynCfg });
-  s2.publish(1, 10000, pos(105), { creatures: [{ id: 8, hp: 90, type: 3, ownPokemon: true, name: 'Pet', pos: pos(100) }] });
+  s2.publish(1, 10000, pos(105), { creatures: [{ id: 8, hp: 90, type: 3, ownPokemon: true, name: 'Pet', pos: pos(97) }] }); // dist 8 > leash 6, atras
   await s2.at(10000);
-  assert.equal(s2.runtime.state.pokemonFollow.status, 'regroup');
+  assert.equal(s2.runtime.state.pokemonFollow.status, 'leash');
   assert.equal(s2.steps.length, 0);
 
-  // Em seq=2 (t=15000..18000): as 18000 ms (8s desde t=10000) entra em release dentro da janela restante (~2000ms) e anda!
-  s2.publish(2, 15000, pos(105), { creatures: [{ id: 8, hp: 90, type: 3, ownPokemon: true, name: 'Pet', pos: pos(100) }] });
+  // Em seq=2 (t=15000..18000): aos 18000 ms (8s desde t=10000) entra em release dentro da janela restante (~2000ms) e anda!
+  s2.publish(2, 15000, pos(105), { creatures: [{ id: 8, hp: 90, type: 3, ownPokemon: true, name: 'Pet', pos: pos(97) }] });
   await s2.at(15000);
   assert.equal(s2.steps.length, 0);
   await s2.at(18000);
@@ -2610,4 +2609,204 @@ test('phases.walker nunca exibe "aguardando combate" em await-frame/lure-pace e 
   await s2.at(15000);
   assert.ok(s2.steps.length > stepsBeforePause, 'retoma caminhada imediatamente quando chega seq=2');
   assert.match(s2.runtime.state.phases.walker, /^Walker · WP 1\/1 · walk$/u);
+});
+
+
+/* ============================================================================
+ * WALKER DESVIO — criatura no corredor (caminho absurdo / travamento).
+ *
+ * MEDIDO em cliente real (walker-live-monitor.jsonl): 31 de 49 janelas
+ * `diverged`, corpo em pêndulo perto de um waypoint, idx travado por ~15
+ * janelas. ReProduzido offline: num corredor de 3 tiles de largura, uma
+ * criatura no tile do caminho fazia o A* PLANEJAR ATRAVÉS dela (o filtro de
+ * criaturas usava só a distância ao START, não ao trajeto) e o corpo parava ao
+ * lado dela PARA SEMPRE (`chain-occupied`) sem re-planejar o desvio — mesmo
+ * havendo caminho livre nos tiles vizinhos. O teste garante que o Walker agora
+ * desvia e ATRAVESSA o corredor, em vez de travar.
+ * ========================================================================== */
+async function walkCorredor(testContext, options) {
+  const OUT = 60;
+  const largura = options.largura; // 1 = corredor de 1 tile, 3 = 3 tiles (y 9..11)
+  const yMin = largura === 1 ? 10 : 9;
+  const yMax = largura === 1 ? 10 : 11;
+  const tile = p => {
+    if (p.x < 0 || p.y < 0 || p.x > OUT || p.y > OUT) return { seen: true, walkable: false };
+    if (p.y >= yMin && p.y <= yMax && p.x >= 10 && p.x <= 40) return { seen: true, walkable: true, speed: 10 };
+    return { seen: true, walkable: false };
+  };
+  let now = 10000; let receive; const comandos = [];
+  const provider = { start(fn) { receive = fn; }, stop() {} };
+  const sink = {
+    stepAsync(direction, _g, holdMs) { comandos.push({ t: now - 10000, direction, holdMs: holdMs || 0 }); return { accepted: true }; },
+    releaseWalk() { return true; },
+  };
+  const runtime = new EngineRuntime({ now: () => now, automatic: false, mapProvider: () => ({ tile }),
+    openAdapter: params => openChainAdapter({ ...params, provider, sink, now: () => now }) });
+  await runtime.setModules('walker', true, 77, { telemetry: { mode: 'chain', intervalMs: 5000 },
+    walker: { loop: false, stepIntervalMs: 400, waypoints: [[10, 10], [40, 10]].map(([x, y]) => ({ action: 'walk', param: '', pos: { x, y, z: 7 } })) } });
+  testContext.after(() => runtime.close());
+  let world = { x: 10, y: 10, z: 7 }; let tecla = null; let venceEm = -Infinity; let proximoPassoEm = now;
+  const stepDur = 650;
+  receive({ seq: 1, sampledAtMs: 10000, player: { id: 1, pos: { ...world }, hp: 100 }, creaturesAvailable: true, creatures: options.creatures });
+  for (let ms = 10000; ms < 10000 + options.tail; ms += 50) {
+    now = ms; await runtime.tick();
+    const u = comandos.at(-1);
+    if (u && u.t === ms - 10000) { if (u.holdMs > 0) { tecla = u.direction; venceEm = ms + u.holdMs; } else { tecla = null; venceEm = -Infinity; } }
+    if (tecla !== null && ms >= venceEm) tecla = null;
+    if (tecla !== null && ms >= proximoPassoEm) {
+      const [dx, dy] = deltas[tecla];
+      const np = { x: world.x + dx, y: world.y + dy, z: world.z };
+      if (tile(np).walkable) world = np; // cliente obedece o mapa
+      proximoPassoEm = ms + stepDur;
+    }
+    if (tecla === null) proximoPassoEm = ms;
+    if (ms % 5000 === 0 && ms > 10000) receive({ seq: ms / 5000 + 1, sampledAtMs: ms, player: { id: 1, pos: { ...world }, hp: 100 }, creaturesAvailable: true, creatures: options.creatures });
+    if (runtime.automation.walker.state.finished) break;
+  }
+  const dirs = comandos.map(c => c.direction);
+  const OPP = { 0: 2, 2: 0, 1: 3, 3: 1, 4: 6, 6: 4, 5: 7, 7: 5 };
+  let reversals = 0;
+  for (let i = 1; i < dirs.length; i++) if (dirs[i] === OPP[dirs[i - 1]]) reversals++;
+  return { comandos, world, reversals, finished: runtime.automation.walker.state.finished };
+}
+
+test('walker desvia de uma criatura no corredor em vez de travar ao lado dela', async t => {
+  const { comandos, world, reversals } = await walkCorredor(t, {
+    largura: 3, tail: 40000,
+    creatures: [{ id: 9, type: 1, name: 'Wild', hp: 100, pos: { x: 25, y: 10, z: 7 } }],
+  });
+  assert.ok(comandos.length > 0, 'o Walker tem que despachar passos');
+  assert.ok(world.x >= 39,
+    'tem que ATRAVESSAR o corredor desviando da criatura (parou em x=' + world.x + ')');
+  assert.equal(reversals, 0, 'nao pode dar meia-volta (reversao de 180 graus)');
+});
+
+test('walker nao trava travessia limpa do corredor (sem criatura)', async t => {
+  const { world } = await walkCorredor(t, { largura: 3, tail: 40000, creatures: [] });
+  assert.ok(world.x >= 39, 'corredor limpo tem que ser atravessado (parou em x=' + world.x + ')');
+});
+
+/* ============================================================================
+ * WALKER — GRUPO DISTANTE DE MOBS E PAREDE A DIREITA.
+ *
+ * Cenario descrito: rota util com parede a direita e cinco mobs. Reproduzido em
+ * fixture: numa passagem de 1 tile, cinco criaturas a 13+ tiles adiante (x=28)
+ * faziam o planejamento recusar a rota inteira (o filtro `avoidCreature` evita
+ * criaturas a ate' ~12-16 tiles), e o corpo CONGELAVA a 13 tiles do waypoint
+ * (parou em x=15). A correcao re-planeja mantendo so' criaturas a <= 2 tiles do
+ * cursor quando o bloqueio evita a unica passagem; o corpo avanca e so' para ao
+ * encostar na criatura (`chain-occupied`), que e' o comportamento seguro.
+ * ========================================================================== */
+async function walkRotaDireita(testContext, options) {
+  const OUT = 40;
+  const yMin = options.yMin ?? 10;
+  const yMax = options.yMax ?? 10;
+  /* Corredor horizontal x=5..40, parede a direita em x=36 (borda) e nas linhas
+   * fora de yMin..yMax. Waypoint no fim do corredor. */
+  const tile = p => {
+    if (p.x < 0 || p.y < 0 || p.x > OUT || p.y > 40) return { seen: true, walkable: false };
+    if (p.x >= 5 && p.x <= 36 && p.y >= yMin && p.y <= yMax) return { seen: true, walkable: true, speed: 10 };
+    return { seen: true, walkable: false };
+  };
+  const goalX = options.goalX ?? 34;
+  let now = 10000; let receive; const comandos = [];
+  const provider = { start(fn) { receive = fn; }, stop() {} };
+  const sink = {
+    stepAsync(direction, _g, holdMs) { comandos.push({ t: now - 10000, direction, holdMs: holdMs || 0 }); return { accepted: true }; },
+    releaseWalk() { return true; },
+  };
+  const runtime = new EngineRuntime({ now: () => now, automatic: false, mapProvider: () => ({ tile }),
+    openAdapter: params => openChainAdapter({ ...params, provider, sink, now: () => now }) });
+  await runtime.setModules('walker', true, 77, { telemetry: { mode: 'chain', intervalMs: 5000 },
+    walker: { loop: false, stepIntervalMs: 400, waypoints: [{ action: 'walk', param: '', pos: { x: goalX, y: yMin, z: 7 } }] } });
+  testContext.after(() => runtime.close());
+  const occupied = new Set((options.creatures || []).map(c => c.pos.x + ',' + c.pos.y));
+  let world = { x: 8, y: yMin, z: 7 }; let tecla = null; let venceEm = -Infinity; let proximoPassoEm = now;
+  const stepDur = 650;
+  const visited = [];
+  receive({ seq: 1, sampledAtMs: 10000, player: { id: 1, pos: { ...world }, hp: 100 }, creaturesAvailable: true, creatures: options.creatures });
+  for (let ms = 10000; ms < 10000 + options.tail; ms += 50) {
+    now = ms; await runtime.tick();
+    const u = comandos.at(-1);
+    if (u && u.t === ms - 10000) { if (u.holdMs > 0) { tecla = u.direction; venceEm = ms + u.holdMs; } else { tecla = null; venceEm = -Infinity; } }
+    if (tecla !== null && ms >= venceEm) tecla = null;
+    if (tecla !== null && ms >= proximoPassoEm) {
+      const [dx, dy] = deltas[tecla];
+      const np = { x: world.x + dx, y: world.y + dy, z: world.z };
+      if (tile(np).walkable && !occupied.has(np.x + ',' + np.y)) { world = np; visited.push(np.x + ',' + np.y); }
+      proximoPassoEm = ms + stepDur;
+    }
+    if (tecla === null) proximoPassoEm = ms;
+    if (ms % 5000 === 0 && ms > 10000) receive({ seq: ms / 5000 + 1, sampledAtMs: ms, player: { id: 1, pos: { ...world }, hp: 100 }, creaturesAvailable: true, creatures: options.creatures });
+    if (runtime.automation.walker.state.finished) break;
+  }
+  const steppedOnCreature = visited.some(k => occupied.has(k));
+  const maxX = Math.max(world.x, ...visited.map(k => Number(k.split(',')[0])));
+  return { comandos, world, steppedOnCreature, maxX, finished: runtime.automation.walker.state.finished };
+}
+
+test('rota com cinco mobs e parede a direita: grupo distante nao congela a passagem util', async t => {
+  const mob = (id, x, y) => ({ id, type: 1, name: 'Magnemite', healthPercent: 100, canAttack: true, pos: { x, y, z: 7 } });
+  /* Cinco mobs a 16+ tiles do inicio, formando uma parede no fim do corredor
+   * 3-wide. O Walker tem de AVANCAR ate' encostar (nao parar 13 tiles antes). */
+  const { world, steppedOnCreature } = await walkRotaDireita(t, {
+    tail: 35000, yMin: 9, yMax: 11, goalX: 34,
+    creatures: [mob(1, 24, 10), mob(2, 25, 10), mob(3, 24, 9), mob(4, 25, 11), mob(5, 26, 10)],
+  });
+  assert.equal(steppedOnCreature, false, 'nunca pisa no tile ocupado por mob');
+  assert.ok(world.x >= 20, 'o grupo distante nao pode congelar a rota util (parou em x=' + world.x + ')');
+});
+
+test('Walker projeta a travessia pelo lado aberto da sala com cinco Magnemite', async t => {
+  const start = pos(108, 101), goal = pos(108, 109);
+  const s = await setup(t, {
+    tile: ({ x, y }) => (x >= 100 && x <= 111 && y >= 100 && y <= 110 ? free : wall),
+    config: { walker: { waypoints: [{ action: 'walk', pos: goal }] } },
+  });
+  const planner = s.runtime.plannerFor();
+  const planTimed = planner.planTimed;
+  let planned;
+  planner.planTimed = (...args) => {
+    const result = planTimed(...args);
+    if (args[2].preferClearance) planned = result;
+    return result;
+  };
+  const creatures = [106, 107, 108, 109, 110].map((x, i) => ({
+    id: i + 10, type: 1, name: 'Magnemite', healthPercent: 100, pos: pos(x, 105),
+  }));
+  s.publish(1, 10000, start, { creatures });
+  const decision = await s.at(10000);
+  assert.equal(decision.walk.action, 'move');
+  let cursor = start;
+  const tiles = planned.directions.map(direction => {
+    const [dx, dy] = deltas[direction];
+    cursor = pos(cursor.x + dx, cursor.y + dy);
+    return cursor;
+  });
+  assert.deepEqual(cursor, goal);
+  assert.deepEqual(tiles.find(tile => tile.y === 105), pos(105, 105));
+  assert.equal(tiles.some(tile => tile.x === 111), false);
+});
+
+test('corredor estreito com criatura: para ao lado sem pisar no tile ocupado', async t => {
+  const mob = (id, x, y) => ({ id, type: 1, name: 'Magnemite', healthPercent: 100, canAttack: true, pos: { x, y, z: 7 } });
+  /* Corredor de 1 tile com criatura em x=20: sem alternativa de desvio, o corpo
+   * avanca ate' encostar e PARA ao lado (nunca atravessa o tile ocupado). */
+  const { world, maxX, steppedOnCreature } = await walkRotaDireita(t, {
+    tail: 35000, yMin: 10, yMax: 10, goalX: 34,
+    creatures: [mob(1, 20, 10)],
+  });
+  assert.equal(steppedOnCreature, false, 'nao pode atravessar o tile da criatura');
+  assert.ok(maxX >= 19, 'deve avancar ate encostar na criatura em x=19 (maxX=' + maxX + ')');
+  assert.ok(maxX <= 19, 'nunca pode pisar em x=20 (tile da criatura): maxX=' + maxX);
+});
+
+test('corredor 3-wide com criatura: desvia pelo tile livre em vez de congelar', async t => {
+  const mob = (id, x, y) => ({ id, type: 1, name: 'Magnemite', healthPercent: 100, canAttack: true, pos: { x, y, z: 7 } });
+  const { world, finished, steppedOnCreature } = await walkRotaDireita(t, {
+    tail: 45000, yMin: 9, yMax: 11, goalX: 34,
+    creatures: [mob(1, 20, 10)],
+  });
+  assert.equal(steppedOnCreature, false, 'nao pode atravessar o tile da criatura');
+  assert.equal(finished, true, 'corredor 3-wide tem que ser atravessado desviando (parou em x=' + world.x + ')');
 });

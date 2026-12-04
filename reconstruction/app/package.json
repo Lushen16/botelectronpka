@@ -1,5 +1,6 @@
 {
   "name": "pka-reconstruction",
+  "productName": "LitBot",
   "version": "0.1.0",
   "private": true,
   "main": "main.cjs"

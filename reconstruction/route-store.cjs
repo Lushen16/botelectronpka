@@ -18,6 +18,7 @@
 // table; the config mapping uses only keys proven present in the original schema.
 
 const fs = require('node:fs');
+const fileIO = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
@@ -248,8 +249,35 @@ function configToRoute(table, config) {
   return table;
 }
 
+function routeConflict(id) {
+  return Error(id + ' foi alterado fora do bot. Recarregue a rota antes de salvar para preservar as alteracoes.');
+}
+
+function prepareRouteWrite(id, current, config, expectedRevision) {
+  let table = {};
+  if (current) {
+    if (current.length > MAX_BYTES) throw Error('O perfil do Walker excedeu 2 MB.');
+    if (expectedRevision && digest(current) !== expectedRevision) throw routeConflict(id);
+    table = parseLuaData(current.toString('utf8'));
+  }
+  configToRoute(table, config);
+  const bytes = Buffer.from(serializeLuaRoute(table), 'utf8');
+  if (bytes.length > MAX_BYTES) throw Error('O perfil do Walker excedeu 2 MB.');
+  return bytes;
+}
+
+async function readExistingRoute(filename) {
+  try {
+    return await fileIO.readFile(filename);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
 function createRouteStore(directory) {
   const file = id => path.join(directory, id);
+  const pendingWrites = new Map();
   return {
     list() {
       if (!fs.existsSync(directory)) return [];
@@ -274,24 +302,46 @@ function createRouteStore(directory) {
     // Writes atomically (temp + rename) keeping a .bak, like the original.
     save(id, config, options = {}) {
       if (!validRouteId(id)) throw Error('Use um nome de perfil sem caracteres de caminho.');
-      let table = {};
-      if (fs.existsSync(file(id))) {
-        const current = fs.readFileSync(file(id));
-        if (current.length > MAX_BYTES) throw Error('O perfil do Walker excedeu 2 MB.');
-        if (options.expectedRevision && digest(current) !== options.expectedRevision) {
-          throw Error(id + ' foi alterado fora do bot. Recarregue a rota antes de salvar para preservar as alteracoes.');
-        }
-        table = parseLuaData(current.toString('utf8'));
-        fs.writeFileSync(file(id) + '.bak', current);
-      }
-      configToRoute(table, config);
-      const bytes = Buffer.from(serializeLuaRoute(table), 'utf8');
-      if (bytes.length > MAX_BYTES) throw Error('O perfil do Walker excedeu 2 MB.');
+      const current = fs.existsSync(file(id)) ? fs.readFileSync(file(id)) : null;
+      const bytes = prepareRouteWrite(id, current, config, options.expectedRevision);
+      if (current) fs.writeFileSync(file(id) + '.bak', current);
       fs.mkdirSync(directory, { recursive: true });
       const temporary = file(id) + '.tmp';
       fs.writeFileSync(temporary, bytes);
       fs.renameSync(temporary, file(id));
       return { revision: digest(bytes) };
+    },
+    async saveAsync(id, config, { expectedRevision } = {}) {
+      if (!validRouteId(id)) throw Error('Use um nome de perfil sem caracteres de caminho.');
+      const snapshot = structuredClone(config);
+      const filename = file(id);
+      const key = process.platform === 'win32' ? id.toLowerCase() : id;
+      const prior = pendingWrites.get(key);
+      const operation = (prior ? prior.catch(() => {}) : Promise.resolve()).then(async () => {
+        const current = await readExistingRoute(filename);
+        if (expectedRevision && !current) throw routeConflict(id);
+        const bytes = prepareRouteWrite(id, current, snapshot, expectedRevision);
+        const revision = digest(bytes);
+        if (current?.equals(bytes)) return { revision };
+        await fileIO.mkdir(directory, { recursive: true });
+        const temporary = filename + '.' + crypto.randomUUID() + '.tmp';
+        try {
+          await fileIO.writeFile(temporary, bytes, { flag: 'wx' });
+          if (current) await fileIO.writeFile(filename + '.bak', current);
+          const latest = await readExistingRoute(filename);
+          if (current ? !latest?.equals(current) : latest !== null) throw routeConflict(id);
+          await fileIO.rename(temporary, filename);
+          return { revision };
+        } finally {
+          await fileIO.rm(temporary, { force: true }).catch(() => {});
+        }
+      });
+      pendingWrites.set(key, operation);
+      try {
+        return await operation;
+      } finally {
+        if (pendingWrites.get(key) === operation) pendingWrites.delete(key);
+      }
     },
   };
 }

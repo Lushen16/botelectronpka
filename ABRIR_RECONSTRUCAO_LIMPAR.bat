@@ -2,7 +2,8 @@
 setlocal EnableExtensions
 cd /d "%~dp0"
 
-echo === PKA Tools - Limpar perfil do Electron ===
+title LitBot - Cache do Electron
+echo === LitBot - Limpar cache do Electron ===
 echo.
 echo Isto apaga SOMENTE o cache do Chromium usado pela interface:
 echo   local-data\electron

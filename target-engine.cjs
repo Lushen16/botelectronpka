@@ -46,7 +46,9 @@ function candidateScore(player, creature, rules, maxDistance) {
       || (!(creature.healthUnknown === true && creature.healthPercent === null)
         && (!Number.isFinite(creature.healthPercent) || creature.healthPercent <= 0 || creature.healthPercent > 100))
       || creature.is_player === true || creature.canAttack === false
-      || creature.is_owned === true || creature.isOwnPokemon === true
+      || creature.is_owned === true || creature.isOwnPokemon === true || creature.ownPokemon === true
+      || (creature.type !== undefined && creature.type !== 1)
+      || (creature.name != null && typeof creature.name !== 'string')
       || (creature.creatureType !== undefined && creature.creatureType !== 1)) return null;
   const name = normalizeName(creature.name);
   if (name && name === normalizeName(player.name)) return null;

@@ -1,4 +1,4 @@
-# Reconstrucao local PKA Tools / Shiba
+# LitBot
 
 ## Pasta oficial
 
@@ -26,8 +26,8 @@ esta reconstrucao.
 
 ## O que esta disponivel
 
-- Interface original preservada: Scripts, Targeting, Healer, Walker, CAPTURE,
-  Alertas, Hoenn e Tools. A presenca de uma aba nao comprova seu motor de jogo.
+- Abas Combate, CaveBot, Healer, Captura, Alertas, Hoenn e Ferramentas.
+  Controles de caça e ciclo ficam acima da área de configuração.
 - Criar, selecionar, editar, salvar automaticamente e excluir perfis locais.
 - Importar/exportar configuracoes JSON, usando os botoes do painel Perfil.
   As rotinas foram implementadas; os dialogs de arquivos nao foram exercitados

@@ -82,11 +82,15 @@
     const telemetry = session.telemetry;
     const isChain = session.source === 'chain' || telemetry?.source === 'chain' || telemetry?.mode === 'chain';
     if (isChain) {
-      const configIssues = issues.filter(issue => issue.action !== 'connection').map(issue => (
-        issue.path === 'target.combo.usePokeStop'
-          ? { ...issue, message: 'Confira Targeting > Combo > PokeStop: no modo chain o estado do PokeStop não é lido; desative PokeStop em Antes do combo.' }
-          : issue
-      ));
+      /* No chain NAO existe `conditionEvents`/`conditionsKnown`: o PokeStop e'
+       * uma HOTKEY da action bar (mesmo canal do Medicine, sem abrir o chat) e o
+       * motor segura o Pokemon por TEMPO (Best Tile resolvido -> hotkey de
+       * PokeStop -> espera -> combo), sem depender da confirmacao de estado
+       * nativa. O issue de PokeStop do modelo original (que exige esses campos)
+       * e' removido aqui — senao o Target era RECUSADO so' por ter PokeStop
+       * ligado no chain. */
+      const configIssues = issues.filter(issue => issue.action !== 'connection'
+        && issue.path !== 'target.combo.usePokeStop');
       if (!(telemetry?.nativeVerified && telemetry?.pulseVersion === 3 && telemetry?.position)) {
         return merge(movimento, [{
           action: 'connection',

@@ -248,7 +248,9 @@ function createWalkerEngine(config, options = {}) {
     Math.max(pisoCadencia, walker.stepIntervalMs == null ? CHAIN_STEP_MS : stepIntervalMs));
   const timingInicial = { cardinalStepMs: cardinalInicial, diagonalStepMs: cardinalInicial * CHAIN_DIAGONAL_RATIO_INIT };
   const timing = { ...timingInicial };
-  const boundaryTiles = waypoints.filter(point => point.action !== 'walk').map(point => point.pos);
+  const boundaryKey = pos => pos.x + ',' + pos.y + ',' + pos.z;
+  const boundaries = new Set(waypoints.filter(point => point.action !== 'walk').map(point => boundaryKey(point.pos)));
+  const isBoundary = pos => boundaries.size > 0 && boundaries.has(boundaryKey(pos));
   const CHAIN_STATES = Object.freeze({
     FOLLOW: 'SEGUIR',
     APPROACH_CURVE: 'APROXIMAR_CURVA',
@@ -963,7 +965,7 @@ function createWalkerEngine(config, options = {}) {
       return false;
     }
     const ocupadoAdjacente = planeDistance(startPos, point.pos) <= 5
-      && !boundaryTiles.some(tile => sameTile(tile, point.pos))
+      && !isBoundary(point.pos)
       && ocupadas.some(pos => sameTile(pos, point.pos))
       && Boolean(planner.planTimed(startPos, proximo.pos, timing, persistentes.concat(ocupadas)));
     const semRota = tentativasSemRota >= 2
@@ -979,6 +981,25 @@ function createWalkerEngine(config, options = {}) {
      * acompanhar a calibracao dinamica de `timing.cardinalStepMs`. Clamp 10..16. */
     const creatureAvoidRadius = Math.max(10,
       Math.min(16, Math.ceil(5000 / Math.max(220, timing.cardinalStepMs))));
+    /* Distancia (Chebyshev) de um ponto ao SEGMENTO startPos->goal. Usado para
+     * decidir se uma criatura entra no planejamento: contar so' a distancia ao
+     * `startPos` deixava uma criatura a >raio do inicio MAS em cima do caminho
+     * fora do A* — o corredor era planejado ATRAVES dela e o corpo travava em
+     * `chain-occupied` sem re-planejar (medido: corredor 3-largo, criatura em
+     * x=25, corpo parava em x=24 e nunca desviava). */
+    const distToSegment = (p, a, b) => {
+      if (!isPosition(p) || !isPosition(a) || !isPosition(b)) return Infinity;
+      const abx = b.x - a.x, aby = b.y - a.y;
+      const apx = p.x - a.x, apy = p.y - a.y;
+      const len2 = abx * abx + aby * aby;
+      const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, (apx * abx + apy * aby) / len2));
+      const cx = a.x + t * abx, cy = a.y + t * aby;
+      return Math.max(Math.abs(p.x - cx), Math.abs(p.y - cy));
+    };
+    /* Criatura bloqueia o planejamento se esta' dentro do raio do INICIO ou do
+     * segmento do proximo trecho (to' o waypoint alvo). */
+    const avoidCreature = (p, goal) => !sameTile(p, goal)
+      && (planeDistance(startPos, p) <= creatureAvoidRadius || distToSegment(p, startPos, goal) <= 2);
     let baseAbs = startAbs;
     for (let guard = 0; guard < waypoints.length; guard++) {
       if (!loop && baseAbs >= waypoints.length) break;
@@ -1053,16 +1074,39 @@ function createWalkerEngine(config, options = {}) {
       const colinearApproach = wp.action === 'walk' && nextWp && CHAIN_APPROACH_ACTIONS.includes(nextWp.action)
         && sameTile(wp.pos, nextWp.pos);
 
-      const bloqueios = persistentes.concat(tentativos, ocupadas.filter(p => !sameTile(p, wp.pos)
-        && planeDistance(startPos, p) <= creatureAvoidRadius));
-      let plano = planner.planTimed(cursorPos, wp.pos, timing, bloqueios);
+      const criaturasNoTrecho = ocupadas.filter(p => avoidCreature(p, wp.pos));
+      const grupo = criaturasNoTrecho.length >= 3;
+      /* O grupo distante pode se mover antes de chegar. A busca evita suas
+       * tiles por custo, enquanto a execucao revalida cada passo e hold. */
+      const criaturasBloqueantes = grupo
+        ? criaturasNoTrecho.filter(p => planeDistance(cursorPos, p) <= 2) : criaturasNoTrecho;
+      const timingTrecho = grupo ? {
+        ...timing,
+        preferClearance: true,
+        softOccupants: criaturasNoTrecho.filter(p => planeDistance(cursorPos, p) > 2),
+      } : timing;
+      const bloqueios = persistentes.concat(tentativos, criaturasBloqueantes);
+      let plano = planner.planTimed(cursorPos, wp.pos, timingTrecho, bloqueios);
       if (!plano?.directions?.length && tentativos.length > 0) {
         /* Gargalo de 1 tile: se so' os TENTATIVOS bloqueiam a rota, tenta de
          * novo sem eles antes de aceitar `map-unconfirmed` (evita falso
          * travamento quando o desvio tentativo fechou o unico caminho). */
-        const semTentativos = persistentes.concat(ocupadas.filter(p => !sameTile(p, wp.pos)
-          && planeDistance(startPos, p) <= creatureAvoidRadius));
-        plano = planner.planTimed(cursorPos, wp.pos, timing, semTentativos);
+        const semTentativos = persistentes.concat(criaturasBloqueantes);
+        plano = planner.planTimed(cursorPos, wp.pos, timingTrecho, semTentativos);
+      }
+      if (!plano?.directions?.length && !grupo && criaturasBloqueantes.length > 0) {
+        /* Criaturas DISTANTES em passagem de 1 tile (ou corredor sem desvio)
+         * nao podem congelar a rota: `avoidCreature` evita uma criatura a ate'
+         * ~12-16 tiles de distancia, e num corredor de 1 tile nao existe
+         * alternativa — o A* devolve sem rota e o corpo parava LONGE do
+         * waypoint (reproduzido: 5 mobs em x=28 numa passagem 1-wide paravam o
+         * body em x=15). Solucao: re-planeja mantendo os obstaculos
+         * persistentes/tentativos e apenas criaturas a <= 2 tiles do cursor. O
+         * corpo avanca ate' encostar; ai' `passagemOcupada`/`chain-occupied`
+         * segura do lado, que e' o comportamento seguro. Se ainda nao houver
+         * rota, o `map-unconfirmed` legitimo permanece. */
+        const nearOnly = persistentes.concat(tentativos, ocupadas.filter(p => planeDistance(cursorPos, p) <= 2));
+        plano = planner.planTimed(cursorPos, wp.pos, timing, nearOnly);
       }
       if (!plano?.directions?.length) {
         if (leg === 0 && wp.action === 'walk') noRouteAtAbs = wpIdx;
@@ -1081,7 +1125,7 @@ function createWalkerEngine(config, options = {}) {
           break;
         }
         // Não atravessa boundaryTile que não seja o alvo atual.
-        if (nodes.length > 1 && boundaryTiles.some(tile => sameTile(tile, nextPos) && !sameTile(wp.pos, nextPos))) {
+        if (nodes.length > 1 && isBoundary(nextPos) && !sameTile(wp.pos, nextPos)) {
           barrierOcc = nodes.length - 1;
           barrierReason = 'chain-boundary';
           break;
@@ -1104,7 +1148,7 @@ function createWalkerEngine(config, options = {}) {
           mandatoryStop = true;
           legReached = true;
         } else if (!isUturn && wp.action === 'walk' && nextWp?.action === 'walk'
-            && nextWp.pos.z === startPos.z && !boundaryTiles.some(t => sameTile(t, wp.pos))
+            && nextWp.pos.z === startPos.z && !isBoundary(wp.pos)
             && planeDistance(nextPos, wp.pos) === 1 && dotVec(cursorPos, wp.pos, nextWp.pos) > 0
             && (sameTile(nextPos, nextWp.pos) || planner.canStepKnown(nextPos, direction(nextPos, nextWp.pos)))) {
           wpAbs += 1;
@@ -1181,7 +1225,7 @@ function createWalkerEngine(config, options = {}) {
         const np = stepPos(cur.pos, dir);
         const k = chainTileKey(np);
         if (blockedSet.has(k) || visited.has(k)) continue;
-        if (!sameTile(np, to) && boundaryTiles.some(t => sameTile(t, np))) continue;
+        if (!sameTile(np, to) && isBoundary(np)) continue;
         const nextDirs = [...cur.dirs, dir];
         if (sameTile(np, to)) return nextDirs;
         visited.add(k);
@@ -1818,7 +1862,7 @@ function createWalkerEngine(config, options = {}) {
         const segura = (origem, d) => {
           if (!planner.canStepKnown(origem, d) || passagemOcupada(origem, d)) return false;
           const dest = destinoDoPasso(origem, d);
-          return !boundaryTiles.some(p => sameTile(p, dest)) && !window.persistentes.some(p => sameTile(p, dest));
+          return !isBoundary(dest) && !window.persistentes.some(p => sameTile(p, dest));
         };
         const vizinhas = [0, 1, 2, 3].filter(d => segura(position, d))
           .map(d => {
@@ -1886,7 +1930,26 @@ function createWalkerEngine(config, options = {}) {
       return window.ocupadas.some(pos => sameTile(pos, dest) || (direcao >= 4
         && (sameTile(pos, { ...origem, x: dest.x }) || sameTile(pos, { ...origem, y: dest.y }))));
     };
-    if (passagemOcupada(position, move)) return waitForSample('chain-occupied');
+    if (passagemOcupada(position, move)) {
+      /* Criatura (ou jogador) no PROXIMO tile do corredor. Antes so'
+       * seguravamos a janela (`chain-occupied`) e o corredor era reusado igual
+       * no proximo sample — o corpo ficava parado ao lado da criatura PARA
+       * SEMPRE (medido: corredor 3-largo, criatura em x=25, corpo travado em
+       * x=24). Agora registramos a tile bloqueada como obstaculo TENTATIVO (TTL
+       * curto) e descartamos o corredor: a proxima janela re-planeja DESVIANDO
+       * pelo caminho livre. Se nao houver alternativa (corredor de 1 tile), o
+       * A* devolve sem rota e o comportamento de espera continua, mas limpo. */
+      const dest = stepPos(position, move);
+      if (dest) {
+        const chave = chainTileKey(dest);
+        if (tentativeObstaculos.size >= 32 && !tentativeObstaculos.has(chave)) {
+          tentativeObstaculos.delete(tentativeObstaculos.keys().next().value);
+        }
+        tentativeObstaculos.set(chave, { pos: { ...dest }, venceEm: now + CHAIN_TENTATIVE_OBSTACLE_TTL_MS });
+      }
+      corridor = null;
+      return waitForSample('chain-occupied');
+    }
 
     // Faixa plausível ao longo dos custos por modo (cardinal/diagonal) desde a abertura da janela.
     const elapsedSinceOpen = Math.max(0, now - window.openedAt);
@@ -1912,7 +1975,7 @@ function createWalkerEngine(config, options = {}) {
         if (!pCand) continue;
         if (!planner.canStepKnown(pCand, move)) { turnAnticipateSafe = false; break; }
         const npCand = stepPos(pCand, move);
-        if (boundaryTiles.some(t => sameTile(t, npCand)) && !nextNode.mandatoryStop) {
+        if (isBoundary(npCand) && !nextNode.mandatoryStop) {
           turnAnticipateSafe = false;
           break;
         }

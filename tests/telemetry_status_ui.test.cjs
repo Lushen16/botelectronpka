@@ -94,7 +94,7 @@ test('app.js handles chain live panel safely without roster array crash and adju
   assert.match(app, /Pokémon: sem leitura \(Blind\)/u);
   assert.match(app, /runtime\?\.pokemonFollow/u);
   assert.match(app, /filter\(\(\[,t\]\)=>"string"==typeof t&&t\.trim\(\)\)/u);
-  assert.match(app, /Alteração não salva: \$\{"Não foi possível concluir\. Tente novamente\."===\$\("notice-text"\)\.textContent&&a\?a:/u);
+  assert.match(app, /notice\.textContent === "Não foi possível concluir\. Tente novamente\." \? message : notice\.textContent/u);
 });
 
 test('walker.js renders live ownPokemon follow status and minimap marker without crashes', async () => {
@@ -166,6 +166,7 @@ test('walker.js renders live ownPokemon follow status and minimap marker without
     document: {
       hidden: false,
       createElement: (tag) => makeEl(tag),
+      createElementNS: (_namespace, tag) => makeEl(tag),
       createTextNode: (t) => ({ nodeType: 3, textContent: t }),
     },
     ImageData: class { constructor(data, w, h) { this.data = data; this.width = w; this.height = h; } },

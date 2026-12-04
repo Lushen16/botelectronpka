@@ -3,12 +3,12 @@
 html, body { margin: 0; height: 100%; overflow: hidden; background: #1c1e22; }
 button { font: inherit; color: #c5cdd9; background: #23262a; border: 1px solid #30343b; min-height: 28px; padding: 4px 12px; cursor: pointer; }
 button:hover { background: #30343b; border-color: #59616e; }
-button:focus-visible { outline: 2px solid #df5583; outline-offset: 1px; }
-button.primary { background: #cc3366; border-color: #ad2855; color: #f0f0f1; font-weight: 700; }
-button.primary:hover { background: #b72c5b; }
-.look-card { display: flex; flex-direction: column; height: 100%; border: 1px solid #cc3366; }
+button:focus-visible { outline: 2px solid #ff8090; outline-offset: 1px; }
+button.primary { background: #a91024; border-color: #e6192e; color: #fff; font-weight: 700; }
+button.primary:hover { background: #bb1228; }
+.look-card { display: flex; flex-direction: column; height: 100%; border: 1px solid #c81024; }
 .look-bar { display: flex; align-items: center; justify-content: space-between; height: 28px; padding: 0 4px 0 10px; background: #0e1016; color: #f0f0f1; font-weight: 700; -webkit-app-region: drag; user-select: none; }
-.look-bar button { flex-shrink: 0; min-height: 22px; padding: 0 7px; border: 0; background: transparent; color: #929ba8; font-size: 15px; -webkit-app-region: no-drag; }
+.look-bar button { display: grid; place-items: center; flex-shrink: 0; min-height: 24px; padding: 0 7px; border: 0; background: transparent; color: #c5cdd9; -webkit-app-region: no-drag; }
 #look-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .look-value { display: flex; align-items: baseline; justify-content: center; gap: 10px; padding: 12px 10px 2px; }
 .look-caption { color: #818a91; font-size: 11px; }

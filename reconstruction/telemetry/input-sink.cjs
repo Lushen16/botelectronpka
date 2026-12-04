@@ -158,6 +158,27 @@ function createLiveSink({ pid, python, env = process.env, spawnSyncImpl = spawnS
     return { success: false, transient: true, error: 'Resposta do worker de order não recebida' };
   }
 
+  async function residentTalk(text) {
+    let current;
+    try { current = worker ??= startWorker(); } catch {
+      retryAt = now() + 2000;
+      return undefined;
+    }
+    if (!await current.startup || current.exited) {
+      retryAt = now() + 2000;
+      await stopWorker(current);
+      return undefined;
+    }
+    if (closed) return { success: false, error: 'Transportador encerrado', transient: true };
+    if (walkInFlight || current.pending) return undefined;
+    const reply = await sendWorker(current, { talk: text });
+    if (reply) return reply;
+    retryAt = now() + 2000;
+    await stopWorker(current);
+    await releasePossibleArrows();
+    return { success: false, transient: true, error: 'Resposta do worker de talk não recebida' };
+  }
+
   function decode(outcome, queuedAtMs) {
     if (outcome.error) {
       const timedOut = outcome.error.killed === true || outcome.error.code === 'ETIMEDOUT';
@@ -326,10 +347,17 @@ function createLiveSink({ pid, python, env = process.env, spawnSyncImpl = spawnS
       if (resolvedViewportFile) args.push('--viewport-file', resolvedViewportFile);
       return await runAsync(args, queuedAtMs);
     },
-    talk(text) {
+    async talk(text) {
       const queuedAtMs = Date.now();
       if (typeof text !== 'string' || !text || text.length > 200) {
         return { accepted: false, queuedAtMs, error: 'texto invalido (1..200)' };
+      }
+      /* Preferir o daemon persistente: ele tem o HeldArrow e reafirma a seta
+       * apos o chat (o Enter/WM_CHAR tira o passo em andamento). Fallback para
+       * o subprocesso one-shot so' quando o worker nao esta' disponivel. */
+      if (persistent && !walkInFlight && !worker?.pending && now() >= retryAt) {
+        const reply = await residentTalk(text);
+        if (reply || closed) return inputResult(reply ?? { error: 'Transportador encerrado', transient: true }, queuedAtMs);
       }
       return run(['--talk', text]);
     },

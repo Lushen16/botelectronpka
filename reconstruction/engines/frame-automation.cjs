@@ -17,7 +17,7 @@ function perception(raw) {
     const family = creature.id >>> 28;
     const isOwnPokemon = family === 8 || creature.ownPokemon === true || creature.isOwnPokemon === true
       || creature.type === 3 || creature.creatureType === 3;
-    const isPlayer = family === 1 || creature.id === raw.player?.id || creature.type === 0;
+    const isPlayer = creature.is_player === true || family === 1 || creature.id === raw.player?.id || creature.type === 0;
     const healthPercent = creature.healthPercent === undefined ? creature.hp : creature.healthPercent;
     return { ...creature, creatureType: creature.type, healthPercent, healthUnknown: healthPercent === null,
       isOwnPokemon, is_player: isPlayer, canAttack: creature.type === 1 && !isPlayer && !isOwnPokemon && creature.canAttack !== false };
@@ -39,6 +39,12 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
   const hoenn = config.hoenn ?? {}, settings = config.target ?? {};
   const luring = normalizeLuring(config);
   let identity, lastSeq, lastNow = -Infinity, fighting, emptySince, revive, potionAt, finished;
+  /* Bootstrap do AutoCombo na ATIVACAO da sessao de combate (sem spam por
+   * alvo). `autocomboBootstrapped` trava por sessao; `autocomboPending` agenda
+   * disparos extras (2x, ~500 ms). Ver `combatBootstrap()`. */
+  let autocomboBootstrapped = false;
+  let autocomboPending = 0;
+  let autocomboNextAt = 0;
   let availability, missingFrames = 0, missingSeq = null;
   let postReviveSeq = null, postBestTileSeq = null;
   /* Ultimo `seq` em que um `attack` foi despachado. Em modo chain (amostras a
@@ -51,6 +57,7 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
   let luringHoldSince = null;
   let luringReleaseUntil = 0;
   let dynamicRegrouping = false;
+  let leashHolding = false;
   let lastFollowOrderAt = -Infinity;
   let lastRegroupOrderAt = -Infinity;
   let freshPausedWalker = false;
@@ -62,7 +69,12 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       target.recordDispatch(mapped, parameter, dispatchedAt);
     }
     if (revive && revive.sent === null) {
-      const nextDue = dispatchedAt + (revive.interval ?? Math.max(0, settings.autoRevive?.interval ?? 1500));
+      let nextDue = dispatchedAt + (revive.interval ?? Math.max(0, settings.autoRevive?.interval ?? 1500));
+      /* Skill de dois tempos (Dig): nao deixa o Revive disparar antes do dano
+       * resolver. `target.skillLockUntil()` ja' foi atualizado pelo
+       * `recordDispatch` acima. */
+      const lockUntil = typeof target.skillLockUntil === 'function' ? target.skillLockUntil() : 0;
+      if (Number.isFinite(lockUntil) && lockUntil > nextDue) nextDue = lockUntil;
       if (nextDue > revive.due) revive.due = nextDue;
     }
   }
@@ -70,9 +82,55 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     && Boolean(config.walker?.waypoints?.some(point => point.action === 'box' && sameTile(frame.position, point.pos)));
   const postReviveObservation = (curSeq, curRevive) =>
     !Number.isInteger(curSeq) || !Number.isInteger(curRevive?.sentSeq) || curSeq > curRevive.sentSeq;
+  /* `due` do Revive = agora + intervalo, mas nunca antes do fim da janela de
+   * resolucao de uma skill de dois tempos (Dig). Sem trava configurada,
+   * `skillLockUntil()` e 0 e o comportamento e' identico ao anterior. */
+  function reviveDue(now, interval) {
+    const lockUntil = typeof target.skillLockUntil === 'function' ? target.skillLockUntil() : 0;
+    const base = now + interval;
+    return Number.isFinite(lockUntil) && lockUntil > base ? lockUntil : base;
+  }
   function resetFight() {
     target.reset(); fighting = false; emptySince = null; revive = null;
     postReviveSeq = null; postBestTileSeq = null; finished = new Set();
+  }
+  /* Bootstrap do AutoCombo: dispara `!autocombo` 1x (ou 2x com ~500 ms) na
+   * ATIVACAO da sessao de combate — nao a cada alvo. So' vale no combo nativo
+   * (`useNativeSequence`). Padrao 1: `!autocombo` pode ser TOGGLE no servidor;
+   * 2 so' e' seguro se o servidor nao tratar como liga/desliga. */
+  const AUTOCOMBO_BOOTSTRAP_GAP_MS = 500;
+  function bootstrapCount() {
+    const raw = settings.combo?.autocomboBootstrap;
+    const n = Number.isInteger(raw) ? raw : 1;
+    return Math.max(0, Math.min(2, n));
+  }
+  function bootstrapEnabled() {
+    const combo = settings.combo || {};
+    /* Bootstrap = "armar" o AutoCombo do jogo UMA vez na ativacao. So' faz
+     * sentido quando cada combo usa a TECLA do AutoCombo (`nativeHotkey`): ai'
+     * o jogo precisa do `!autocombo` inicial para entrar no modo automatico.
+     * No modo texto (sem nativeHotkey) o proprio combo ja' manda `!autocombo`
+     * a cada alvo — repetir na ativacao seria duplicar. */
+    const nativeHotkey = (typeof combo.nativeHotkey === 'string' && combo.nativeHotkey.trim())
+      || (typeof combo.hotkey === 'string' && combo.hotkey.trim());
+    return combo.enabled === true && combo.useNativeSequence === true
+      && Boolean(nativeHotkey) && bootstrapCount() > 0;
+  }
+  function combatBootstrap(output) {
+    const count = bootstrapCount();
+    if (!bootstrapEnabled()) return;
+    if (!autocomboBootstrapped) {
+      autocomboBootstrapped = true;
+      output.command('combo', '!autocombo');
+      autocomboPending = count - 1;
+      autocomboNextAt = lastNow + AUTOCOMBO_BOOTSTRAP_GAP_MS;
+      return;
+    }
+    if (autocomboPending > 0 && lastNow >= autocomboNextAt) {
+      output.command('combo', '!autocombo');
+      autocomboPending -= 1;
+      autocomboNextAt = lastNow + AUTOCOMBO_BOOTSTRAP_GAP_MS;
+    }
   }
   function interrupt() {
     resetFight();
@@ -83,6 +141,7 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     luringHoldSince = null;
     luringReleaseUntil = 0;
     dynamicRegrouping = false;
+    leashHolding = false;
     lastFollowOrderAt = -Infinity;
     lastRegroupOrderAt = -Infinity;
     freshPausedWalker = false;
@@ -91,6 +150,7 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     interrupt();
     identity = null; lastSeq = null; availability = null;
     lastAttackSeq = null;
+    autocomboBootstrapped = false; autocomboPending = 0; autocomboNextAt = 0;
   }
   /* Acompanhamento do Pokemon (luring). Usa `target.luring` (ver lure-engine):
    *   - modo `distance` (`enabled`): segura o Walker se o Pokemon/player se
@@ -99,25 +159,45 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
    *     para tras durante a lure (frontRegroupMargin/Steps).
    * Sem criaturas (`creaturesAvailable:false`) o status e' honesto `Blind`.
    * O controle e' por POSICAO (nao emite `chase`, que a DLL nao implementa). */
-  function computePokemonFollow(frame, now, { updateTimers = true } = {}) {
+  /* O Pokemon esta' ADIANTE do player na direcao do corredor? Se sim, andar
+   * em frente APROXIMA o summon — entao NAO pausar (a pausa era o defeito:
+   * mandar o Pokemon pra frente travava o Walker). Usa so' a lista de tiles
+   * `corridorAhead` (proximos 3 do Walker), ja' lida na amostra normal. Sem
+   * corredor (Walker parado/desligado) devolve false -> mantem o comportamento
+   * de segurar por distancia das versoes anteriores. */
+  function petAheadOfCorridor(player, pet, corridorAhead) {
+    if (!Array.isArray(corridorAhead) || !corridorAhead.length) return false;
+    if (!realPosition(player) || !realPosition(pet)) return false;
+    const ahead = corridorAhead.filter(p => realPosition(p) && p.z === player.z);
+    if (!ahead.length) return false;
+    // O summon esta' "a frente" se esta' tao perto (ou mais) do proximo tile do
+    // corredor quanto o player: caminhar ate' esse tile aproxima o summon.
+    const lead = ahead[ahead.length - 1];
+    const playerToLead = distance(player, lead);
+    return distance(pet, lead) <= playerToLead;
+  }
+  function computePokemonFollow(frame, now, { updateTimers = true, corridorAhead = null } = {}) {
     const base = { mode: luring.mode, status: 'off', distance: null, pos: null,
       holdWalker: false, waitingPokemon: false, reason: null };
     if (luring.mode === 'off') {
-      if (updateTimers) { luringHoldSince = null; luringReleaseUntil = 0; dynamicRegrouping = false; }
+      if (updateTimers) { luringHoldSince = null; luringReleaseUntil = 0; dynamicRegrouping = false; leashHolding = false; }
       return base;
     }
     if (frame.creaturesAvailable !== true) {
-      if (updateTimers) { luringHoldSince = null; luringReleaseUntil = 0; dynamicRegrouping = false; }
+      if (updateTimers) { luringHoldSince = null; luringReleaseUntil = 0; dynamicRegrouping = false; leashHolding = false; }
       return { ...base, status: 'Blind', waitingPokemon: true, reason: 'creatures-unavailable' };
     }
     const pet = frame.ownPokemon && realPosition(frame.ownPokemon.pos) ? frame.ownPokemon.pos : null;
     if (!pet) {
-      if (updateTimers) { luringHoldSince = null; luringReleaseUntil = 0; dynamicRegrouping = false; }
+      if (updateTimers) { luringHoldSince = null; luringReleaseUntil = 0; dynamicRegrouping = false; leashHolding = false; }
       return { ...base, status: 'no-pokemon', waitingPokemon: true, reason: 'no-pokemon' };
     }
     const anchor = realPosition(frame.position) ? frame.position : pet;
     const range = distance(anchor, pet);
-    const follow = { ...base, pos: { ...pet }, distance: range };
+    /* Se o summon esta' a frente, no sentido do corredor, caminhar FECHA o
+     * distanciamento: nunca segurar por causa dele. */
+    const petAhead = petAheadOfCorridor(anchor, pet, corridorAhead);
+    const follow = { ...base, pos: { ...pet }, distance: range, petAhead };
     const holdOrRelease = (status, reason) => {
       if (!updateTimers) return { ...follow, status, holdWalker: true, waitingPokemon: true, reason };
       if (now < luringReleaseUntil) return { ...follow, status: 'release', holdWalker: false, reason: 'release' };
@@ -129,28 +209,63 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       }
       return { ...follow, status, holdWalker: true, waitingPokemon: true, reason };
     };
+    /* Coleira explicita (quando `leashMaxSqm`/`leashResumeSqm` configurados):
+     * comanda o "segurar por distancia" em QUALQUER modo, com histerese. So'
+     * segura quando o summon esta' ATRAS alem de `leashMaxSqm` (petAhead nunca
+     * segura) e solta em `<= leashResumeSqm`. */
+    if (luring.leashExplicit && luring.mode === 'distance') {
+      const maxS = luring.leashMaxSqm;
+      const resumeS = luring.leashResumeSqm;
+      if (leashHolding) {
+        if (range <= resumeS || petAhead) {
+          if (updateTimers) { leashHolding = false; luringHoldSince = null; }
+          return { ...follow, status: 'in-range', reason: 'leash-release' };
+        }
+        const held = holdOrRelease('leash', 'leash');
+        return held;
+      }
+      if (range > maxS && !petAhead) {
+        if (updateTimers) leashHolding = true;
+        const held = holdOrRelease('leash', 'leash');
+        return held;
+      }
+      if (updateTimers) leashHolding = false;
+      return { ...follow, status: 'in-range', reason: petAhead ? 'pet-ahead' : undefined };
+    }
     if (luring.mode === 'distance') {
       if (range <= luring.maxDistance) {
         if (updateTimers) luringHoldSince = null;
         return { ...follow, status: 'in-range' };
       }
+      /* Summon a frente (no corredor): continuar andando aproxima -> nao segura. */
+      if (petAhead) return { ...follow, status: 'in-range', reason: 'pet-ahead' };
       return holdOrRelease('holding', 'distance');
     }
     if (luring.mode === 'dynamic') {
-      const recoverDist = luring.frontRegroupMargin;
-      const releaseDist = Math.min(luring.frontRegroupSteps, recoverDist - 1);
-      const dynFollow = { ...follow, recoverDist, releaseDist };
-      if (range >= recoverDist) {
-        if (updateTimers) dynamicRegrouping = true;
-        const held = holdOrRelease('regroup', 'regroup');
-        return { ...held, recoverDist, releaseDist };
+      /* DYNAMIC LURE = o personagem NAO para para "recuperar" o Pokemon. Ele
+       * segue andando e o bot manda `order` (follow) para o summon ir A FRENTE
+       * acompanhar. So' pausa pela COLEIRA (pet ficou para TRAS alem de
+       * `leashMaxSqm`), com histerese em `leashResumeSqm`.
+       *
+       * `releaseDist`/`recoverDist` abaixo continuam alimentando a ESCOLHA do
+       * tile de follow (empurrar 1 SQM vs 3 SQM a frente), NAO a pausa. */
+      const releaseDist = Math.min(luring.frontRegroupSteps, luring.frontRegroupMargin - 1);
+      const dynFollow = { ...follow, recoverDist: luring.frontRegroupMargin, releaseDist };
+      const maxS = luring.leashMaxSqm;
+      const resumeS = luring.leashResumeSqm;
+      if (leashHolding) {
+        if (range <= resumeS || petAhead) {
+          if (updateTimers) { leashHolding = false; luringHoldSince = null; }
+          return { ...dynFollow, status: 'in-range', reason: 'leash-release' };
+        }
+        return { ...holdOrRelease('leash', 'leash'), recoverDist: luring.frontRegroupMargin, releaseDist };
       }
-      if (dynamicRegrouping && range > releaseDist) {
-        const held = holdOrRelease('holding-front', 'front');
-        return { ...held, recoverDist, releaseDist };
+      if (range > maxS && !petAhead) {
+        if (updateTimers) leashHolding = true;
+        return { ...holdOrRelease('leash', 'leash'), recoverDist: luring.frontRegroupMargin, releaseDist };
       }
-      if (updateTimers) { dynamicRegrouping = false; luringHoldSince = null; }
-      return { ...dynFollow, status: 'in-range' };
+      if (updateTimers) leashHolding = false;
+      return { ...dynFollow, status: 'in-range', reason: petAhead ? 'pet-ahead' : undefined };
     }
     // random: nao segura por acompanhamento
     return { ...follow, status: 'random' };
@@ -222,6 +337,11 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       const fight = target.step(frame, output, now, { frameCommands: true, inCombat: true,
         boxMode: isBoxTile(frame), suppressAttack: lastAttackSeq === seq, suppressOrder: true,
         allowPerfectLureTimeout: !isBoxTile(frame), map: options.mapProvider?.() });
+      /* 2o disparo do bootstrap (janela de ~500 ms) cai no passo temporizado.
+       * Aqui so' o SEGUNDO disparo: o primeiro acontece no tick real, junto do
+       * `action === 'combo'`. Nunca arma o bootstrap a partir do passo
+       * temporizado (evita disparar durante `waiting-perfect-lure`). */
+      if (autocomboBootstrapped && autocomboPending > 0) combatBootstrap(output);
       if (orders.some(order => order.name === 'attack')) {
         lastAttackSeq = seq;
         target.recordAttackDelivery(target.state.targetId, frame, now, true);
@@ -230,7 +350,7 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
         fighting = fight.action !== 'idle' && fight.action !== 'luring';
         if (target.state.comboCompletedAt === now && settings.autoRevive?.enabled && settings.autoRevive.hotkey) {
           const interval = Math.max(0, settings.autoRevive.interval ?? 1500);
-          revive = { due: now + interval, interval, name: frame.pokemonName, sent: null, comboSeq: Number.isInteger(seq) ? seq : null };
+          revive = { due: reviveDue(now, interval), interval, name: frame.pokemonName, sent: null, comboSeq: Number.isInteger(seq) ? seq : null };
         } else if (fight.reason === 'combo-done') target.finishCombo(frame);
         return buildResult(fight.reason ?? fight.action, true, orders);
       }
@@ -315,7 +435,8 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       const activeSample = phase !== 'interrupted' && phase !== 'session-changed';
       if (!activeSample) freshPausedWalker = false;
       else if (phase !== 'await-frame') freshPausedWalker = Boolean(pauseWalker);
-      const pokemonFollow = computePokemonFollow(frame, now, { updateTimers: activeSample });
+      const pokemonFollow = computePokemonFollow(frame, now, { updateTimers: activeSample,
+        corridorAhead: context.corridorAhead });
       /* Acompanhamento do Pokemon segura o Walker de forma LIMPA: enquanto
        * `holdWalker` for verdadeiro o runtime pausa o walker; ao soltar, o
        * proximo tick retoma imediatamente (nao ha' estado preso). */
@@ -458,6 +579,11 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     }
     const fight = target.step(frame, output, now, { frameCommands: true, inCombat: fighting,
       boxMode: isBoxTile(frame), map: options.mapProvider?.(), canOrder: options.canOrder !== false });
+    /* Bootstrap do AutoCombo: 1x (ou 2x) por sessao, no PRIMEIRO combo real —
+     * nunca durante posicionamento/PokeStop (que retornam `combat`), nem a
+     * cada alvo. Dispara junto do primeiro `combo`, quando o AutoCombo do jogo
+     * precisa ser armado. */
+    if (fight.action === 'combo') combatBootstrap(output);
     if (orders.some(order => order.name === 'order')) {
       postBestTileSeq = Number.isInteger(seq) ? seq : null;
     }
@@ -468,7 +594,7 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     fighting = fight.action !== 'idle' && fight.action !== 'luring';
     if (target.state.comboCompletedAt === now && settings.autoRevive?.enabled && settings.autoRevive.hotkey) {
       const interval = Math.max(0, settings.autoRevive.interval ?? 1500);
-      revive = { due: now + interval, interval, name: frame.pokemonName, sent: null, comboSeq: Number.isInteger(seq) ? seq : null };
+      revive = { due: reviveDue(now, interval), interval, name: frame.pokemonName, sent: null, comboSeq: Number.isInteger(seq) ? seq : null };
     } else if (fight.reason === 'combo-done') target.finishCombo(frame);
     return result(fight.reason ?? fight.action, fighting, { wildCount });
   }

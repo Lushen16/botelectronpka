@@ -41,6 +41,26 @@ function makeMap(walls = []) {
 
 const pos = (x, y) => ({ x, y, z: 0 });
 
+test('A* misto cruza pelo lado aberto do grupo sem alongar o percurso', () => {
+  const map = { tile: ({ x, y }) => ({ seen: true, walkable: x >= 100 && x <= 111 && y >= 100 && y <= 110 }) };
+  const planner = createPathPlanner({ getMap: () => map });
+  const from = pos(108, 101), to = pos(108, 109);
+  const creatures = [106, 107, 108, 109, 110].map(x => pos(x, 105));
+  const timing = { cardinalStepMs: 400, diagonalStepMs: 650, preferClearance: true };
+  const result = planner.planTimed(from, to, timing, creatures);
+  const deltas = [[0, -1], [1, 0], [0, 1], [-1, 0], [1, -1], [1, 1], [-1, 1], [-1, -1]];
+  let cursor = from;
+  const tiles = result.directions.map(direction => {
+    const [dx, dy] = deltas[direction];
+    cursor = pos(cursor.x + dx, cursor.y + dy);
+    return cursor;
+  });
+  assert.deepEqual(cursor, to);
+  assert.equal(result.cost, 4706);
+  assert.deepEqual(tiles.find(tile => tile.y === 105), pos(105, 105));
+  assert.equal(tiles.some(tile => tile.x === 111), false);
+});
+
 test('suaviza a reta conhecida sem mudar o custo nem cortar quina', () => {
   const free = { seen: true, walkable: true };
   const from = pos(10, 10), to = pos(16, 14);
@@ -318,6 +338,18 @@ test('A* temporal prefere trajeto aberto em empate de custo (sem alongar)', () =
 });
 
 
+test('A* temporal encontra o custo ótimo pelo piso rápido', () => {
+  const map = { tile: ({ x, y }) => ({
+    seen: true,
+    walkable: x >= 1 && x <= 7 && y >= 1 && y <= 3,
+    speed: y === 1 ? 6 : 10,
+  }) };
+  const planner = plannerFor(map);
+  const result = planner.planTimed(pos(1, 2), pos(7, 2), { cardinalStepMs: 10, diagonalStepMs: 14 });
+  // Referência da grade: diagonal no piso rápido, quatro cardinais e diagonal de volta.
+  assert.equal(result?.cost, 15 * 0.65 + 4 * 10 * 0.65 + 15);
+});
+
 test('A* temporal com folga de parede nunca alonga corredor longo (800 passos, nao 802)', () => {
   /* Reproducao do Achado 4: corredor livre x=10..810, y=10..12 com paredes
    * externas. Desempate lexicografico garante exatamente 800 passos. */
@@ -333,4 +365,129 @@ test('A* temporal com folga de parede nunca alonga corredor longo (800 passos, n
   assert.ok(plano?.directions, 'deve encontrar rota no corredor');
   assert.equal(plano.directions.length, 800,
     'folga de parede nao pode alongar caminho de 800 passos: obteve ' + plano.directions.length);
+});
+
+/* ---------------------------------------------------------------------------
+ * A* TEMPORAL — ADMISSIBILIDADE DA HEURISTICA
+ *
+ * Bug reproduzido: a heuristica temporal usava o passo CHEIO
+ * (`timing.cardinalStepMs`) mas o custo real multiplica por `terrainFactor`,
+ * que pode cair ao piso `MIN_TERRAIN_FACTOR = 0.65`. Em piso rapido isso
+ * superestimava o tempo restante -> heuristica INADMISSIVEL -> o A* devolvia
+ * caminho SUBOTIMO (medido: 2361 contra 2300.7 do Dijkstra).
+ *
+ * Referencia independente de custo: Dijkstra exato sobre a MESMA regra de
+ * movimento/terreno (sem heuristica), em grade pequena e fixa.
+ * ------------------------------------------------------------------------- */
+
+// Dijkstra de referencia — espelha reconstruction/pathfinder.cjs::search
+// (limites, penalidade de tile desconhecido, quina de diagonal exigindo as duas
+// ortogonais conhecidas quando ha `timing`) mas SEM heuristica.
+function dijkstraCost(grid, from, goal, timing) {
+  const MINF = 0.65;
+  const NEI = [[0,-1],[1,0],[0,1],[-1,0],[1,-1],[1,1],[-1,1],[-1,-1]];
+  const key = (x,y)=>x+','+y;
+  const tf = t => t && t.seen && t.speed > 0 ? Math.max(MINF, Math.min(2, t.speed/10)) : 1;
+  const classify = (x,y) => { const t = grid(x,y); if (!t) return 1; if (!t.seen) return 1; return t.walkable ? 0 : -1; };
+  const dist = new Map([[key(from.x,from.y), 0]]);
+  const open = [{x:from.x, y:from.y, g:0}];
+  const run = knownOnly => {
+    dist.clear(); dist.set(key(from.x,from.y), 0); open.length = 0; open.push({x:from.x, y:from.y, g:0});
+    while (open.length) {
+      open.sort((a,b)=>a.g-b.g);
+      const cur = open.shift();
+      if (cur.g > (dist.get(key(cur.x,cur.y)) ?? Infinity)) continue;
+      if (cur.x === goal.x && cur.y === goal.y) return cur.g;
+      for (const [dx,dy] of NEI) {
+        const x = cur.x+dx, y = cur.y+dy;
+        const diagonal = dx !== 0 && dy !== 0;
+        if (diagonal) {
+          if (classify(cur.x+dx, cur.y) !== 0) continue;
+          if (classify(cur.x, cur.y+dy) !== 0) continue;
+        }
+        const kind = classify(x,y);
+        if (kind < 0 || (knownOnly && kind !== 0)) continue;
+        const dur = (diagonal ? timing.diagonalStepMs+1 : timing.cardinalStepMs) * tf(grid(x,y));
+        const w = dur + (kind === 1 ? timing.cardinalStepMs : 0);
+        const ng = cur.g + w;
+        if (ng < (dist.get(key(x,y)) ?? Infinity)) { dist.set(key(x,y), ng); open.push({x,y,g:ng}); }
+      }
+    }
+    return Infinity;
+  };
+  const ko = run(true);
+  return Number.isFinite(ko) ? ko : run(false);
+}
+
+test('A* temporal respeita o custo minimo do terreno (heuristica admissivel)', () => {
+  /* Grade fixa 4x4 (sem borda; fora = tile desconhecido), reproduz o caso em
+   * que a heuristica antiga dava 2361 e o Dijkstra 2300.7. F=rapido(2.0),
+   * s=lento(0.7), .=normal(1.0), #=parede. */
+  const ROWS = ['Fs.s', '.#FF', 'FssF', '.ss.'];
+  const speedOf = c => c === 's' ? 7 : c === 'F' ? 20 : 10;
+  const grid = (x, y) => {
+    if (y < 0 || y >= ROWS.length || x < 0 || x >= ROWS[y].length) return null;
+    const c = ROWS[y][x];
+    if (c === '#') return { seen: true, walkable: false };
+    return { seen: true, walkable: true, speed: speedOf(c) };
+  };
+  const map = { tile: ({ x, y }) => grid(x, y) };
+  const timing = { cardinalStepMs: 400, diagonalStepMs: 600 };
+  const from = { x: 0, y: 0, z: 0 }, goal = { x: 3, y: 3, z: 0 };
+
+  const planner = createPathPlanner({ getMap: () => map, now: () => 0, cacheMs: 0 });
+  const plano = planner.planTimed(from, goal, timing);
+  assert.ok(plano && Number.isFinite(plano.cost), 'deve achar caminho');
+
+  const referencia = dijkstraCost(grid, from, goal, timing);
+  assert.ok(Number.isFinite(referencia), 'Dijkstra deve achar caminho');
+  assert.ok(Math.abs(plano.cost - referencia) <= 1e-6,
+    'A* temporal deve igualar o custo minimo do Dijkstra: A*=' + plano.cost
+    + ' Dijkstra=' + referencia);
+});
+
+test('A* temporal nunca supera o Dijkstra em varias grades/fixtures (heuristica admissivel)', () => {
+  // Batida deterministica em grades fixas que exercitam piso rapido/lento.
+  const fixtures = [
+    ['Fs.s', '.#FF', 'FssF', '.ss.'],
+    ['.F.F', 'ss.s', '.FF.', 'Fsss'],
+    ['.s#.', 'ss.#', '.#.#', 's.#.'],
+    ['....', '.FF.', '.ss.', '....'],
+  ];
+  const NEI = [[0,-1],[1,0],[0,1],[-1,0],[1,-1],[1,1],[-1,1],[-1,-1]];
+  const tf = t => t && t.seen && t.speed > 0 ? Math.max(0.65, Math.min(2, t.speed/10)) : 1;
+  const speedOf = c => c === 's' ? 7 : c === 'F' ? 20 : 10;
+  for (const ROWS of fixtures) {
+    const grid = (x, y) => {
+      if (y < 0 || y >= ROWS.length || x < 0 || x >= ROWS[y].length) return null;
+      const c = ROWS[y][x];
+      if (c === '#') return { seen: true, walkable: false };
+      return { seen: true, walkable: true, speed: speedOf(c) };
+    };
+    const map = { tile: ({ x, y }) => grid(x, y) };
+    const timing = { cardinalStepMs: 400, diagonalStepMs: 600 };
+    const from = { x: 0, y: 0, z: 0 }, goal = { x: 3, y: 3, z: 0 };
+    const planner = createPathPlanner({ getMap: () => map, now: () => 0, cacheMs: 0 });
+    const plano = planner.planTimed(from, goal, timing);
+    const ref = dijkstraCost(grid, from, goal, timing);
+    if (!plano || !Number.isFinite(ref)) continue;
+    /* Recusto o caminho EMITIDO com a mesma regra para nao depender do numero
+       de `cost` reportado: replay das direcoes. */
+    let x = from.x, y = from.y, sum = 0, ilegal = false;
+    for (const d of plano.directions) {
+      const [dx, dy] = NEI[d]; x += dx; y += dy;
+      const t = grid(x, y);
+      const kind = !t ? 1 : (!t.seen ? 1 : (t.walkable ? 0 : -1));
+      if (kind < 0) { ilegal = true; break; }
+      const diagonal = dx !== 0 && dy !== 0;
+      sum += (diagonal ? timing.diagonalStepMs + 1 : timing.cardinalStepMs) * tf(t)
+        + (kind === 1 ? timing.cardinalStepMs : 0);
+    }
+    assert.equal(ilegal, false, 'caminho nao pode pisar parede: ' + JSON.stringify(ROWS));
+    assert.ok(sum >= ref - 1e-6,
+      'custo do caminho emitido nao pode ser menor que o minimo teorico (bug de replay): '
+      + sum + ' < ' + ref);
+    assert.ok(Math.abs(plano.cost - ref) <= 1e-6,
+      'A*=' + plano.cost + ' deve igualar Dijkstra=' + ref + ' em ' + JSON.stringify(ROWS));
+  }
 });

@@ -22,9 +22,19 @@ function normalizeLuring(config) {
     randomEnabled: source.randomEnabled === true,
     randomMinSeconds: clamp(source.randomMinSeconds, 5, 3600, 45),
     randomMaxSeconds: clamp(source.randomMaxSeconds, 5, 3600, 100),
+    /* Coleira (leash) inteligente: o Walker so' pausa pelo summon quando ele
+     * fica ATRAS alem de `leashMaxSqm`. Retoma com histerese em
+     * `leashResumeSqm` (<= leashMaxSqm - 1). */
+    leashMaxSqm: clamp(source.leashMaxSqm, 2, 16, 6),
+    leashResumeSqm: clamp(source.leashResumeSqm, 1, 15, 4),
+    /* Se o usuario definiu a coleira explicitamente, ela passa a comandar o
+     * "segurar por distancia" em qualquer modo. Sem configurar (perfil legado),
+     * vale o limiar do proprio modo (maxDistance / frontRegroupMargin). */
+    leashExplicit: Number.isFinite(source.leashMaxSqm) || Number.isFinite(source.leashResumeSqm),
   };
   if (luring.randomMaxSeconds < luring.randomMinSeconds) luring.randomMaxSeconds = luring.randomMinSeconds;
   if (luring.frontRegroupSteps >= luring.frontRegroupMargin) luring.frontRegroupSteps = luring.frontRegroupMargin - 1;
+  if (luring.leashResumeSqm >= luring.leashMaxSqm) luring.leashResumeSqm = Math.max(1, luring.leashMaxSqm - 2);
   luring.mode = luring.randomEnabled ? 'random' : luring.frontEnabled ? 'dynamic' : luring.enabled ? 'distance' : 'off';
   return luring;
 }

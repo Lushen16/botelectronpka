@@ -269,7 +269,7 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
         if (typeof text !== 'string' || !text) {
           return { status: 0, delivered: false, error: name + ' exige texto' };
         }
-        const result = sink.talk(text);
+        const result = await sink.talk(text);
         if (!result.accepted) {
           if (events.listenerCount('fault')) events.emit('fault', Error(result.error || name + ' rejeitado'));
           return { status: 0, delivered: false, error: result.error || name + ' rejeitado' };

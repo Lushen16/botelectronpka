@@ -12,10 +12,84 @@ const {
   createTracker,
   reapStale,
   inspectReaderDescendants,
+  inspectReaderDescendantsAsync,
+  createReaderInvariantCheck,
+  killTreeAsync,
   bootProviders,
   validateGameProcessPid,
   createReconnectCoordinator,
 } = require('../reconstruction/app/provider-guard.cjs');
+
+test('a inspeção assíncrona preserva o resultado, prazo e sinal de cancelamento', { skip: process.platform !== 'win32' }, async () => {
+  const stdout = JSON.stringify([
+    { ProcessId: 110, ParentProcessId: 100, Name: 'PKA Tools.exe' },
+    { ProcessId: 120, ParentProcessId: 110, Name: 'python.exe' },
+    { ProcessId: 130, ParentProcessId: 50, Name: 'python.exe' },
+  ]);
+  const expected = inspectReaderDescendants(100, () => stdout);
+  const { signal } = new AbortController();
+  const actual = await inspectReaderDescendantsAsync(100, {
+    signal,
+    async execImpl(file, args, options) {
+      assert.equal(file, 'powershell.exe');
+      assert.match(args[2], /Get-CimInstance Win32_Process/u);
+      assert.equal(options.timeout, 5000);
+      assert.equal(options.signal, signal);
+      return { stdout };
+    },
+  });
+  assert.deepEqual(actual, expected);
+
+  const timedOut = await inspectReaderDescendantsAsync(100, {
+    execImpl: async () => { throw Error('timeout'); },
+  });
+  assert.deepEqual(timedOut, { descendants: [], python: [], readers: [], readerRoots: [] });
+});
+
+test('a verificação periódica ignora sobreposição e cancela a etapa em andamento ao parar', async () => {
+  let calls = 0;
+  let activeSignal;
+  let resolve;
+  const check = createReaderInvariantCheck(signal => {
+    calls++;
+    activeSignal = signal;
+    return new Promise(done => {
+      resolve = done;
+      signal.addEventListener('abort', done, { once: true });
+    });
+  });
+  const first = check.run();
+  await check.run();
+  assert.equal(calls, 1);
+  resolve();
+  await first;
+  const second = check.run();
+  assert.equal(calls, 2);
+  check.stop();
+  await second;
+  assert.equal(activeSignal.aborted, true);
+  await check.run();
+  assert.equal(calls, 2);
+});
+
+test('a limpeza assíncrona conserva o prazo e ignora pedidos cancelados', { skip: process.platform !== 'win32' }, async () => {
+  const lifetime = new AbortController();
+  const { signal } = lifetime;
+  const cleaned = await killTreeAsync(110, {
+    signal,
+    async execImpl(file, args, options) {
+      assert.equal(file, 'taskkill.exe');
+      assert.deepEqual(args, ['/PID', '110', '/T', '/F']);
+      assert.equal(options.timeout, 5000);
+      assert.equal(options.signal, signal);
+    },
+  });
+  assert.equal(cleaned, true);
+  lifetime.abort();
+  let launched = false;
+  assert.equal(await killTreeAsync(110, { signal, execImpl: async () => { launched = true; } }), false);
+  assert.equal(launched, false);
+});
 
 test('perfil sem telemetry migra para chain, nao legacy', () => {
   const migrated = migrateTelemetry({});
@@ -223,21 +297,21 @@ test('T2: restart do jogo encerra leitor antigo antes de conectar no novo PID (s
   assert.equal(t3Relog.action, 'reconnected');
   assert.equal(activeReaders.size, 1);
 
-  // Teto de maxSessionMin encerra sessao e ativa cooldown
+  // Teto de sessao REMOVIDO: apos 20 min a sessao continua (keep), sem cooldown.
   nowMs += 20 * 60_000;
   const t4Stop = await coord.tick({
     connected,
     currentPid,
     normalizedConfig: migrateTelemetry({ tools: { telemetry: { mode: 'chain', intervalMs: 5000, maxSessionMin: 20, cooldownMin: 5 } } }),
   });
-  assert.equal(t4Stop.action, 'cooldown-stop');
-  assert.equal(activeReaders.size, 0);
+  assert.equal(t4Stop.action, 'keep', 'sem teto: sessao nao e encerrada aos 20 min');
+  assert.equal(activeReaders.size, 1, 'leitor permanece ativo (nao para nem entra em cooldown)');
 
-  // Durante cooldown nao reconecta
+  // Continuar avancando o relogio nao arma cooldown algum.
   nowMs += 60_000;
   const t5Wait = await coord.tick({ connected, currentPid, normalizedConfig: migrateTelemetry({}) });
-  assert.equal(t5Wait.action, 'wait');
-  assert.equal(activeReaders.size, 0);
+  assert.notEqual(t5Wait.action, 'cooldown-stop', 'nao deve existir cooldown-stop');
+  assert.notEqual(t5Wait.action, 'wait', 'sem cooldown nao ha espera de reconexao');
 
   fs.rmSync(dir, { recursive: true, force: true });
 });

@@ -172,3 +172,26 @@ test('preload, main, and UI files expose Atualização relaunch contracts cleanl
   assert.match(appSrc, /\$\("reload-app"\)\?\.addEventListener\("click"/u);
   assert.match(appSrc, /window\.pkaApp\.relaunch\(\)/u);
 });
+
+test('relaunch prossegue mesmo se o closeRuntime travar (sessao de jogo viva)', async () => {
+  let relaunched = false, exited = false;
+  const handler = createRelaunchHandler({
+    app: {
+      releaseSingleInstanceLock() {},
+      relaunch() { relaunched = true; },
+      exit(code) { exited = code === 0; },
+    },
+    session: {},
+    closeRuntime() { return new Promise(() => {}); }, // nunca resolve
+    getWindow: () => null,
+    env: {},
+    argv: ['electron.exe', 'reconstruction/app'],
+    pid: 5,
+    execPath: 'e.exe',
+    cleanupTimeoutMs: 50,
+  });
+  const result = await handler();
+  assert.deepEqual(result, { accepted: true }, 'relaunch nao pode ficar preso no closeRuntime');
+  assert.equal(relaunched, true, 'relaunch deve ser disparado');
+  assert.equal(exited, true, 'processo deve sair para a nova instancia subir');
+});

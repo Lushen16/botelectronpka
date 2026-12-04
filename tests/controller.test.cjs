@@ -86,6 +86,22 @@ test('autosave preserves current context and rejects wrong active profile', asyn
   assert.equal(controller.settings().context, 1);
   await assert.rejects(controller.invoke('pka:autosave', 'Other', {}, 1), /Perfil ativo mudou/);
 });
+test('autosave reports a route conflict after saving the profile and keeps its prior revision', async () => {
+  const controller = fixture({ saveRoute: async () => { throw Error('Rota editada externamente.'); } });
+  const draft = { target: { ignoredCreaturesText: 'alteração local' }, walker: { luaProfile: 'wk_A.lua', luaRevision: 'anterior' } };
+  const saved = await controller.invoke('pka:autosave', 'Default', draft, 1);
+  assert.deepEqual(saved, { luaProfile: 'wk_A.lua', luaRevision: 'anterior', routeError: 'Rota editada externamente.' });
+  assert.deepEqual(controller.settings().profiles[0].config, draft);
+});
+
+test('autosave persists the revision returned by the route store', async () => {
+  const controller = fixture({ saveRoute: async () => ({ revision: 'gravada' }) });
+  const draft = { walker: { luaProfile: 'wk_A.lua', luaRevision: 'anterior' } };
+  const saved = await controller.invoke('pka:autosave', 'Default', draft, 1);
+  assert.deepEqual(saved, { luaProfile: 'wk_A.lua', luaRevision: 'gravada' });
+  assert.equal(controller.settings().profiles[0].config.walker.luaRevision, 'gravada');
+  assert.equal(draft.walker.luaRevision, 'anterior');
+});
 test('queued writes prevent stale concurrent changes and recover after failures', async () => {
   const controller = fixture();
   const operations = await Promise.allSettled([

@@ -19,7 +19,7 @@ function rosterMatches(telemetry, name) {
   const wanted = normalizeName(name);
   if (!wanted) return null;
   const matches = (Array.isArray(telemetry?.roster) ? telemetry.roster : [])
-    .filter(entry => normalizeName(entry.name) === wanted);
+    .filter(entry => entry && normalizeName(entry.name) === wanted);
   return matches.length === 1 ? matches[0] : null;
 }
 
@@ -113,8 +113,8 @@ function createHealerEngine(config, options = {}) {
           && (!telemetry?.ownPokemon || normalizeName(telemetry.ownPokemon.name) !== normalizeName(pokemon.name)))) {
         state.blocked.add('keyboard-heal-requires-active-pokemon');
       }
-      else if (options.switchBeforeHeal && normalizeName(pokemon.name) !== normalizeName(telemetry.pokemonName)
-          && !(ownCompatible && ownName)) {
+      else if (options.switchBeforeHeal && !activePokemon(telemetry, pokemon.name)
+          && !(ownCompatible && !telemetry.roster?.length)) {
         if (state.switchAt.ready(now, HEAL_RETRY_MS)) {
           state.switchingTo = pokemon.name;
           send('switchPokemon', textFits(pokemon.name, 255, 'Nome do Pokemon'), undefined, state.switchAt);
@@ -132,7 +132,7 @@ function createHealerEngine(config, options = {}) {
     }
 
     if (state.healPokemon && (!options.switchBeforeHeal || (hasHealth && health > Number(healer.healHpPercent)))
-        && Number.isInteger(healer.healResetSlot)
+        && Number.isInteger(healer.healResetSlot) && healer.healResetSlot > 0
         && healer.healResetSlot !== healer.healMoveSlot && state.resetAt.ready(now, HEAL_RETRY_MS)
         && canSend('talk', 'm' + healer.healResetSlot)) {
       send('talk', 'm' + healer.healResetSlot, state.healPokemon.uuid ? { expectedUuid: state.healPokemon.uuid } : undefined, state.resetAt);

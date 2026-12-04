@@ -43,13 +43,24 @@ class Controller extends EventEmitter {
         if (!keepWalker) await this.ports.runtime?.setModules('all', false);
         await this.store.save(name, config);
         if (keepWalker) this.ports.runtime?.updateConfig?.(config);
-        let luaRevision = config.walker?.luaRevision || '';
-        const profile = config.walker?.luaProfile;
-        if (this.ports.saveRoute && typeof profile === 'string' && profile) {
-          const saved = await this.ports.saveRoute(profile, config, { expectedRevision: config.walker.luaRevision });
-          if (saved && typeof saved.revision === 'string') luaRevision = saved.revision;
+        const luaProfile = config.walker?.luaProfile || '';
+        const luaRevision = config.walker?.luaRevision || '';
+        const result = { luaProfile, luaRevision };
+        if (!this.ports.saveRoute || typeof luaProfile !== 'string' || !luaProfile) return result;
+        let saved;
+        try {
+          saved = await this.ports.saveRoute(luaProfile, config, { expectedRevision: luaRevision });
+        } catch (error) {
+          return { ...result, routeError: error.message };
         }
-        return { luaProfile: profile || '', luaRevision };
+        if (typeof saved?.revision !== 'string' || saved.revision === luaRevision) return result;
+        result.luaRevision = saved.revision;
+        try {
+          await this.store.save(name, { ...config, walker: { ...config.walker, luaRevision: saved.revision } });
+        } catch (error) {
+          return { ...result, routeRevisionError: error.message };
+        }
+        return result;
       }],
       ['shortcuts', (tools, context) => {
         this.requireContext(context);

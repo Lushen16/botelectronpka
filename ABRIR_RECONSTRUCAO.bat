@@ -2,7 +2,8 @@
 setlocal EnableExtensions
 cd /d "%~dp0"
 
-echo === PKA Tools - Reconstrucao local ===
+title LitBot
+echo === LitBot ===
 echo.
 
 rem ---------------------------------------------------------------------------

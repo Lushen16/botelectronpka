@@ -44,6 +44,11 @@ test('pausa e combate pedem a soltura da seta mantida antes da próxima ação',
   const sink = createLiveSink({
     pid: 7, persistent: true,
     spawnImpl: () => processOfInput({ onStep(request, worker) {
+      if (request.talk !== undefined) {
+        ordem.push('talk');
+        worker.stdout.write(JSON.stringify({ id: request.id, success: true, heldDirection: null, reasserted: null }) + '\n');
+        return;
+      }
       ordem.push(request.release ? 'soltar' : 'pressionar');
       worker.stdout.write(JSON.stringify({ id: request.id, success: true,
         heldDirection: request.release ? null : request.direction }) + '\n');
@@ -59,7 +64,9 @@ test('pausa e combate pedem a soltura da seta mantida antes da próxima ação',
     assert.equal(await adapter.pauseWalker(true), true);
     await adapter.command('walk', 1, { extra: { holdMs: 470 } });
     assert.equal((await adapter.command('talk', 'm1')).delivered, true);
-    assert.deepEqual(ordem, ['pressionar', 'soltar', 'pressionar', 'soltar', 'ação']);
+    /* `talk` agora vai pelo DAEMON persistente (para reafirmar o HeldArrow),
+     * nao pelo subprocesso one-shot — por isso vira 'talk', nao 'ação'. */
+    assert.deepEqual(ordem, ['pressionar', 'soltar', 'pressionar', 'soltar', 'talk']);
   } finally { await adapter.close(); }
 });
 

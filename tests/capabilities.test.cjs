@@ -400,9 +400,15 @@ test('requirements do not ask for commands the configuration does not use', () =
   assert.ok(revive.commands.includes('hotkey'), 'autoRevive usa hotkey');
   assert.ok(!revive.commands.includes('revive'), 'nunca exige revive');
 
-  const stop = capabilities.requirementsFor(['target'], {
-    target: { monsters: [], luring: {}, combo: { enabled: true, usePokeStop: true } } });
-  assert.ok(stop.commands.includes('talk'), 'PokeStop usa talk');
+  /* PokeStop plug-and-play: hotkey VAZIA exige `talk` (!pokestop atomico);
+   * hotkey PREENCHIDA exige `hotkey`. Em ambos o combo nativo nao recusa o Target. */
+  const stopTalk = capabilities.requirementsFor(['target'], {
+    target: { monsters: [], luring: {}, combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c', usePokeStop: true } } });
+  assert.ok(stopTalk.commands.includes('talk'), 'PokeStop sem hotkey usa talk (!pokestop)');
+
+  const stopHotkey = capabilities.requirementsFor(['target'], {
+    target: { monsters: [], luring: {}, combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c', usePokeStop: true, pokestopHotkey: 'F9' } } });
+  assert.ok(stopHotkey.commands.includes('hotkey'), 'PokeStop com hotkey usa hotkey');
 });
 
 test('capture capability does not block target activation', () => {

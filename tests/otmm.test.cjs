@@ -239,8 +239,13 @@ test('block-wise region stays fast on a dense map', () => {
 
 test('accepts the shipped game map when it exists', { skip: !fs.existsSync(GAME_MAP) }, () => {
   const map = new OtmmReader(GAME_MAP);
-  assert.equal(map.index.size, 34119);
-  assert.deepEqual([...map.floors].sort((a, b) => a - b), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+  /* O arquivo instalado e' MUTAVEL (o jogo o reescreve): a contagem de blocos
+   * varia entre instalacoes (ex.: 34.119 numa fixture fixa vs 34.121 apos o
+   * jogo reescrever). NUNCA fixar o numero exato aqui — so' que existe indice
+   * valido, andares no intervalo e a primeira tile e' legivel. */
+  assert.ok(map.index.size > 0);
+  assert.ok([...map.floors].every(floor => Number.isInteger(floor) && floor >= 0 && floor < 16));
+  assert.ok(map.tile(map.first));
 });
 
 test('renders shipped map regions fast and retains a large cache', { skip: !fs.existsSync(GAME_MAP) }, () => {

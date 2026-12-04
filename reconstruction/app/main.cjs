@@ -25,10 +25,12 @@ const { chainRvaFor } = require('../executable-profile.cjs');
 const {
   shouldSpawnLegacy,
   killTree,
+  killTreeAsync,
   createTracker,
+  createReaderInvariantCheck,
   reapStale,
   inspectReaderDescendants,
-  inspectPythonDescendants,
+  inspectReaderDescendantsAsync,
   validateGameProcessPid,
   bootProviders,
   createReconnectCoordinator,
@@ -455,6 +457,7 @@ function getLiveSessions() {
 }
 
 const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(async () => {
+  let stopReaderInvariant = () => {};
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'asset-manifest.json')));
   const resources = new Map(manifest.files.map(file => ['/' + file.path, path.join(__dirname, 'ui', file.path)]));
   protocol.handle('pka', request => {
@@ -626,6 +629,7 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
   const controller = new Controller(store, {
     copyText: text => clipboard.writeText(text),
     quit: async () => {
+      stopReaderInvariant();
       try { lookWindow?.destroy(); monitor?.close(); await engineRuntime?.close(); } finally { stopLiveProvider(); window?.destroy(); app.quit(); }
     },
     runtime: runtimePort,
@@ -710,7 +714,7 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
     },
     walkerProfiles: () => routeStore.list(),
     loadWalkerProfile: (id, config) => loadWalkerProfile(routeStore, id, config),
-    saveRoute: (id, config, options) => routeStore.save(id, config, options),
+    saveRoute: (id, config, options) => routeStore.saveAsync(id, config, options),
     shortcuts: tools => registerShortcuts(tools),
     importProfile: async config => {
       const result = await dialog.showOpenDialog(window, { properties: ['openFile'], filters: [{ name: 'Perfis JSON e Lua', extensions: ['json', 'lua'] }] });
@@ -773,10 +777,14 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
   activeController = controller;
   if (!smoke && !audit) registerShortcuts(startupCfg.tools);
   window = new BrowserWindow({ width: 1180, height: 880, show: !smoke && !audit,
-    title: 'PKA Tools - reconstrucao local',
+    title: app.getName(),
+    backgroundColor: '#060608',
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: '#060608', symbolColor: '#dedce5', height: 48 },
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true,
       contextIsolation: true, nodeIntegration: false, webSecurity: true,
       additionalArguments: diagnostics ? ['--pka-diagnostics'] : [] } });
+  window.removeMenu();
   let lastMonitorSeq = null;
   let lastMonitorTraceSeq = null;
   const monitorLogPath = path.join(root, 'local-data', 'walker-live-monitor.jsonl');
@@ -905,6 +913,7 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
     }
     event.preventDefault();
     closing = true;
+    stopReaderInvariant();
     window.webContents.send('pka:closing');
   });
   window.webContents.on('will-navigate', event => event.preventDefault());
@@ -960,7 +969,7 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
   const relaunchApp = createRelaunchHandler({
     app,
     session,
-    onBeforeClose: () => { closing = true; },
+    onBeforeClose: () => { closing = true; stopReaderInvariant(); },
     unregisterShortcuts: () => { globalShortcut.unregisterAll(); },
     closeLook: () => { lookWindow?.destroy(); },
     closeMonitor: () => { monitor?.close(); },
@@ -988,23 +997,32 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
   };
   showStatus();
   if (!smoke) {
-    const checkReaderInvariant = () => {
-      if (simEnabled || audit) return;
+    const readerInvariantMode = () => {
+      if (closing || simEnabled || audit) return null;
       const cfg = activeNormalizedConfig();
       const mode = cfg?.telemetry?.mode || 'chain';
-      if (mode === 'native' || legacySpawnAllowed(cfg)) return;
-      const seen = inspectReaderDescendants(process.pid);
+      return mode === 'native' || legacySpawnAllowed(cfg) ? null : mode;
+    };
+    const readerInvariant = createReaderInvariantCheck(async signal => {
+      const mode = readerInvariantMode();
+      if (!mode) return;
+      const seen = await inspectReaderDescendantsAsync(process.pid, { signal });
+      if (signal.aborted || readerInvariantMode() !== mode) return;
       if (seen.python.length > 0 || seen.readerRoots.length > 1) {
         const msg = '[invariant] leitores fora do esperado (' + mode + '): python='
           + seen.python.length + ', readers=' + seen.readerRoots.length;
         console.error(msg);
-        if (seen.readerRoots.length > 1) {
-          for (const extra of seen.readerRoots.slice(1)) killTree(Number(extra.ProcessId));
+        for (const extra of seen.readerRoots.slice(1)) {
+          if (signal.aborted || readerInvariantMode() !== mode) return;
+          await killTreeAsync(Number(extra.ProcessId), { signal });
         }
-        if (window && !window.isDestroyed() && !window.webContents.isLoading()) {
+        if (!signal.aborted && window && !window.isDestroyed() && !window.webContents.isLoading()) {
           window.webContents.send('pka:notice', { kind: 'error', message: msg });
         }
       }
+    });
+    const checkReaderInvariant = () => {
+      void readerInvariant.run().catch(error => console.error('[invariant]', error.message));
     };
     const invariantTimers = [5000, 30000, 120000].map(ms => {
       const t = setTimeout(checkReaderInvariant, ms);
@@ -1013,6 +1031,11 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
     });
     const invariantInterval = setInterval(checkReaderInvariant, 60000);
     invariantInterval.unref?.();
+    stopReaderInvariant = () => {
+      readerInvariant.stop();
+      clearInterval(invariantInterval);
+      for (const timer of invariantTimers) clearTimeout(timer);
+    };
 
     const liveTimer = setInterval(() => {
       if (!window || window.isDestroyed()) {
@@ -1031,14 +1054,12 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
             providerRunning: engineRuntime.adapter?.providerRunning !== false,
             normalizedConfig: cfg,
           });
+          /* Teto de sessao chain e cooldown REMOVIDOS (pedido do operador):
+           * o coordenador nao emite mais 'cooldown-stop'. Sessao segue enquanto
+           * o cliente estiver vivo, sem pausa de 5 min. Handler mantido apenas
+           * como no-op defensivo caso um coordenador antigo devolva o sinal. */
           if (outcome.action === 'cooldown-stop') {
-            chainSessionStartedAt = 0;
-            chainCooldownUntil = Date.now() + outcome.cooldownMin * 60000;
-            const msg = 'Sessao chain encerrada (teto ' + outcome.maxMin + ' min). Cooldown de ' + outcome.cooldownMin + ' min.';
-            console.warn('[chain] ' + msg);
-            if (window && !window.isDestroyed()) {
-              window.webContents.send('pka:notice', { kind: 'warning', message: msg });
-            }
+            console.warn('[chain] teto de sessao ignorado (limite removido).');
           }
         }).catch(() => {});
       }
@@ -1047,8 +1068,7 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
     }, 1000);
     window.on('closed', () => {
       clearInterval(liveTimer);
-      clearInterval(invariantInterval);
-      for (const t of invariantTimers) clearTimeout(t);
+      stopReaderInvariant();
     });
   }
   if (liveAudit) {
@@ -1103,7 +1123,7 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
   }
   if (audit) {
     await new Promise(resolve => setTimeout(resolve, 1200));
-    const report = await require('./audit.cjs').runAudit(window);
+    const report = await require('./audit.cjs').runAudit(window, handlePauseHotkey);
     await new Promise(resolve => setTimeout(resolve, 120));
     const image = await window.webContents.capturePage();
     fs.writeFileSync(path.join(root, 'app-audit.png'), image.toPNG());

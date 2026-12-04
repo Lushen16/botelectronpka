@@ -8,8 +8,8 @@
 (function () {
   const diag = window.pkaDiag;
   if (!diag || typeof diag.simulate !== 'function') return;
-  const anchor = document.getElementById('pause-all');
-  if (!anchor || !anchor.parentNode) return;
+  const menus = document.querySelector('.workspace-menus');
+  if (!menus) return;
 
   const button = document.createElement('button');
   button.id = 'sim-mode';
@@ -48,5 +48,5 @@
   });
 
   paint();
-  anchor.parentNode.insertBefore(button, anchor);
+  menus.append(button);
 })();

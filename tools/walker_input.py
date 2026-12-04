@@ -409,23 +409,30 @@ def middle_click_client(user, hwnd, x, y, result, validate=None):
 
 
 def type_text(user, hwnd, text, result, validate=None):
-    """Abre o chat com Enter, digita por WM_CHAR e confirma com Enter (igual pka_native.c)."""
+    """Abre o chat, digita o texto e confirma — envio ATOMICO em rajada.
+
+    Antes: `sleep(0.008)` por caractere + `sleep(0.06/0.12)` nas bordas. Um
+    `!pokestop` (9 chars) levava ~0.2 s so' de espera, abrindo o chat e
+    travando o HeldArrow do Walker. Agora as teclas sao postadas em rajada
+    (WM_CHAR sem espera por caractere); o console do cliente processa a fila
+    em ordem. As bordas de Enter mantem uma folga MINIMA so' para o console
+    abrir/fechar. ASCII imprimivel apenas (mesmo contrato do pka_native.c)."""
     if not isinstance(text, str) or not text or len(text) > 200:
         raise ValueError('texto invalido (1..200 caracteres).')
+    for ch in text:
+        if ord(ch) < 0x20 or ord(ch) > 0x7e:
+            raise ValueError('texto fora de ASCII imprimivel.')
     try:
         if validate is not None:
             validate()
         enter_down, enter_up = key_messages(0x0D, 0x1C)
         post_checked(user, hwnd, enter_down, result, 'eventsSent')
-        time.sleep(0.03)
         post_checked(user, hwnd, enter_up, result, 'eventsSent')
-        time.sleep(0.12)
+        time.sleep(0.04)  # abre o console de chat
         for ch in text:
             post_checked(user, hwnd, (0x0102, ord(ch), 1), result, 'eventsSent')       # WM_CHAR
-            time.sleep(0.008)
-        time.sleep(0.06)
+        time.sleep(0.02)  # deixa a fila de WM_CHAR escoar antes do Enter
         post_checked(user, hwnd, enter_down, result, 'eventsSent')
-        time.sleep(0.03)
         post_checked(user, hwnd, enter_up, result, 'eventsSent')
     except Exception as error:
         result.update(success=False, error=str(error), errorCode='INPUT_DISPATCH_FAILED', retrySafe=False)
@@ -842,6 +849,28 @@ class HeldArrow:
             # A sessão ainda tentará a soltura explícita ou no EOF.
             pass
 
+    def reassert(self):
+        """Reafirma o estado fisico da seta mantida (se houver).
+
+        Abrir o chat com Enter + WM_CHAR pode fazer o cliente perder o passo
+        em andamento (o console captura o foco de teclado). Depois de um `talk`
+        atomico, repostamos o(s) WM_KEYDOWN da direcao mantida para o Walker
+        nao micro-parar. Sem seta mantida, e' no-op. Chamado FORA do lock de
+        envio mas com o proprio lock do HeldArrow."""
+        with self.lock:
+            if self.held is None:
+                return None
+            hwnd, direction, specs = self.held
+            if hasattr(self.user, 'IsWindow') and not self.user.IsWindow(hwnd):
+                return None
+            result = {'pid': self.pid, 'eventsSent': 0}
+            try:
+                for _vk, down, _up in specs:
+                    post_checked(self.user, hwnd, down, result, 'eventsSent')
+            except ValueError:
+                return None
+            return direction
+
 
 def serve(pid):
     if pid <= 0 or os.name != 'nt':
@@ -860,6 +889,20 @@ def serve(pid):
                 if request.get('release') is True:
                     result = {'success': True, 'heldDirection': None, 'pid': pid, 'eventsSent': 0}
                     arrow.release(result)
+                elif request.get('talk') is not None:
+                    text = request['talk']
+                    if not isinstance(text, str) or not text or len(text) > 200:
+                        raise ValueError('texto de talk invalido (1..200).')
+                    result = dispatch(SimpleNamespace(
+                        pid=pid, direction=None, release_direction=None, probe=False, focus=False,
+                        click=None, click_tile=None, attack_tile=None, order_tile=None,
+                        viewport_file=None, talk=text, potion=None, daemon=False,
+                    ), windows)
+                    # O Enter/WM_CHAR pode ter tirado o passo em andamento:
+                    # reafirma a seta mantida para o Walker nao micro-parar.
+                    reasserted = arrow.reassert()
+                    result['heldDirection'] = arrow.held[1] if arrow.held else None
+                    result['reasserted'] = reasserted
                 elif request.get('orderTile') is not None:
                     coords = request['orderTile']
                     if (not isinstance(coords, list) or len(coords) != 2
@@ -873,7 +916,11 @@ def serve(pid):
                         click=None, click_tile=None, attack_tile=None, order_tile=coords,
                         viewport_file=vp_file, talk=None, potion=None, daemon=False,
                     ), windows)
+                    # O clique do meio (Order/mover Pokemon) pode tirar o passo em
+                    # andamento: reafirma a seta mantida para o Walker nao parar.
+                    reasserted = arrow.reassert()
                     result['heldDirection'] = arrow.held[1] if arrow.held else None
+                    result['reasserted'] = reasserted
                 else:
                     direction = request['direction']
                     hold_ms = request.get('holdMs', 0)

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
-  <title>Menu</title>
+  <title>LitBot</title>
   <link rel="stylesheet" href="style.css">
   <script src="schema.js" defer></script>
   <script src="messages.js" defer></script>
@@ -27,38 +27,66 @@
   <script src="app.js" defer></script>
 </head>
 <body>
+  <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
+    <symbol id="icon-combate" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/></symbol>
+    <symbol id="icon-rota" viewBox="0 0 24 24"><circle cx="5" cy="18" r="2"/><circle cx="19" cy="6" r="2"/><path d="M7 18h9a3 3 0 0 0 0-6H8a3 3 0 0 1 0-6h9"/></symbol>
+    <symbol id="icon-cura" viewBox="0 0 24 24"><path d="M12 21 4.4 13.4a4.8 4.8 0 0 1 6.8-6.8l.8.8.8-.8a4.8 4.8 0 0 1 6.8 6.8Z"/><path d="M8 12h2l1.5-2.5 2 5L15 12h1"/></symbol>
+    <symbol id="icon-captura" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h6m6 0h6"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="icon-alertas" viewBox="0 0 24 24"><path d="M5 17h14l-2-3v-4a5 5 0 0 0-10 0v4l-2 3Zm5 3h4"/></symbol>
+    <symbol id="icon-hoenn" viewBox="0 0 24 24"><path d="m3 7 6-3 6 3 6-3v13l-6 3-6-3-6 3Zm6-3v13m6-10v13"/></symbol>
+    <symbol id="icon-tools" viewBox="0 0 24 24"><path d="M4 6h7m4 0h5M4 12h3m4 0h9M4 18h11m4 0h1"/><circle cx="13" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></symbol>
+    <symbol id="icon-profile" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3"/><path d="M5 20v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2"/></symbol>
+    <symbol id="icon-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="icon-arrow" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="icon-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M5 12h14m-7-7v14"/></symbol>
+    <symbol id="icon-expand" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/></symbol>
+    <symbol id="icon-reset" viewBox="0 0 24 24"><path d="M4 5v5h5m-5 0a8 8 0 1 1 .8 7"/></symbol>
+    <symbol id="icon-warning" viewBox="0 0 24 24"><path d="M12 3 2.5 20h19L12 3Zm0 6v4m0 3v.1"/></symbol>
+  </svg>
   <div class="window-bar">
-    <div class="brand">PKA <strong>TOOLS</strong></div>
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 36 36" aria-hidden="true" focusable="false">
+        <path d="M11 2h12.5L34 12.5V25a9 9 0 0 1-9 9H11a9 9 0 0 1-9-9V11a9 9 0 0 1 9-9Z"
+          fill="#260a13" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+        <path d="M11.5 10.5v13a2 2 0 0 0 2 2H22"
+          fill="none" stroke="#fff5f7" stroke-width="3" stroke-linecap="round"/>
+        <path d="m23 10 4 4-4 4-4-4Z" fill="currentColor"/>
+      </svg>
+      <span class="brand-wordmark">Lit<strong>Bot</strong></span>
+    </div>
     <span id="character-name" class="character-name"></span>
     <span id="menu-status" class="menu-status" role="status">AGUARDANDO</span>
   </div>
-  <nav id="tabs" aria-label="Abas do bot"></nav>
+  <nav id="tabs" aria-label="Módulos do LitBot"></nav>
   <main>
     <header class="sr-only"><h1 id="page-title">Combate</h1><p id="page-subtitle"></p></header>
-    <div class="workspace-tools">
+    <section class="workspace-tools" aria-label="Controles gerais">
+      <button id="reload-app" type="button" class="reload-update" title="Salva o perfil, limpa o cache da interface e reinicia o LitBot.">Atualização</button>
+      <span id="hunt-status" class="hunt-status" role="status" aria-label="Estado do bot" data-state="idle">Parado</span>
+      <div class="workspace-menus">
       <details class="utility-panel profile-panel">
-        <summary>Perfil: <strong id="profile-current">Default</strong><span id="save-state" title="As alterações são salvas e aplicadas sozinhas">Salvo</span></summary>
+        <summary><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-profile"/></svg><span>Perfil</span><strong id="profile-current">Default</strong><span id="save-state" title="As alterações são salvas automaticamente">Salvo</span><svg class="icon chevron" aria-hidden="true" focusable="false"><use href="#icon-chevron"/></svg></summary>
         <section class="profile-bar utility-content" aria-label="Perfis">
           <label for="profile">Perfil em uso<select id="profile"></select></label>
           <form id="profile-create" class="profile-new"><label for="profile-name">Novo perfil<input id="profile-name" maxlength="80" placeholder="Nome do novo perfil" required></label><button id="create-profile" type="submit" class="primary">Criar</button></form>
           <p id="profile-owner" class="hint profile-note">Aguardando o nick para carregar os perfis do personagem.</p>
-          <div class="profile-actions"><button id="share-export" type="button" title="Copia as configurações gerais com o WP atual, outro WP salvo ou sem WP.">Copiar configs</button><button id="share-import" type="button" title="Importa as configurações de outra pessoa colando o texto com Ctrl+V.">Colar configs</button><button id="import" type="button" title="Carrega um perfil salvo (arquivo do PKA Tools ou tabela do bot Lua) no perfil atual.">Importar arquivo</button><button id="export" type="button" title="Salva o perfil atual num arquivo, para backup.">Exportar arquivo</button><button id="delete" type="button" class="subtle" title="Excluir perfil atual">Excluir</button></div>
+          <fieldset class="profile-actions"><legend>Compartilhar configurações</legend><button id="share-export" type="button">Copiar configurações</button><button id="share-import" type="button">Colar configurações</button></fieldset>
+          <fieldset class="profile-actions"><legend>Arquivos do perfil</legend><button id="import" type="button" title="Importa um arquivo LitBot ou uma tabela Lua no perfil atual.">Importar</button><button id="export" type="button">Exportar</button><button id="delete" type="button" class="subtle">Excluir perfil</button></fieldset>
         </section>
       </details>
-      <button id="pause-all" type="button" class="subtle" title="Pausa todos os módulos, igual à tecla de pausa. Clique em Continuar para voltar de onde parou.">Pausar tudo</button>
-      <button id="performance-mode" type="button" class="subtle" title="Minimiza o menu e suspende suas atualizações para economizar CPU. O bot e os alertas continuam ativos. Restaure a janela ou use a tecla do menu para voltar.">Modo desempenho</button>
-      <button id="reload-app" type="button" class="reload-update" title="Salva o perfil, limpa o cache da interface e reinicia o PKA Tools para carregar as atualizações mais recentes.">Atualização</button>
       <details class="utility-panel live-panel">
-        <summary><span class="connection-dot" id="connection-dot"></span><span id="sidebar-state">Aguardando cliente</span></summary>
+        <summary><span class="connection-dot" id="connection-dot" aria-hidden="true"></span><span>Conexão</span><span id="sidebar-state">Aguardando cliente</span><svg class="icon chevron" aria-hidden="true" focusable="false"><use href="#icon-chevron"/></svg></summary>
         <div class="utility-content connection-content">
           <div class="connection-heading"><strong id="live-state">Aguardando cliente</strong><span class="muted" id="state-age">Sem atualização</span></div>
           <div class="client-choice"><label for="client">Cliente conectado</label><select id="client"><option value="">Nenhum cliente detectado</option></select></div>
-          <button id="quit-app" type="button" class="subtle quit-app" title="O X da janela só esconde o menu enquanto o jogo está aberto">Encerrar o menu (pausa o bot)</button>
+          <button id="quit-app" type="button" class="subtle quit-app" title="Fechar a janela apenas oculta a interface enquanto o jogo está aberto.">Encerrar LitBot</button>
           <div class="live-content">
             <div class="telemetry">
               <div class="metrics"><div><label>HP do player</label><strong id="hp">—</strong></div><div><label>Alvo atual · ID</label><strong id="target-id">—</strong></div></div>
               <progress id="hp-bar" max="100" value="0" aria-label="HP do player"></progress>
-              <p id="connection-hint" class="hint">Abra o jogo e conecte pelo loader para usar os controles.</p>
+              <p id="connection-hint" class="hint">Aguardando o cliente do jogo.</p>
               <p id="pokemon-state" class="hint">Pokebar e mapa aguardando atualização.</p>
               <section class="sample-status" aria-labelledby="sample-status-title">
                 <h2 id="sample-status-title">Status das amostras</h2>
@@ -76,21 +104,32 @@
             </div>
             <div class="manual-controls">
               <div class="direction-pad" aria-label="Andar uma posição">
-                <button data-direction="7" aria-label="Andar noroeste">↖</button><button data-direction="0" aria-label="Andar norte">↑</button><button data-direction="4" aria-label="Andar nordeste">↗</button>
-                <button data-direction="3" aria-label="Andar oeste">←</button><button id="focus" aria-label="Focar cliente" title="Focar janela do cliente">◎</button><button data-direction="1" aria-label="Andar leste">→</button>
-                <button data-direction="6" aria-label="Andar sudoeste">↙</button><button data-direction="2" aria-label="Andar sul">↓</button><button data-direction="5" aria-label="Andar sudeste">↘</button>
+                <button type="button" data-direction="7" aria-label="Andar noroeste"><svg class="icon arrow-nw" aria-hidden="true" focusable="false"><use href="#icon-arrow"/></svg></button>
+                <button type="button" data-direction="0" aria-label="Andar norte"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-arrow"/></svg></button>
+                <button type="button" data-direction="4" aria-label="Andar nordeste"><svg class="icon arrow-ne" aria-hidden="true" focusable="false"><use href="#icon-arrow"/></svg></button>
+                <button type="button" data-direction="3" aria-label="Andar oeste"><svg class="icon arrow-w" aria-hidden="true" focusable="false"><use href="#icon-arrow"/></svg></button>
+                <button type="button" id="focus" aria-label="Focar cliente" title="Focar janela do cliente"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-combate"/></svg></button>
+                <button type="button" data-direction="1" aria-label="Andar leste"><svg class="icon arrow-e" aria-hidden="true" focusable="false"><use href="#icon-arrow"/></svg></button>
+                <button type="button" data-direction="6" aria-label="Andar sudoeste"><svg class="icon arrow-sw" aria-hidden="true" focusable="false"><use href="#icon-arrow"/></svg></button>
+                <button type="button" data-direction="2" aria-label="Andar sul"><svg class="icon arrow-s" aria-hidden="true" focusable="false"><use href="#icon-arrow"/></svg></button>
+                <button type="button" data-direction="5" aria-label="Andar sudeste"><svg class="icon arrow-se" aria-hidden="true" focusable="false"><use href="#icon-arrow"/></svg></button>
               </div>
               <div class="target-controls"><label for="creature-id">ID da criatura<input id="creature-id" type="number" min="0" max="4294967295" placeholder="Ex.: 12345"></label><div><button id="attack" title="Ataca a criatura com este ID (pausa os módulos).">Atacar</button><button id="follow" title="Segue a criatura com este ID (pausa os módulos).">Seguir</button></div><button id="stop" class="danger" title="Cancela ataque e follow; não interrompe um passo que já foi enviado.">Cancelar ataque / follow</button></div>
             </div>
           </div>
         </div>
       </details>
-    </div>
-    <div id="notice" class="notice hidden" role="status"><span id="notice-text"></span><button id="close-notice" aria-label="Fechar aviso">×</button></div>
+      </div>
+    </section>
+    <section id="hunt-controls" class="hunt-controls" aria-label="Controles da caça" hidden>
+      <div class="hunt-actions"></div>
+      <div class="hunt-cycle"></div>
+    </section>
+    <div id="notice" class="notice hidden" role="status"><span id="notice-text"></span><button id="close-notice" type="button" aria-label="Fechar aviso"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-close"/></svg></button></div>
     <section id="alert-controls" class="alert-controls hidden"><button id="monitor" class="primary">Iniciar alertas</button><span id="monitor-state">Pausado · usa as regras da tela</span></section>
     <section id="runtime-controls" class="alert-controls hidden"><button id="run-module" class="primary">Iniciar módulo</button><span id="runtime-state">Pausado · usa as opções da tela</span></section>
     <form id="settings" autocomplete="off"></form>
-    <footer><span id="source-file">PKA Tools</span></footer>
+    <footer><span id="source-file">LitBot</span></footer>
   </main>
   <dialog id="share-export-dialog" class="config-share-dialog" aria-labelledby="share-export-title">
     <form id="share-export-form">

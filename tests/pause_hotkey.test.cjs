@@ -267,7 +267,7 @@ test('PkaUI.status distinguishes idle from paused modules', () => {
   });
   assert.deepEqual(structuredClone(status({ modules: ['target', 'walker'], paused: true, phases: { walker: 'Walker · WP 1/5 · walk' } })), {
     step: null,
-    text: 'Bot pausado. Aperte a tecla de pausa ou Continuar para voltar de onde parou.',
+    text: 'Bot pausado. Pressione a tecla de pausa novamente para retomar.',
   });
   assert.equal(status({ modules: ['walker'], paused: false, phases: { walker: 'Walker · WP 1/5 · walk' } }).step, 'Andar');
 });
@@ -278,5 +278,5 @@ test('main.cjs and app.js contracts enforce startup shortcut registration and pa
 
   assert.match(mainSrc, /if\s*\(!smoke\s*&&\s*!audit\)\s*registerShortcuts\(startupCfg\.tools\)/u);
   assert.match(mainSrc, /controller\.on\('settings',\s*settings\s*=>\s*\{[\s\S]*?if\s*\(!smoke\s*&&\s*!audit\)\s*registerShortcuts\(activeNormalizedConfig\(\)\?\.tools\)/u);
-  assert.match(appSrc, /Boolean\(runtime\.paused&&runtime\.modules\.length>0\)/u);
+  assert.match(appSrc, /!runtime\.modules\.length \? "idle" : runtime\.paused \? "paused" : "running"/u);
 });

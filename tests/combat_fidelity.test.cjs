@@ -136,3 +136,19 @@ test('a recovered healer without a separate reset move releases the main Walker'
   assert.equal(tick(0, { healthPercent: 50, creatures: [] }).status, 'heal');
   assert.equal(tick(1000, { healthPercent: 100, creatures: [] }).status, 'walking');
 });
+
+test('PokeStop nao bloqueia o Target no modo chain (diagnostico)', () => {
+  const diagnostics = require('../reconstruction/app/ui/diagnostics.js');
+  const schema = require('../reconstruction/app/ui/schema.js');
+  const config = schema.createConfig();
+  config.target.monsters = [{ name: '*', movement: 'stand' }];
+  config.target.combo.enabled = true;
+  config.target.combo.usePokeStop = true;
+  const chainLive = { source: 'chain', online: true, stale: false, ageMs: 4200,
+    telemetry: { source: 'chain', mode: 'chain', nativeVerified: true, pulseVersion: 3,
+      position: { x: 100, y: 200, z: 7 }, creaturesAvailable: true } };
+  const issues = diagnostics.targetStartIssues(config, chainLive);
+  assert.equal(issues.some(i => i.path === 'target.combo.usePokeStop'), false,
+    'PokeStop no chain nao pode gerar issue bloqueante');
+  assert.equal(issues.length, 0, 'PokeStop ligado no chain deve liberar o Target: ' + JSON.stringify(issues));
+});

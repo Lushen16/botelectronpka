@@ -131,9 +131,9 @@ function validateConfig(config) {
     ? candidate.tools.telemetry
     : (config.telemetry !== undefined ? config.telemetry : undefined);
   if (object(candidate.tools)) candidate.tools = schema.migrateTools(candidate.tools);
+  const uiTargetLuring = schemaDaTela.tabs.find(tab => tab.key === 'target')?.fields?.find(field => field.key === 'luring');
   if (object(candidate.target)) candidate.target = { ...candidate.target, luring: walkerDaTela.normalizeLuring(candidate.target.luring) };
   for (const tab of schema.tabs) candidate[tab.key] = fillDefaults(tab.fields, candidate[tab.key]);
-  const uiTargetLuring = schemaDaTela.tabs.find(tab => tab.key === 'target')?.fields?.find(field => field.key === 'luring');
   const fieldsForTab = tab => (tab.key === 'target' && uiTargetLuring
     ? tab.fields.map(field => (field.key === 'luring' ? uiTargetLuring : field))
     : tab.fields);
@@ -144,6 +144,18 @@ function validateConfig(config) {
     const campos = schemaDaTela.tabs.find(tab => tab.key === grupo).fields.filter(campo =>
       Object.hasOwn(entrada, campo.key) && !Object.hasOwn(result[grupo], campo.key));
     Object.assign(result[grupo], validateFields(campos, entrada, grupo));
+  }
+  /* Coleira (leash): campos NOVOS do editor, sem equivalente no schema legado
+   * (para nao divergir dos vetores do fornecedor). Copia/valida SO' quando o
+   * perfil os traz; ausentes ficam de fora (o runtime aplica default 6/4 via
+   * `normalizeLuring`). */
+  if (object(candidate.target?.luring) && object(result.target?.luring)) {
+    for (const { key, min, max } of [{ key: 'leashMaxSqm', min: 2, max: 16 }, { key: 'leashResumeSqm', min: 1, max: 15 }]) {
+      if (candidate.target.luring[key] !== undefined) {
+        Object.assign(result.target.luring, validateFields([{ key, type: 'number', min, max }],
+          candidate.target.luring, 'Target.luring'));
+      }
+    }
   }
   const stepInterval = { key: 'stepIntervalMs', type: 'number', min: 0, max: 2000 };
   if (candidate.walker.stepIntervalMs !== undefined) {
@@ -181,6 +193,44 @@ function validateConfig(config) {
     }
   }
   if (nativeHotkey !== undefined && nativeHotkey.trim()) result.target.combo.nativeHotkey = nativeHotkey.trim();
+  /* Hotkey de PokeStop: mesma validacao de texto do nativeHotkey. Um valor
+   * legado que pareca comando de chat (contem `!`, ex.: "!pokestop") e' DROPADO
+   * do perfil: o motor faz fallback para a hotkey padrao (F10), para nunca mais
+   * digitar no chat. */
+  const pokestopHotkey = candidate.target?.combo?.pokestopHotkey;
+  if (pokestopHotkey !== undefined) {
+    if (typeof pokestopHotkey !== 'string' || Buffer.byteLength(pokestopHotkey.trim(), 'utf8') > 255) {
+      throw Error('Hotkey PokeStop inválida.');
+    }
+    const trimmed = pokestopHotkey.trim();
+    if (trimmed && !trimmed.includes('!')) result.target.combo.pokestopHotkey = trimmed;
+    else result.target.combo.pokestopHotkey = '';
+  }
+  /* Trava de resolucao de skill de dois tempos (Dig). `skillLockMoves` e' uma
+   * lista de slots/nomes separada por virgula/espaco (texto livre curto);
+   * `skillLockMs` e' a janela em ms. Perfis legados sem os campos ficam sem
+   * trava (comportamento identico ao anterior). */
+  const skillLockMoves = candidate.target?.combo?.skillLockMoves;
+  if (skillLockMoves !== undefined) {
+    if (typeof skillLockMoves !== 'string' || Buffer.byteLength(skillLockMoves, 'utf8') > 200) {
+      throw Error('Skills da trava do Revive inválidas.');
+    }
+    result.target.combo.skillLockMoves = skillLockMoves.trim();
+  }
+  const skillLockMs = candidate.target?.combo?.skillLockMs;
+  if (skillLockMs !== undefined) {
+    if (!Number.isInteger(skillLockMs) || skillLockMs < 0 || skillLockMs > 15000) {
+      throw Error('Janela da trava do Revive: use um inteiro entre 0 e 15000.');
+    }
+    result.target.combo.skillLockMs = skillLockMs;
+  }
+  const autocomboBootstrap = candidate.target?.combo?.autocomboBootstrap;
+  if (autocomboBootstrap !== undefined) {
+    if (!Number.isInteger(autocomboBootstrap) || autocomboBootstrap < 0 || autocomboBootstrap > 2) {
+      throw Error('Disparos de !autocombo: use 0, 1 ou 2.');
+    }
+    result.target.combo.autocomboBootstrap = autocomboBootstrap;
+  }
   const leaveShinyEnabled = candidate.target?.combo?.leaveShinyEnabled;
   if (leaveShinyEnabled !== undefined) {
     if (typeof leaveShinyEnabled !== 'boolean') {

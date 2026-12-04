@@ -10,6 +10,82 @@ const snapshot = (seq, overrides = {}) => ({ online: true, telemetry: { seq, pla
   healthPercent: 100, creaturesAvailable: true, creatures: [enemy(1), pet], ...overrides } });
 const options = { monsters: ['*'], maxDistance: 4, combo: { enabled: true, sequenceText: 'm1,m2', stepDelay: 300 } };
 const talks = result => result.orders.filter(order => order.name === 'talk').map(order => order.parameter);
+/* No frame path, o motor mapeia `hotkey` -> pedido `potion` (mesmo canal de
+ * tecla do Medicine no protocolo), nunca `talk`. Os dois nomes sao aceitos aqui
+ * porque o que importa e' NAO ser chat. */
+const keyPresses = result => result.orders
+  .filter(order => order.name === 'hotkey' || order.name === 'potion')
+  .map(order => order.parameter);
+
+for (const count of [7, 8]) {
+  test(`Perfect solta o combo do Diglett a 50% de HP com ${count} criaturas fora do raio`, () => {
+    const engine = createFrameAutomation({
+      target: {
+        monsters: [{ name: '*', range: 15, minCount: 8 }],
+        combo: {
+          enabled: true, useNativeSequence: true, nativeHotkey: 'c', lureDelay: 1000,
+          perfectingLureEnabled: true, perfectingLureHpPercent: 50, perfectingLureRange: 3,
+          useMedicineBeforeCombo: true, medicineHotkey: 'm',
+        },
+      },
+      hoenn: { perfectLure: false, perfectLureTimeoutMs: 10000 },
+    });
+    const wilds = Array.from({ length: count }, (_, i) => ({
+      ...enemy(i + 10), pos: pos(14 + i % 4, 10 + Math.floor(i / 4)),
+    }));
+    const frame = (seq, hp) => snapshot(seq, { creatures: [{ ...pet, name: 'Diglett', hp }, ...wilds] });
+    const comboOrders = result => result.orders.filter(order => order.name === 'potion');
+
+    const waiting = engine.tick(frame(1, 51), 0);
+    assert.equal(waiting.phase, count < 8 ? 'luring' : 'waiting-perfect-lure');
+    assert.deepEqual(comboOrders(waiting), []);
+    const emergency = engine.tick(frame(2, 50), 5000);
+    assert.equal(emergency.phase, 'combo');
+    assert.deepEqual(comboOrders(emergency), [{ name: 'potion', parameter: 'c' }]);
+  });
+}
+
+test('Perfect interrompe a espera do PokeStop quando o Diglett atinge o limite', () => {
+  const engine = createFrameAutomation({
+    target: { ...options, combo: {
+      enabled: true, sequenceText: 'm1', usePokeStop: true,
+      perfectingLureEnabled: true, perfectingLureHpPercent: 50,
+    } },
+  });
+  const frame = (seq, hp) => snapshot(seq, { creatures: [{ ...pet, name: 'Diglett', hp }, enemy(1)] });
+  assert.deepEqual(talks(engine.tick(frame(1, 51), 0)), ['!pokestop'], 'PokeStop padrao e talk atomico (!pokestop)');
+  assert.deepEqual(talks(engine.tick(frame(2, 50), 50)), ['m1']);
+});
+
+test('Perfect conta a borda a partir do Pokémon afastado do treinador', () => {
+  const engine = createFrameAutomation({ target: {
+    monsters: [{ name: '*', range: 3, minCount: 2 }], maxDistance: 3,
+    combo: { enabled: true, sequenceText: 'm1', perfectingLureEnabled: true, perfectingLureRange: 2 },
+  } });
+  const observed = (seq, petPos) => snapshot(seq, { creatures: [
+    ...(petPos ? [{ ...pet, pos: petPos }] : []),
+    ...[101, 102].map((id, i) => ({ ...enemy(id), pos: pos(16 + i) })),
+  ] });
+  assert.deepEqual(talks(engine.tick(observed(1, pos(14)), 0)), []);
+  assert.deepEqual(talks(engine.tick(observed(2, pos(15)), 5000)), ['m1']);
+});
+
+test('Perfect com mínimo de três repete o combo ao confirmar um sobrevivente dentro do raio', () => {
+  const engine = createFrameAutomation({
+    hoenn: { perfectLure: true, minWildsToEngage: 3, comboFallbackMs: 1000 },
+    target: { monsters: [{ name: '*', range: 8, minCount: 3 }],
+      combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c', perfectingLureRange: 3 },
+    },
+  });
+  const first = snapshot(1, { creatures: [pet, enemy(1), enemy(2), enemy(3)] });
+  const survivor = snapshot(2, { creatures: [pet, enemy(1, 30)] });
+  const combos = r => r.orders.filter(o => o.parameter === 'c').length;
+  assert.equal(combos(engine.tick(first, 0)), 1);
+  assert.equal(combos(engine.tick(survivor, 900)), 0);
+  engine.tick(survivor, 1000);
+  assert.equal(combos(engine.tick(survivor, 1050)), 1);
+  assert.equal(combos(engine.tick(survivor, 2100)), 0);
+});
 
 test('ordered skills and delayed revive wait for a positive observation of the active Pokemon', () => {
   const engine = createFrameAutomation({ target: { ...options, autoRevive: { enabled: true, hotkey: 'F', interval: 500, waitForPokemon: true } } });
@@ -123,11 +199,12 @@ test('fresh chat and HP edges respect configured cooldown, independently', () =>
 
 test('nativeHotkey in frame mode fires hotkey instead of !autocombo; empty hotkey uses !autocombo', () => {
   const withKey = createFrameAutomation({
-    target: { monsters: ['*'], maxDistance: 5, combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'F7' } },
+    target: { monsters: ['*'], maxDistance: 5, combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'F7', autocomboBootstrap: 0 } },
   });
   const ordersWithKey = withKey.tick(snapshot(1), 0).orders;
   assert.equal(ordersWithKey.some(o => o.name === 'potion' && o.parameter === 'F7'), true);
-  assert.equal(ordersWithKey.some(o => o.name === 'talk' && o.parameter === '!autocombo'), false);
+  assert.equal(ordersWithKey.some(o => o.name === 'talk' && o.parameter === '!autocombo'), false,
+    'com bootstrap desligado, nativeHotkey nao manda !autocombo');
 
   const withoutKey = createFrameAutomation({
     target: { monsters: ['*'], maxDistance: 5, combo: { enabled: true, useNativeSequence: true, nativeHotkey: '' } },
@@ -179,32 +256,37 @@ test('acompanhamento distance: holdWalker quando o Pokemon se afasta, solta ao r
   assert.equal(released.pokemonFollow.status, 'in-range');
 });
 
-test('acompanhamento dynamic: usa Recuperar/Liberar exatos com histerese e ordena agrupamento', () => {
-  const config = { target: { monsters: [], luring: { frontEnabled: true, maxDistance: 3, frontRegroupSteps: 2, frontRegroupMargin: 5 } } };
+test('acompanhamento dynamic: NAO pausa para recuperar; empurra o Pokemon pra frente (coleira)', () => {
+  /* Lure dinamico = o personagem continua andando; o bot manda `order` pro
+   * Pokemon ir a frente. So' pausa pela COLEIRA (pet atras alem de leashMax),
+   * com histerese em leashResume. */
+  const config = { target: { monsters: [], luring: { frontEnabled: true, maxDistance: 3, frontRegroupSteps: 2, frontRegroupMargin: 5, leashMaxSqm: 6, leashResumeSqm: 4 } } };
+  const corridorEast = { walkerActive: true, corridorAhead: [pos(11), pos(12), pos(13)] };
   const engine = createFrameAutomation(config);
-  /* recoverDist = 5, releaseDist = 2 (histerese real sem somar maxDistance).
-   * distance 3 sem agrupamento previo -> in-range (anda). */
-  const step3 = snapshot(1, { creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(13) }] });
-  const r3 = engine.tick(step3, 0);
+  // pet atras 3 SQM (oeste) -> anda, sem pausar.
+  const r3 = engine.tick(snapshot(1, { creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(7) }] }), 0, corridorEast);
   assert.equal(r3.pokemonFollow.mode, 'dynamic');
-  assert.equal(r3.pokemonFollow.status, 'in-range');
   assert.equal(r3.pokemonFollow.holdWalker, false);
-  /* distance 5 (>= recoverDist) -> regroup + holdWalker + emite order perto do player. */
-  const step5 = snapshot(2, { creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(15) }] });
-  const r5 = engine.tick(step5, 100);
-  assert.equal(r5.pokemonFollow.status, 'regroup');
-  assert.equal(r5.pokemonFollow.holdWalker, true);
-  assert.equal(r5.orders.some(o => o.name === 'order'), true, 'regroup deve emitir order para puxar o Pokemon');
-  /* distance 3 (ainda > releaseDist 2) durante reagrupamento -> holding-front (mantem histerese). */
-  const step3Hold = snapshot(3, { creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(13) }] });
-  const rHold = engine.tick(step3Hold, 200);
-  assert.equal(rHold.pokemonFollow.status, 'holding-front');
-  assert.equal(rHold.pokemonFollow.holdWalker, true);
-  /* distance 2 (<= releaseDist) -> in-range, solta walker e zera regrouping. */
-  const ok = snapshot(4, { creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(12) }] });
-  const rOk = engine.tick(ok, 300);
-  assert.equal(rOk.pokemonFollow.status, 'in-range');
-  assert.equal(rOk.pokemonFollow.holdWalker, false);
+  assert.equal(r3.pauseWalker, false, 'nao pausa para recuperar (lure dinamico)');
+  // pet atras 5 SQM (ainda <= leashMax 6) -> anda e emite order de follow (pet pra frente).
+  const r5 = engine.tick(snapshot(2, { creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(5) }] }), 600, corridorEast);
+  assert.equal(r5.pokemonFollow.holdWalker, false, 'ainda dentro do leash: continua');
+  assert.equal(r5.pauseWalker, false);
+  assert.equal(r5.orders.some(o => o.name === 'order'), true, 'emite order para o Pokemon acompanhar');
+});
+
+test('acompanhamento dynamic: para so quando o pet fica atras alem do leashMax', () => {
+  const config = { target: { monsters: [], luring: { frontEnabled: true, maxDistance: 3, frontRegroupSteps: 2, frontRegroupMargin: 5, leashMaxSqm: 6, leashResumeSqm: 4 } } };
+  const corridorEast = { walkerActive: true, corridorAhead: [pos(11), pos(12), pos(13)] };
+  const engine = createFrameAutomation(config);
+  const far = engine.tick(snapshot(1, { creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(1) }] }), 0, corridorEast); // dist 9 > 6, atras
+  assert.equal(far.pokemonFollow.holdWalker, true);
+  assert.equal(far.pauseWalker, true);
+  assert.equal(far.pokemonFollow.status, 'leash');
+  const mid = engine.tick(snapshot(2, { creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(5) }] }), 100, corridorEast); // dist 5 > resume 4, <= max 6
+  assert.equal(mid.pokemonFollow.holdWalker, true, 'histerese: mantem ate <= resume');
+  const back = engine.tick(snapshot(3, { creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(6) }] }), 200, corridorEast); // dist 4 <= resume
+  assert.equal(back.pokemonFollow.holdWalker, false, 'voltou a <= leashResume: retoma');
 });
 
 test('acompanhamento Blind: creaturesAvailable=false retorna status Blind e nao segura', () => {
@@ -249,12 +331,12 @@ test('acompanhamento distance e dynamic (range >= hold) liberam apos HOLD_TIMEOU
   assert.equal(distEngine.tick(far, 10500).pokemonFollow.status, 'release');
   assert.equal(distEngine.tick(far, 11000).pokemonFollow.holdWalker, true);
 
-  const dynCfg = { target: { monsters: [], luring: { frontEnabled: true, maxDistance: 3, frontRegroupSteps: 1, frontRegroupMargin: 6 } } };
+  const dynCfg = { target: { monsters: [], luring: { frontEnabled: true, maxDistance: 3, frontRegroupSteps: 1, frontRegroupMargin: 6, leashMaxSqm: 6, leashResumeSqm: 4 } } };
   const dynEngine = createFrameAutomation(dynCfg);
   const veryFar = snapshot(1, { creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(20) }] });
   const reg = dynEngine.tick(veryFar, 0);
-  assert.equal(reg.pokemonFollow.status, 'regroup');
-  assert.equal(reg.pokemonFollow.holdWalker, true, 'range >= hold sem chase deve aguardar ate timeout');
+  assert.equal(reg.pokemonFollow.status, 'leash', 'pet atras alem do leash -> segura');
+  assert.equal(reg.pokemonFollow.holdWalker, true, 'range > leashMax sem corredor aguarda ate timeout');
   const dynRel = dynEngine.tick(veryFar, 8000);
   assert.equal(dynRel.pokemonFollow.status, 'release');
   assert.equal(dynRel.pokemonFollow.holdWalker, false);
@@ -483,13 +565,17 @@ test('BestTile integrado no frame-automation emite uma ordem para tile 8/8, agua
 
   const o1 = engine.tick(makeSnap(1, 10, 14), 0);
   assert.equal(o1.phase, 'best-tile-order');
-  assert.deepEqual(o1.orders, [{ name: 'order', parameter: { pos: { x: 11, y: 10, z: 7 } } }]);
+  assert.deepEqual(o1.orders, [{ name: 'order', parameter: { pos: { x: 12, y: 10, z: 7 } } }]);
 
   const oHold = engine.tick(makeSnap(1, 10, 14), 1000);
   assert.equal(oHold.phase, 'best-tile-wait');
   assert.deepEqual(oHold.orders, []);
 
-  const o2 = engine.tick(makeSnap(2, 11, 12), 5000);
+  const pending = engine.tick(makeSnap(2, 10, 14), 1200);
+  assert.equal(pending.phase, 'best-tile-wait');
+  assert.deepEqual(pending.orders, [], 'uma amostra nova nao reenvia a mesma ordem pendente');
+
+  const o2 = engine.tick(makeSnap(3, 12, 13), 5000);
   assert.equal(o2.phase, 'combo');
   assert.deepEqual(o2.orders.some(o => o.name === 'potion' && o.parameter === 'c'), true);
 });
@@ -551,45 +637,27 @@ test('Dynamic Lure emite follow order keepWalk relativo a projectedPos durante c
   assert.deepEqual(rLagFresh.orders[0].parameter, { pos: pos(15), dx: 1, dy: 0 });
 });
 
-test('Dynamic Lure respeita Recuperar=3 e Recuperar=4 com Liberar configuravel e regroup rapido', () => {
-  // Recuperar = 3, Liberar = 2
+test('Dynamic Lure: nao pausa em frontRegroupMargin; pausa so pelo leash e respeita granularidade do follow', () => {
+  /* Recuperar=3, Liberar=2 NAO pausam mais o Walker (lure dinamico anda). O que
+   * manda na pausa e' o leash (default 6/4). `frontRegroupSteps` continua
+   * definindo o tile de follow (1 SQM quando o pet esta perto do limiar). */
   const eng3 = createFrameAutomation({
     target: { monsters: [], luring: { frontEnabled: true, frontRegroupMargin: 3, frontRegroupSteps: 2 } },
   });
-  assert.equal(eng3.tick(snapshot(1, { creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(12) }] }), 0).pokemonFollow.holdWalker, false);
-  const stop3 = eng3.tick(snapshot(2, { creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(13) }] }), 100);
-  assert.equal(stop3.pokemonFollow.status, 'regroup');
-  assert.equal(stop3.pokemonFollow.holdWalker, true);
-  assert.equal(stop3.orders.some(o => o.name === 'order'), true);
-  // retry de regroup rapido em 600ms no mesmo frame
-  assert.equal(eng3.tick(snapshot(2, { creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(13) }] }), 500).orders.some(o => o.name === 'order'), false);
-  assert.equal(eng3.tick(snapshot(2, { creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(13) }] }), 700).orders.some(o => o.name === 'order'), true);
-  const rel3 = eng3.tick(snapshot(3, { creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(12) }] }), 800);
-  assert.equal(rel3.pokemonFollow.status, 'in-range');
-  assert.equal(rel3.pokemonFollow.holdWalker, false);
-
-  // Recuperar = 4, Liberar = 2
-  const eng4 = createFrameAutomation({
-    target: { monsters: [], luring: { frontEnabled: true, frontRegroupMargin: 4, frontRegroupSteps: 2 } },
-  });
-  assert.equal(eng4.tick(snapshot(1, { creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(13) }] }), 0).pokemonFollow.holdWalker, false);
-  const stop4 = eng4.tick(snapshot(2, { creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(14) }] }), 100);
-  assert.equal(stop4.pokemonFollow.status, 'regroup');
-  assert.equal(stop4.pokemonFollow.holdWalker, true);
-  const hold4 = eng4.tick(snapshot(3, { creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(13) }] }), 200);
-  assert.equal(hold4.pokemonFollow.status, 'holding-front');
-  assert.equal(hold4.pokemonFollow.holdWalker, true);
-  const rel4 = eng4.tick(snapshot(4, { creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(12) }] }), 300);
-  assert.equal(rel4.pokemonFollow.status, 'in-range');
-  assert.equal(rel4.pokemonFollow.holdWalker, false);
-
-  // Recuperar = 2, Liberar = 1
-  const eng2 = createFrameAutomation({
-    target: { monsters: [], luring: { frontEnabled: true, frontRegroupMargin: 2, frontRegroupSteps: 1 } },
-  });
-  assert.equal(eng2.tick(snapshot(1, { creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(11) }] }), 0).pokemonFollow.holdWalker, false);
-  assert.equal(eng2.tick(snapshot(2, { creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(12) }] }), 100).pokemonFollow.holdWalker, true);
-  assert.equal(eng2.tick(snapshot(3, { creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(11) }] }), 200).pokemonFollow.holdWalker, false);
+  // dist 2 -> anda, sem pausar.
+  const r2 = eng3.tick(snapshot(1, { creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(12) }] }), 0);
+  assert.equal(r2.pokemonFollow.holdWalker, false);
+  // dist 3 (== frontRegroupMargin antigo): NAO pausa (so' leash default 6 pausa).
+  const r3 = eng3.tick(snapshot(2, { creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(13) }] }), 100);
+  assert.equal(r3.pokemonFollow.status, 'in-range', 'lure dinamico nao para em Recuperar');
+  assert.equal(r3.pokemonFollow.holdWalker, false);
+  // dist 4 (pet atras 4 <= leash 6): continua.
+  const r4 = eng3.tick(snapshot(3, { creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(14) }] }), 600);
+  assert.equal(r4.pokemonFollow.holdWalker, false);
+  // dist 8 (pet atras 8 > leash 6): pausa pela coleira.
+  const r8 = eng3.tick(snapshot(4, { creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(18) }] }), 1100);
+  assert.equal(r8.pokemonFollow.status, 'leash');
+  assert.equal(r8.pokemonFollow.holdWalker, true);
 });
 
 test('BestTile timeout no modo chain com mapa cai direto para combo no mesmo frame sem perder 5s', () => {
@@ -712,7 +780,7 @@ test('Deixar Shiny ON (2): comba e bate revive enquanto > 2 vivos; para e anda a
   assert.equal(cleared.pauseWalker, false);
 });
 
-test('Deixar Shiny ON (2) protege Shiny pelo nome (telemetria chain) quando finishIgnoreShiny=false e libera quando true', () => {
+test('Deixar Shiny ON (2) retoma a rota mesmo com Shiny e com qualquer valor antigo de finishIgnoreShiny', () => {
   const mk = (finishIgnoreShiny) => createFrameAutomation({
     target: {
       monsters: [{ name: '*', range: 15, minCount: 1 }],
@@ -738,9 +806,9 @@ test('Deixar Shiny ON (2) protege Shiny pelo nome (telemetria chain) quando fini
   keepShiny.tick(frameWithShiny(1), 600);
   keepShiny.tick(frameWithShiny(1), 650);
   const f2 = keepShiny.tick(frameWithShiny(2), 5000);
-  assert.notEqual(f2.phase, 'walker', 'com Shiny vivo nos 2 restantes e finishIgnoreShiny=false, deve continuar lutando');
-  assert.equal(f2.pauseWalker, true);
-  assert.equal(f2.orders.some(o => o.name === 'potion' && o.parameter === 'c'), true);
+  assert.equal(f2.phase, 'walker');
+  assert.equal(f2.pauseWalker, false);
+  assert.equal(f2.orders.some(o => o.name === 'potion' && o.parameter === 'c'), false);
 
   const skipShiny = mk(true);
   skipShiny.tick(frameWithShiny(1), 0);
@@ -975,4 +1043,314 @@ test('revive-finished com finishedCombat=true em frame repetido libera pauseWalk
   assert.equal(rFin.finishedCombat, true);
   assert.equal(rFin.pauseWalker, false);
   assert.equal(rFin.allowMovement, true);
+});
+
+test('PokeStop: apos o Best Tile resolver, o Pokemon fica parado com o !pokestop atomico antes do combo', () => {
+  const petPos = pos(10);
+  const creatures = [
+    { id: 900, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: petPos },
+    ...[101, 102, 103, 104, 105, 106, 107, 108].map((id, i) => {
+      const ring = [[1,0],[-1,0],[0,1],[0,-1],[1,1],[-1,-1],[2,0],[-2,0]][i];
+      return { id, hp: 100, type: 1, name: 'Wild' + id, pos: pos(10 + ring[0], 10 + ring[1]), canAttack: true, healthPercent: 100 };
+    }),
+  ];
+  const frame = (seq) => ({ online: true, telemetry: { seq, player: { id: 9, name: 'D', pos: pos(10) },
+    healthPercent: 100, creaturesAvailable: true, creatures, ownPokemon: creatures[0] } });
+  const engine = createFrameAutomation({
+    hoenn: { bestTile: true, bestTileRange: 4, minWildsToEngage: 8 },
+    target: { monsters: [{ name: '*', range: 15, minCount: 8 }], maxDistance: 15,
+      combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c', usePokeStop: true,
+        bestTileEnabled: true, lureDelay: 0, stepDelay: 0 } },
+    walker: { waypoints: [{ action: 'box', pos: pos(10) }] },
+  });
+
+  /* t=0: Best Tile resolve (pet ja' cercado) -> SO' o PokeStop (!pokestop via
+   * talk atomico), SEM attack, e o walker segurado (Pokemon parado no lugar). */
+  const r0 = engine.tick(frame(1), 0);
+  assert.equal(r0.phase, 'pokestop');
+  assert.deepEqual(r0.orders, [{ name: 'talk', parameter: '!pokestop' }],
+    'nao pode atacar nem andar: o PokeStop mantem o Pokemon parado');
+  assert.equal(r0.pauseWalker, true, 'Pokemon parado durante o PokeStop');
+
+  /* Logo apos o envio (antes do intervalo de 400 ms): segura, sem comando. */
+  const rWait = engine.tick(frame(2), 100);
+  assert.equal(rWait.phase, 'pokestop-wait');
+  assert.deepEqual(rWait.orders, []);
+  assert.equal(rWait.pauseWalker, true);
+
+  /* Complete as tentativas de PokeStop (intervalo 400 ms) e libere o combo. */
+  engine.tick(frame(3), 450);
+  engine.tick(frame(4), 900);
+  engine.tick(frame(5), 1400);
+  const combo = engine.tick(frame(6), 1900);
+  assert.equal(combo.orders.some(o => o.parameter === 'c'), true,
+    'depois do PokeStop, o combo sai: ' + JSON.stringify(combo.orders));
+});
+
+
+/* ============================================================================
+ * TRAVA DO DIG (skill de dois tempos) x REVIVE.
+ *
+ * Causa raiz: o combo termina no ENVIO da ultima skill; o Revive dispara
+ * `autoRevive.interval` ms depois. Se a ultima skill e "Dig" (dano resolve
+ * ~3 s depois), o Revive cancela o segundo tempo e o dano se perde. A trava
+ * `combo.skillLockMoves` + `combo.skillLockMs` adia o Revive ate o fim da
+ * janela. Sem trava configurada, o comportamento e identico ao anterior.
+ * ========================================================================== */
+function digOptions(extra = {}) {
+  return {
+    monsters: ['*'], maxDistance: 4,
+    combo: { enabled: true, sequenceText: 'm1,m5', stepDelay: 300,
+      skillLockMoves: 'm5', skillLockMs: 3000 },
+    autoRevive: { enabled: true, hotkey: 'F', interval: 500, waitForPokemon: false },
+    ...extra,
+  };
+}
+
+test('trava do Dig: Revive NAO dispara durante a janela de resolucao da skill', () => {
+  const engine = createFrameAutomation({ target: digOptions() });
+  assert.deepEqual(talks(engine.tick(snapshot(1), 0)), ['m1']);
+  assert.deepEqual(talks(engine.tick(snapshot(2), 300)), ['m5'], 'ultima skill e o Dig');
+  /* Intervalo do Revive (500 ms) venceria em 800, mas a trava (3000) segura. */
+  for (const at of [800, 1500, 2500, 3299]) {
+    const r = engine.tick(snapshot(3), at);
+    assert.equal(r.orders.some(o => o.name === 'potion'), false,
+      'Revive nao pode sair em ' + at + ' ms (dentro da janela do Dig)');
+  }
+});
+
+test('trava do Dig: Revive dispara assim que a janela termina', () => {
+  const engine = createFrameAutomation({ target: digOptions() });
+  engine.tick(snapshot(1), 0);
+  engine.tick(snapshot(2), 300);   // m5 = Dig -> lock ate 3300
+  engine.tick(snapshot(3), 3299);  // ainda segura
+  const fired = engine.tick(snapshot(4), 3300);
+  assert.deepEqual(fired.orders.filter(o => o.name === 'potion'),
+    [{ name: 'potion', parameter: 'F' }], 'Revive liberado no fim da janela');
+});
+
+test('trava do Dig: skill fora da lista nao sofre atraso extra', () => {
+  /* Combo m1,m2 (nenhuma na lista): Revive dispara em 300+500=800 como antes. */
+  const engine = createFrameAutomation({ target: {
+    monsters: ['*'], maxDistance: 4,
+    combo: { enabled: true, sequenceText: 'm1,m2', stepDelay: 300,
+      skillLockMoves: 'm5', skillLockMs: 3000 },
+    autoRevive: { enabled: true, hotkey: 'F', interval: 500, waitForPokemon: false },
+  } });
+  engine.tick(snapshot(1), 0);
+  engine.tick(snapshot(2), 300);   // m2 (nao e lock)
+  const r = engine.tick(snapshot(3), 800);
+  assert.deepEqual(r.orders.filter(o => o.name === 'potion'),
+    [{ name: 'potion', parameter: 'F' }], 'sem trava: Revive no intervalo normal');
+});
+
+test('trava do Dig: perfil legado sem os campos nao muda nada', () => {
+  const engine = createFrameAutomation({ target: {
+    monsters: ['*'], maxDistance: 4,
+    combo: { enabled: true, sequenceText: 'm1,m2', stepDelay: 300 },
+    autoRevive: { enabled: true, hotkey: 'F', interval: 500, waitForPokemon: false },
+  } });
+  engine.tick(snapshot(1), 0);
+  engine.tick(snapshot(2), 300);
+  const r = engine.tick(snapshot(3), 800);
+  assert.deepEqual(r.orders.filter(o => o.name === 'potion'),
+    [{ name: 'potion', parameter: 'F' }], 'legado sem trava: comportamento original');
+});
+
+
+test('trava do Dig no combo NATIVO (hotkey/!autocombo): Revive espera a janela', () => {
+  /* No modo nativo o bot manda um unico `hotkey`/`combo`; nao existe parametro
+   * de slot (m5) para casar. Se o usuario configurou alguma skill na lista, a
+   * trava arma inteira no disparo do combo nativo. */
+  for (const combo of [
+    { enabled: true, useNativeSequence: true, nativeHotkey: 'c', stepDelay: 0,
+      skillLockMoves: 'm5', skillLockMs: 3000 },
+    { enabled: true, useNativeSequence: true, nativeHotkey: '', sequenceText: '!autocombo', stepDelay: 0,
+      skillLockMoves: 'm5', skillLockMs: 3000 },
+  ]) {
+    const engine = createFrameAutomation({ target: {
+      monsters: ['*'], maxDistance: 5, combo,
+      autoRevive: { enabled: true, hotkey: 'F', interval: 500, waitForPokemon: false },
+    } });
+    const first = engine.tick(snapshot(1), 0);
+    assert.equal(first.orders.some(o => o.name === 'potion' && o.parameter === 'c')
+      || first.orders.some(o => o.name === 'talk' && o.parameter === '!autocombo'), true,
+      'combo nativo dispara no tick 0');
+    for (const at of [500, 1500, 2999]) {
+      const r = engine.tick(snapshot(2), at);
+      assert.equal(r.orders.some(o => o.name === 'potion' && o.parameter === 'F'), false,
+        'Revive nao pode sair em ' + at + ' ms (janela nativa do Dig)');
+    }
+    const fired = engine.tick(snapshot(3), 3000);
+    assert.ok(fired.orders.some(o => o.name === 'potion' && o.parameter === 'F'),
+      'Revive liberado no fim da janela nativa');
+  }
+});
+
+test('trava do Dig no combo NATIVO: sem skills na lista, Revive no intervalo normal', () => {
+  const engine = createFrameAutomation({ target: {
+    monsters: ['*'], maxDistance: 5,
+    combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c', stepDelay: 0,
+      skillLockMoves: '', skillLockMs: 3000 },
+    autoRevive: { enabled: true, hotkey: 'F', interval: 500, waitForPokemon: false },
+  } });
+  engine.tick(snapshot(1), 0);
+  const r = engine.tick(snapshot(2), 500);
+  assert.ok(r.orders.some(o => o.name === 'potion' && o.parameter === 'F'),
+    'sem trava configurada: Revive no intervalo normal');
+});
+
+
+/* ============================================================================
+ * BOOTSTRAP DO AUTOCOMBO (!autocombo na ativacao da sessao de combate).
+ * Arma o AutoCombo do jogo UMA vez ao ENGAJAR (nunca a cada alvo) quando cada
+ * combo usa a TECLA (nativeHotkey). 1x padrao; 2x opcional (~500 ms). No modo
+ * texto (sem nativeHotkey) o proprio combo ja manda !autocombo — sem duplicar.
+ * ========================================================================== */
+function bootstrapTalks(result) {
+  return result.orders.filter(o => o.name === 'talk' && o.parameter === '!autocombo').length;
+}
+
+test('bootstrap do AutoCombo dispara 1x ao engajar (com nativeHotkey) e nao repete por alvo', () => {
+  const engine = createFrameAutomation({ target: {
+    monsters: ['*'], maxDistance: 5,
+    combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'F7', stepDelay: 9999, autocomboBootstrap: 1 },
+  } });
+  const snap = snapshot(1);
+  const first = engine.tick(snap, 0);
+  assert.equal(bootstrapTalks(first), 1, '1 disparo de !autocombo na ativacao');
+  assert.ok(first.orders.some(o => o.name === 'potion' && o.parameter === 'F7'), 'combo usa a tecla');
+  const again = engine.tick(snap, 300);
+  assert.equal(bootstrapTalks(again), 0, 'nao reenvia o bootstrap por alvo');
+});
+
+test('bootstrap do AutoCombo 2x dispara o segundo ~500 ms depois', () => {
+  const engine = createFrameAutomation({ target: {
+    monsters: ['*'], maxDistance: 5,
+    combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'F7', stepDelay: 9999, autocomboBootstrap: 2 },
+  } });
+  const snap = snapshot(1);
+  const first = engine.tick(snap, 0);
+  assert.equal(bootstrapTalks(first), 1, 'primeiro disparo na ativacao');
+  const before = engine.tick(snap, 400);
+  assert.equal(bootstrapTalks(before), 0, 'antes de 500 ms nao dispara o segundo');
+  const second = engine.tick(snap, 500);
+  assert.equal(bootstrapTalks(second), 1, 'segundo disparo em ~500 ms');
+  const third = engine.tick(snap, 1000);
+  assert.equal(bootstrapTalks(third), 0, 'nao passa de 2 disparos');
+});
+
+test('bootstrap NAO duplica no modo texto (combo ja manda !autocombo)', () => {
+  const engine = createFrameAutomation({ target: {
+    monsters: ['*'], maxDistance: 5,
+    combo: { enabled: true, useNativeSequence: true, nativeHotkey: '', stepDelay: 9999, autocomboBootstrap: 1 },
+  } });
+  const first = engine.tick(snapshot(1), 0);
+  assert.equal(bootstrapTalks(first), 1, 'um unico !autocombo (o do proprio combo), sem duplicar');
+});
+
+test('bootstrap 0 desliga; perfil legado sem campo usa padrao 1', () => {
+  const zero = createFrameAutomation({ target: {
+    monsters: ['*'], maxDistance: 5,
+    combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'F7', stepDelay: 9999, autocomboBootstrap: 0 },
+  } });
+  assert.equal(bootstrapTalks(zero.tick(snapshot(1), 0)), 0, '0 desliga');
+  const legacy = createFrameAutomation({ target: {
+    monsters: ['*'], maxDistance: 5,
+    combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'F7', stepDelay: 9999 },
+  } });
+  assert.equal(bootstrapTalks(legacy.tick(snapshot(1), 0)), 1, 'legado sem campo usa padrao 1');
+});
+
+test('bootstrap preserva a trava do Dig no caminho !autocombo nativo', () => {
+  const engine = createFrameAutomation({ target: {
+    monsters: ['*'], maxDistance: 5,
+    combo: { enabled: true, useNativeSequence: true, nativeHotkey: '', stepDelay: 9999,
+      autocomboBootstrap: 1, skillLockMoves: 'm5', skillLockMs: 3000 },
+    autoRevive: { enabled: true, hotkey: 'F', interval: 500, waitForPokemon: false },
+  } });
+  const snap = snapshot(1);
+  engine.tick(snap, 0);
+  for (const at of [500, 1500, 2999]) {
+    const r = engine.tick(snap, at);
+    assert.equal(r.orders.some(o => o.name === 'potion' && o.parameter === 'F'), false,
+      'Revive bloqueado pela trava do Dig em ' + at + ' ms');
+  }
+  assert.ok(engine.tick(snap, 3000).orders.some(o => o.name === 'potion' && o.parameter === 'F'),
+    'Revive liberado no fim da janela mesmo com bootstrap');
+});
+
+
+/* ============================================================================
+ * COLEIRA (leash) INTELIGENTE com histerese.
+ * Mandar o Pokemon PRA FRENTE (na direcao do corredor) NAO pode parar o Walker:
+ * andar aproxima. So pausa quando o summon fica ATRAS alem de leashMaxSqm, e
+ * retoma em <= leashResumeSqm (histerese). Pet ausente nao trava o Walker.
+ * ========================================================================== */
+function leashEngine(extra = {}) {
+  return createFrameAutomation({ target: { monsters: [], luring: {
+    frontEnabled: true, maxDistance: 3, frontRegroupMargin: 5, frontRegroupSteps: 3,
+    leashMaxSqm: 6, leashResumeSqm: 4, ...extra } } });
+}
+const corridorEast = () => ({ walkerActive: true, corridorAhead: [pos(11), pos(12), pos(13)] });
+const petAt = (x, y = 10) => ({ creatures: [{ id: 8, hp: 80, type: 3, ownPokemon: true, name: "Pet", pos: pos(x, y) }] });
+
+test('coleira: mandar o Pokemon para frente (no corredor) NAO para o Walker', () => {
+  const engine = leashEngine();
+  const r = engine.tick(snapshot(1, petAt(16)), 0, corridorEast());
+  assert.equal(r.pokemonFollow.holdWalker, false, 'pet a frente: nao segura');
+  assert.equal(r.pauseWalker, false, 'Walker continua andando');
+  assert.equal(r.pokemonFollow.petAhead, true);
+});
+
+test('coleira: pet a frente mas DENTRO do raio tambem continua andando', () => {
+  const engine = leashEngine();
+  const r = engine.tick(snapshot(1, petAt(12)), 0, corridorEast());
+  assert.equal(r.pokemonFollow.holdWalker, false);
+  assert.equal(r.pauseWalker, false);
+});
+
+test('coleira: pet atras alem de leashMaxSqm pausa o Walker', () => {
+  const engine = leashEngine();
+  const r = engine.tick(snapshot(1, petAt(2)), 0, corridorEast()); // dist 8 > 6
+  assert.equal(r.pokemonFollow.holdWalker, true, 'pet atras e longe: segura');
+  assert.equal(r.pauseWalker, true);
+  assert.equal(r.pokemonFollow.status, 'leash');
+});
+
+test('coleira: histerese — so retoma quando o pet volta a <= leashResumeSqm', () => {
+  const engine = leashEngine();
+  const far = engine.tick(snapshot(1, petAt(2)), 0, corridorEast());       // dist 8 -> hold
+  assert.equal(far.pokemonFollow.holdWalker, true);
+  const mid = engine.tick(snapshot(2, petAt(5)), 100, corridorEast());     // dist 5 (> resume 4, <= max 6) -> ainda hold
+  assert.equal(mid.pokemonFollow.holdWalker, true, 'entre resume e max: mantem a pausa (histerese)');
+  const back = engine.tick(snapshot(3, petAt(6)), 200, corridorEast());    // dist 4 <= resume 4 -> solta
+  assert.equal(back.pokemonFollow.holdWalker, false, 'voltou a <= leashResumeSqm: retoma');
+  assert.equal(back.pauseWalker, false);
+});
+
+test('coleira: pet ausente nao trava o Walker (fallback seguro)', () => {
+  const engine = leashEngine();
+  const r = engine.tick(snapshot(1, { creatures: [] }), 0, corridorEast());
+  assert.equal(r.pokemonFollow.holdWalker, false, 'sem summon nao segura');
+  assert.equal(r.pauseWalker, false);
+});
+
+test('coleira: sem corredor (walker parado) pet atras alem do leash ainda pausa', () => {
+  const engine = leashEngine();
+  // Sem corridorAhead: petAhead=false -> coleira explicita (max 6). Pet atras dist 8 -> segura.
+  const r = engine.tick(snapshot(1, petAt(2)), 0, { walkerActive: false });
+  assert.equal(r.pokemonFollow.holdWalker, true, 'sem corredor, pet atras e longe ainda segura');
+});
+
+test('coleira: perfil legado dynamic usa leash default 6/4 (sem pausar em 5 SQM)', () => {
+  const engine = createFrameAutomation({ target: { monsters: [], luring: {
+    frontEnabled: true, maxDistance: 3, frontRegroupMargin: 5, frontRegroupSteps: 3 } } });
+  // Sem leash explicito: default 6/4. Pet atras dist 5 (<= 6) -> NAO pausa (lure dinamico anda).
+  const r = engine.tick(snapshot(1, petAt(5)), 0, { walkerActive: false });
+  assert.equal(r.pokemonFollow.holdWalker, false, 'dist 5 <= leash 6: continua andando');
+  // Pet atras dist 8 (> 6) -> pausa pela coleira.
+  const r2 = engine.tick(snapshot(2, petAt(2)), 100, { walkerActive: false });
+  assert.equal(r2.pokemonFollow.holdWalker, true, 'dist 8 > leash 6: pausa');
+  assert.equal(r2.pokemonFollow.status, 'leash');
 });

@@ -2,10 +2,18 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawn, execFileSync } = require('node:child_process');
+const { spawn, execFile, execFileSync } = require('node:child_process');
+const { promisify } = require('node:util');
 
 const READER_RE = /pka_live_session|scan_creatures|scan_items|PKA[ _-]?Tools/i;
 const PYTHON_RE = /^python/i;
+const runFile = promisify(execFile);
+const PROCESS_LIST_ARGS = [
+  '-NoProfile',
+  '-Command',
+  'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress',
+];
+const PROCESS_LIST_OPTIONS = { encoding: 'utf8', windowsHide: true, timeout: 5000 };
 
 function shouldSpawnLegacy(normalizedConfig, { simEnabled = false, smoke = false, keyboardBackend = false, env = process.env } = {}) {
   if (simEnabled || smoke) return false;
@@ -24,6 +32,19 @@ function killTree(pid, execImpl = execFileSync) {
     } else {
       process.kill(pid, 'SIGKILL');
     }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function killTreeAsync(pid, { signal, execImpl = runFile } = {}) {
+  if (signal?.aborted || !Number.isInteger(pid) || pid <= 0) return false;
+  if (process.platform !== 'win32') return killTree(pid);
+  try {
+    await execImpl('taskkill.exe', ['/PID', String(pid), '/T', '/F'], {
+      windowsHide: true, timeout: 5000, signal,
+    });
     return true;
   } catch {
     return false;
@@ -122,17 +143,17 @@ function readProcessCommandLine(pid, execImpl = execFileSync) {
   }
 }
 
+function parseProcessList(stdout) {
+  const out = String(stdout || '').trim();
+  if (!out) return [];
+  const parsed = JSON.parse(out);
+  return Array.isArray(parsed) ? parsed : [parsed];
+}
+
 function listAllProcesses(execImpl = execFileSync) {
   if (process.platform !== 'win32') return [];
   try {
-    const out = String(execImpl('powershell.exe', [
-      '-NoProfile',
-      '-Command',
-      'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress',
-    ], { encoding: 'utf8', windowsHide: true, timeout: 5000 }) || '').trim();
-    if (!out) return [];
-    const parsed = JSON.parse(out);
-    return Array.isArray(parsed) ? parsed : [parsed];
+    return parseProcessList(execImpl('powershell.exe', PROCESS_LIST_ARGS, PROCESS_LIST_OPTIONS));
   } catch {
     return [];
   }
@@ -203,8 +224,7 @@ function collectDescendantsRecursive(allProcesses, rootPid) {
   return descendants;
 }
 
-function inspectReaderDescendants(rootPid = process.pid, execImpl = execFileSync) {
-  const all = listAllProcesses(execImpl);
+function groupReaderDescendants(all, rootPid) {
   const descendants = Number.isInteger(rootPid) && rootPid > 0
     ? collectDescendantsRecursive(all, rootPid) : [];
   const python = descendants.filter(proc => PYTHON_RE.test(String(proc?.Name || ''))
@@ -214,6 +234,40 @@ function inspectReaderDescendants(rootPid = process.pid, execImpl = execFileSync
   const readerIds = new Set(readers.map(proc => Number(proc?.ProcessId)).filter(n => Number.isInteger(n) && n > 0));
   const readerRoots = readers.filter(proc => !readerIds.has(Number(proc?.ParentProcessId)));
   return { descendants, python, readers, readerRoots };
+}
+
+function inspectReaderDescendants(rootPid = process.pid, execImpl = execFileSync) {
+  return groupReaderDescendants(listAllProcesses(execImpl), rootPid);
+}
+
+async function inspectReaderDescendantsAsync(rootPid = process.pid, { signal, execImpl = runFile } = {}) {
+  let all = [];
+  if (process.platform === 'win32' && !signal?.aborted) {
+    try {
+      const { stdout } = await execImpl('powershell.exe', PROCESS_LIST_ARGS, { ...PROCESS_LIST_OPTIONS, signal });
+      if (!signal?.aborted) all = parseProcessList(stdout);
+    } catch {}
+  }
+  return groupReaderDescendants(all, rootPid);
+}
+
+function createReaderInvariantCheck(check) {
+  const controller = new AbortController();
+  let running = false;
+  return {
+    async run() {
+      if (running || controller.signal.aborted) return;
+      running = true;
+      try {
+        await check(controller.signal);
+      } finally {
+        running = false;
+      }
+    },
+    stop() {
+      controller.abort();
+    },
+  };
 }
 
 function inspectPythonDescendants(rootPid = process.pid, execImpl = execFileSync) {
@@ -292,21 +346,13 @@ function createReconnectCoordinator({
 
   async function tick({ connected, currentPid, providerRunning = true, normalizedConfig, minIntervalMs = 5000 } = {}) {
     if (busy) return { action: 'busy' };
-    const maxMin = Number(normalizedConfig?.telemetry?.maxSessionMin) || 20;
-    const cooldownMin = Number(normalizedConfig?.telemetry?.cooldownMin ?? 5);
-    if (connected && sessionStartedAt > 0 && now() - sessionStartedAt >= maxMin * 60000) {
-      busy = true;
-      try {
-        sessionStartedAt = 0;
-        cooldownUntil = now() + cooldownMin * 60000;
-        await closeRuntime();
-        stopAll();
-        return { action: 'cooldown-stop', maxMin, cooldownMin };
-      } finally {
-        busy = false;
-      }
-    }
-    if (now() < cooldownUntil || now() - lastAttemptAt < minIntervalMs) {
+    /* LIMITE DE SESSAO CHAIN REMOVIDO (pedido do operador): antes, ao atingir
+     * `maxSessionMin` (default 20 min) a sessao era encerrada e um cooldown de
+     * `cooldownMin` (default 5 min) bloqueava reconectar — o aviso "Sessao chain
+     * encerrada (teto 20 min)". Agora nao ha' teto nem cooldown: a sessao segue
+     * enquanto o cliente estiver vivo. `sessionStartedAt`/`cooldownUntil`
+     * continuam existindo apenas como diagnostico (`state()`), nunca barram. */
+    if (now() - lastAttemptAt < minIntervalMs) {
       return { action: 'wait' };
     }
     lastAttemptAt = now();
@@ -343,6 +389,7 @@ module.exports = {
   READER_RE,
   shouldSpawnLegacy,
   killTree,
+  killTreeAsync,
   readPidFile,
   writePidFile,
   createTracker,
@@ -351,6 +398,8 @@ module.exports = {
   reapStale,
   collectDescendantsRecursive,
   inspectReaderDescendants,
+  inspectReaderDescendantsAsync,
+  createReaderInvariantCheck,
   inspectPythonDescendants,
   validateGameProcessPid,
   bootProviders,
