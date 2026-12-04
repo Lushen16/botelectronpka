@@ -23,7 +23,7 @@
  */
 
 const { normalizeLuring } = require('./engines/lure-engine.cjs');
-const { itemCommand } = require('./engines/healer-engine.cjs');
+const { itemCommand, healerSequenceSettings } = require('./engines/healer-engine.cjs');
 const { COMMANDS } = require('./protocol.cjs');
 
 const CONTRACT = 'pka-capabilities';
@@ -295,8 +295,13 @@ function requirementsFor(modules = [], config = {}) {
         && healer.healMoveSlot >= 1) {
       push('healer', 'heal', ['talk']);
     }
-    /* Retorno ao Pokemon inicial (:137-148) e' `switchPokemon`. */
-    if (typeof healer.returnPokemonName === 'string' && healer.returnPokemonName.trim()) {
+    const sequence = healerSequenceSettings(config);
+    const keySwap = Boolean(sequence?.healerKey && sequence.hunterKey);
+    if (sequence && (_telemetryMode(config) !== 'chain' || keySwap)) {
+      push('healer', 'safe-heal', ['attack', 'hotkey']);
+    }
+    if (_telemetryMode(config) !== 'chain' && !keySwap
+        && typeof healer.returnPokemonName === 'string' && healer.returnPokemonName.trim()) {
       push('healer', 'healer-return', ['switchPokemon']);
     }
   }

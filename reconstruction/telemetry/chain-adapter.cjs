@@ -129,6 +129,7 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
           pokemonName,
           ownPokemon,
           roster,
+          activeSlot: latest?.activeSlot ?? null,
           wildCount,
           captureVersion: null,
           itemInspectorAvailable: false,
@@ -148,6 +149,9 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
     async command(name, parameter, { canDispatch, extra } = {}) {
       if (name !== 'walk' && extra?.keepWalk !== true && !await adapter.releaseWalk()) {
         return { status: 0, delivered: false, error: 'Soltura da seta pendente' };
+      }
+      if (extra?.healerStage && canDispatch?.() === false) {
+        return { status: 0, delivered: false, cancelled: true };
       }
       if (name === 'stop') return { status: 0, delivered: true };
       if (name === 'walk') {

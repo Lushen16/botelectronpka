@@ -174,4 +174,162 @@ function createHealerEngine(config, options = {}) {
   };
 }
 
-module.exports = { createHealerEngine, itemCommand, rosterMatches, MEDICINE_RETRY_MS, HEAL_RETRY_MS, POTION_RETRY_MS };
+const CLEAR_TIMEOUT_MS = 45000;
+const SWAP_TIMEOUT_MS = 12000;
+const REVIVE_SETTLE_MS = 1000;
+const RECOVERY_COOLDOWN_MS = 15000;
+
+function healerSequenceSettings(config) {
+  const fields = config?.healer || {};
+  const healerName = String(fields.healPokemonName ?? '').trim();
+  const hunterName = String(fields.returnPokemonName ?? '').trim();
+  const reviveKey = String(config?.target?.autoRevive?.hotkey ?? '').trim();
+  const healerKey = String(fields.healPokemonHotkey ?? '').trim();
+  const hunterKey = String(fields.returnPokemonHotkey ?? '').trim();
+  const threshold = Number(fields.healHpPercent);
+  if (!(threshold > 0 && threshold <= 100) || !healerName || !hunterName
+      || normalizeName(healerName) === normalizeName(hunterName)
+      || !Number.isInteger(fields.healMoveSlot) || fields.healMoveSlot < 1 || fields.healMoveSlot > 100
+      || !reviveKey) return null;
+  return {
+    healerName, hunterName, healerKey, hunterKey, reviveKey, threshold,
+    move: 'm' + fields.healMoveSlot,
+    resolveMs: Number.isInteger(fields.healResolveMs) ? Math.max(1000, Math.min(15000, fields.healResolveMs)) : 3000,
+  };
+}
+
+function observedPokemon(frame, name, requireAlive = true) {
+  if (frame.isSwitching || frame.switchPending) return false;
+  const own = frame.ownPokemon;
+  if (own) return normalizeName(own.name) === normalizeName(name) && (!requireAlive || own.healthPercent !== 0);
+  return Boolean(activePokemon(frame, name));
+}
+
+function createSafeHealerCycle(config) {
+  const setup = healerSequenceSettings(config);
+  let phase, due, deadline, swapSeq, lastCount, finishedSeq, cooldownUntil, failed;
+
+  function reset() {
+    phase = 'idle';
+    due = deadline = cooldownUntil = 0;
+    swapSeq = lastCount = finishedSeq = null;
+    failed = false;
+  }
+  reset();
+
+  function enabled(canSwitchByName) {
+    return Boolean(setup && ((setup.healerKey && setup.hunterKey) || canSwitchByName));
+  }
+
+  function finish(seq, now, recovery = false) {
+    phase = 'idle';
+    failed = false;
+    finishedSeq = Number.isInteger(seq) ? seq : null;
+    cooldownUntil = now + (recovery || finishedSeq === null ? RECOVERY_COOLDOWN_MS : 0);
+    return { phase: recovery ? 'healer-aborted' : 'healer-finished' };
+  }
+
+  function clear(now, count) {
+    phase = 'healer-clearing';
+    due = now;
+    deadline = now + CLEAR_TIMEOUT_MS;
+    lastCount = Number.isInteger(count) ? count : null;
+    failed = false;
+    return { phase };
+  }
+
+  function swap(name, key, next, seq, now, stage = phase) {
+    phase = next;
+    swapSeq = Number.isInteger(seq) ? seq : null;
+    deadline = now + SWAP_TIMEOUT_MS;
+    return { phase: stage, command: key ? { name: 'hotkey', parameter: key } : { name: 'switchPokemon', parameter: name } };
+  }
+
+  function step(frame, now, { count, seq, fresh, canSwitchByName, canStart }) {
+    if (!enabled(canSwitchByName)) return null;
+    const hp = frame.healthPercent;
+    if (phase === 'idle') {
+      if (!fresh || now < cooldownUntil || (finishedSeq !== null && (!Number.isInteger(seq) || seq <= finishedSeq))
+          || !(Number.isFinite(hp) && hp > 0 && hp <= setup.threshold)) return null;
+      /* Sem hotkeys de troca, o adaptador precisa identificar ambos no roster. */
+      if ((!setup.healerKey && !rosterMatches(frame, setup.healerName))
+          || (!setup.hunterKey && !rosterMatches(frame, setup.hunterName))) return null;
+      clear(now, count);
+    }
+
+    if (phase === 'healer-clearing') {
+      if (Number.isInteger(count) && (lastCount === null || count < lastCount)) deadline = now + CLEAR_TIMEOUT_MS;
+      if (Number.isInteger(count)) lastCount = count;
+      if (now >= deadline) return finish(seq, now, true);
+      if (count !== 0 || !canStart) return { phase };
+      if (observedPokemon(frame, setup.healerName)) {
+        phase = 'cast-heal';
+        swapSeq = null;
+        deadline = now + SWAP_TIMEOUT_MS;
+      } else {
+        return swap(setup.healerName, setup.healerKey, 'cast-heal', seq, now, 'swap-to-healer');
+      }
+    }
+
+    const observedAfterSwap = swapSeq === null || (Number.isInteger(seq) && seq > swapSeq);
+    if (phase === 'recover-hunter') {
+      if (observedAfterSwap && observedPokemon(frame, setup.hunterName)) {
+        return count > 0 ? clear(now, count) : finish(seq, now, true);
+      }
+      return now >= deadline ? finish(seq, now, true) : { phase };
+    }
+    if (phase === 'healer-finish') {
+      if (now < due) return { phase };
+      return finish(seq, now);
+    }
+    /* Uma troca recusada pode ter deixado o caçador no lugar. Antes de
+     * apertar sua tecla de novo, dê à próxima amostra chance de confirmar. */
+    if (failed && phase === 'cast-heal' && !observedAfterSwap && now < deadline) {
+      return { phase: 'recover-hunter' };
+    }
+    if (failed || now >= deadline || (fresh && Number.isInteger(count) && count > 0)) {
+      failed = false;
+      if (observedAfterSwap && observedPokemon(frame, setup.hunterName)) {
+        return count > 0 ? clear(now, count) : finish(seq, now, true);
+      }
+      return swap(setup.hunterName, setup.hunterKey, 'recover-hunter', seq, now, 'recover-hunter');
+    }
+    if (count !== 0 || now < due) return { phase };
+
+    if (phase === 'cast-heal' && observedAfterSwap && observedPokemon(frame, setup.healerName)) {
+      phase = 'revive-healer';
+      due = now + setup.resolveMs;
+      deadline = due + SWAP_TIMEOUT_MS;
+      return { phase: 'cast-heal', command: { name: 'talk', parameter: setup.move } };
+    }
+    if (phase === 'revive-healer' && observedPokemon(frame, setup.healerName, false)) {
+      phase = 'swap-to-hunter';
+      due = now + REVIVE_SETTLE_MS;
+      return { phase: 'revive-healer', command: { name: 'hotkey', parameter: setup.reviveKey } };
+    }
+    if (phase === 'swap-to-hunter') return swap(setup.hunterName, setup.hunterKey, 'revive-hunter', seq, now);
+    if (phase === 'revive-hunter' && observedAfterSwap && observedPokemon(frame, setup.hunterName)) {
+      phase = 'healer-finish';
+      due = now + REVIVE_SETTLE_MS;
+      return { phase: 'revive-hunter', command: { name: 'hotkey', parameter: setup.reviveKey } };
+    }
+    return { phase };
+  }
+
+  return {
+    enabled, reset, step,
+    recordDispatch(stage, now) {
+      if (stage === 'cast-heal') due = now + setup.resolveMs;
+      else if (stage === 'revive-healer' || stage === 'revive-hunter') due = now + REVIVE_SETTLE_MS;
+      else return;
+      deadline = due + SWAP_TIMEOUT_MS;
+    },
+    reject() { if (phase === 'healer-finish') phase = 'revive-hunter'; failed = true; },
+    get phase() { return phase; },
+    get clearing() { return phase === 'healer-clearing'; },
+    get switching() { return phase !== 'idle' && phase !== 'healer-clearing'; },
+  };
+}
+
+module.exports = { createHealerEngine, createSafeHealerCycle, healerSequenceSettings,
+  itemCommand, rosterMatches, MEDICINE_RETRY_MS, HEAL_RETRY_MS, POTION_RETRY_MS };

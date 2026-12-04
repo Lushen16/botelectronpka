@@ -1,3 +1,159 @@
-"use strict";window.PkaHealerUI={create(e){const{n:o,button:a,section:t,row:r,input:n,tip:s}=window.PkaUI.create(e),l=window.PkaHealerModel,i=()=>e.getConfig().healer,c=()=>e.getSession();let u=null;const d=()=>l.sessionReady(c());function p(){if(!u)return;const o=c(),a=d(),t=window.PkaUI.set,[r,n,s]=function(){const o=c(),a=e.getRuntime(),t=a.modules.includes("healer"),r=i();if(r.healHpPercent<=0)return["off","Desligado","Coloque um valor em “Curar abaixo de (HP%)” para ligar a cura automática."];if(!r.healPokemonName.trim())return["setup","Falta configurar","Escolha ou digite o Pokémon de cura."];if(!d())return["wait","Aguardando o jogo","Entre no personagem; o Healer liga sozinho quando o jogo responder."];for(const [name,label] of [[r.healPokemonName,"Pokémon de cura"],[r.returnPokemonName,"Meu Pokémon"]]){
-  if(name.trim()&&!l.nameAvailable(o.telemetry,name))return["setup","Falta configurar",label+" “"+name+"” precisa ser identificado de forma única."];
-}return e.isAutoPaused?.()||(a.paused&&a.modules.length>0)?["paused","Pausado","O Healer volta junto com o bot quando você continuar."]:t?["on","Ligado",a.phases?.healer||"Aguardando o fim do combate."]:["wait","Ligando…","Conferindo a pokebar para ligar a cura automática."]}();t(u.badge,"textContent",n),t(u.badge.dataset,"state",r),t(u.status,"textContent",s);const roster=o?.telemetry?.roster,p=a&&l.pokebarNames(roster).length>0;for(const e of u.cyclers)t(e,"disabled",!p);t(u.barHint,"textContent",p?"Use ‹ › para percorrer sua pokebar. A lista acompanha a ordem atual do jogo.":"Entre no jogo para selecionar pela pokebar. Você também pode digitar os nomes.");const hp=o?.telemetry?.healthPercent??o?.healthPercent;t(u.hp,"textContent",a&&Number.isFinite(hp)?`${hp}%`:"—"),t(u.hpBar,"value",a&&Number.isFinite(hp)?hp:0);const m=a?l.activeEntry(o.telemetry):null;t(u.active,"textContent",m?m.name+(Number.isFinite(m.healthPercent)?` · ${m.healthPercent}%`:""):"Aguardando Pokémon"),t(u.trigger,"textContent",i().healHpPercent>0?`Cura depois do combate quando o seu HP ficar abaixo de ${i().healHpPercent}%.`:"“Curar abaixo de (HP%)” em 0: cura desligada."),t(u.flow[0],"textContent",i().healPokemonName||"Escolha o Pokémon de cura"),t(u.flow[1],"textContent",`Usa a skill m${i().healMoveSlot}`),t(u.flow[2],"textContent",i().healResetSlot?`Reset com m${i().healResetSlot}`:"Sem reset"),t(u.flow[3],"textContent",i().returnPokemonName?`Volta para ${i().returnPokemonName}`:"Sem troca de retorno")}function m(o,a){if(!d())return;const t=l.cycleName(c().telemetry.roster,i()[o],a);null!==t&&(i()[o]=t,u.names[o].value=t,e.changed(),p())}return{render:function(l){u={names:{},cyclers:[],flow:[]};const c=o("div","bot-workspace healer-workspace"),d=o("section","bot-editor"),h=o("aside","bot-aside healer-status");c.append(d,h),l.append(c);const g=t(d,"Healer","Cura depois do combate, antes de seguir a rota.");g.append(o("p","hint healer-intro","Com o seu HP abaixo do limite, troca para o Pokémon de cura, usa a skill, faz o reset e volta para o Meu Pokémon."));const k=r(g);for(const[o,a,t,r,l]of[["healHpPercent","Curar abaixo de (HP%)",0,100,"Quando o SEU HP (do treinador) ficar abaixo deste valor, o bot cura depois do combate. 0 desliga a cura."],["healMoveSlot","Skill de cura (m)",1,100,"Número da skill de cura do Pokémon de cura: 1 = m1, 2 = m2…"],["healResetSlot","Slot de reset",0,50,"Número da skill de reset: 1 = m1, 2 = m2. 0 desliga o reset."]])s(n(k,a,i(),o,{type:"number",min:t,max:r,change:()=>{e.changed(),p()}}),l);for(const[t,r,n]of[["healPokemonName","Pokémon de cura","Pokémon que entra para curar você. Use ‹ › para percorrer a sua pokebar."],["returnPokemonName","Meu Pokémon","Opcional. Pokémon de combate que volta depois da cura."]]){const s=o("div","healer-picker"),l=`healer-${t}`,c=o("label","",r);c.htmlFor=l,s.append(c);const d=o("div","healer-picker-controls"),h=o("input");h.type="text",h.id=l,h.value=i()[t],h.placeholder="Selecione com as setas ou digite o nome",h.addEventListener("input",()=>{i()[t]=h.value,e.changed(),p()}),d.append(h),u.names[t]=h;for(const[e,o,n]of[[-1,"arrow-w","anterior"],[1,"arrow-e","próximo"]]){const s=a(d,"",()=>m(t,e),"healer-cycle");s.append(window.PkaUI.icon("arrow",o)),s.setAttribute("aria-label",`${r}: ${n}`),s.title=`Selecionar ${n} na pokebar`,u.cyclers.push(s)}s.title=n,s.append(d),g.append(s)}u.barHint=o("p","hint"),g.append(u.barHint);const P=e.getConfig().tools,f=t(d,"Pausa"),b=r(f);b.classList.add("healer-pause"),s(n(b,"Tecla de pausa",P,"pauseHotkey"),"Pausa todos os módulos; aperte de novo para continuar de onde parou. Vale com o jogo ou o menu em foco.");const v=t(h,"Estado da cura");u.badge=o("strong","healer-badge","—"),u.status=o("p","healer-state-text"),v.append(u.badge,u.status);const x=t(h,"Seu HP");u.hp=o("strong","healer-hp","—"),u.hpBar=o("progress"),u.hpBar.max=100,u.hpBar.setAttribute("aria-label","HP do player no Healer"),u.trigger=o("p","hint"),x.append(u.hp,u.hpBar,u.trigger);const H=t(h,"Pokémon em uso");u.active=o("p","healer-active"),H.append(u.active);const w=t(h,"Depois do combate"),C=o("ol","healer-flow");for(const e of["Pokémon de cura","Skill","Reset","Meu Pokémon"]){const a=o("li","",e);u.flow.push(a),C.append(a)}w.append(C,o("p","hint","O Walker espera a cura terminar. Se monstros chegarem no meio, o bot luta primeiro e cura depois.")),p()},refresh:p,hide(){u=null}}}};
+'use strict';
+
+window.PkaHealerUI = {
+  create(editor) {
+    const { n, button, section, row, input, tip } = window.PkaUI.create(editor);
+    const model = window.PkaHealerModel;
+    const config = () => editor.getConfig().healer;
+    let view = null;
+
+    function choose(field, value) {
+      if (!value) return;
+      config()[field] = value;
+      view.names[field].value = value;
+      editor.changed();
+      refresh();
+    }
+
+    function refresh() {
+      if (!view) return;
+      const session = editor.getSession();
+      const ready = model.sessionReady(session);
+      const names = model.detectedNames(session);
+      const healer = config();
+      const runtime = editor.getRuntime();
+      const automationOn = runtime.modules.includes('healer');
+      const paused = editor.isAutoPaused?.() || (runtime.paused && runtime.modules.length > 0);
+      const reviveKey = editor.getConfig().target?.autoRevive?.hotkey;
+      const needsKeys = ready && session.telemetry?.mode === 'chain' && healer.returnPokemonName?.trim()
+        && !(healer.healPokemonHotkey?.trim() && healer.returnPokemonHotkey?.trim() && reviveKey?.trim());
+      let state = ['wait', 'Aguardando o jogo', 'Entre no personagem para o Healer ligar.'];
+      if (healer.healHpPercent <= 0) state = ['off', 'Desligado', 'Defina o HP para ativar a cura.'];
+      else if (!healer.healPokemonName?.trim()) state = ['setup', 'Falta configurar', 'Escolha ou digite o Pokémon de cura.'];
+      else if (needsKeys) state = ['setup', 'Falta configurar', 'Preencha as duas teclas de troca e a tecla de Revive.'];
+      else if (paused) state = ['paused', 'Pausado', 'O Healer volta junto com o bot quando você continuar.'];
+      else if (automationOn) state = ['on', 'Ligado', runtime.phases?.healer || 'Aguardando a necessidade de cura.'];
+
+      const set = window.PkaUI.set;
+      set(view.badge.dataset, 'state', state[0]);
+      set(view.badge, 'textContent', state[1]);
+      set(view.status, 'textContent', state[2]);
+      set(view.hint, 'textContent', names.length
+        ? 'Escolha na lista ou percorra os Pokémon detectados com as setas.'
+        : 'Você pode digitar os nomes enquanto a lista estiver vazia.');
+
+      for (const [field, picker] of Object.entries(view.pickers)) {
+        const selected = String(healer[field] ?? '').trim();
+        const matching = names.find(name => name.toLowerCase() === selected.toLowerCase()) || '';
+        const signature = JSON.stringify(names);
+        if (picker.signature !== signature) {
+          const placeholder = n('option', '', 'Pokémon detectados');
+          placeholder.value = '';
+          const options = names.map(name => {
+            const option = n('option', '', name);
+            option.value = name;
+            return option;
+          });
+          picker.list.replaceChildren(placeholder, ...options);
+          picker.signature = signature;
+        }
+        set(picker.list, 'value', matching);
+        set(picker.list, 'disabled', names.length === 0);
+        for (const arrow of picker.arrows) set(arrow, 'disabled', names.length === 0);
+      }
+
+      const hp = session?.telemetry?.healthPercent ?? session?.healthPercent;
+      set(view.hp, 'textContent', ready && Number.isFinite(hp) ? `${hp}%` : '—');
+      set(view.hpBar, 'value', ready && Number.isFinite(hp) ? hp : 0);
+      const pokemon = ready ? model.activeEntry(session.telemetry) : null;
+      set(view.active, 'textContent', pokemon
+        ? pokemon.name + (Number.isFinite(pokemon.healthPercent) ? ` · ${pokemon.healthPercent}%` : '')
+        : 'Aguardando Pokémon');
+    }
+
+    function render(container) {
+      view = { names: {}, pickers: {} };
+      const workspace = n('div', 'bot-workspace healer-workspace');
+      const panel = n('section', 'bot-editor');
+      const statusPanel = n('aside', 'bot-aside healer-status');
+      workspace.append(panel, statusPanel);
+      container.append(workspace);
+
+      const fields = section(panel, 'Healer', 'Cura segura do treinador');
+      const healing = row(fields);
+      const healer = config();
+      for (const [key, label, min, max, fallback] of [
+        ['healHpPercent', 'Curar abaixo de (HP%)', 0, 100, 0],
+        ['healMoveSlot', 'Skill de cura (m)', 1, 100, 1],
+        ['healResetSlot', 'Slot de reset', 0, 50, 1],
+        ['healResolveMs', 'Espera da skill de cura (ms)', 1000, 15000, 3000],
+      ]) {
+        const control = input(healing, label, healer, key, {
+          type: 'number', min, max, change: () => { editor.changed(); refresh(); },
+        });
+        const element = control.matches('input') ? control : control.querySelector('input');
+        if (element && healer[key] == null) element.value = String(fallback);
+      }
+
+      for (const [field, label, hotkey] of [
+        ['healPokemonName', 'Pokémon de cura', 'healPokemonHotkey'],
+        ['returnPokemonName', 'Pokémon de caça', 'returnPokemonHotkey'],
+      ]) {
+        const picker = n('div', 'healer-picker');
+        const id = 'healer-' + field;
+        const caption = n('label', '', label);
+        caption.htmlFor = id;
+        const controls = n('div', 'healer-picker-controls');
+        const name = n('input');
+        name.type = 'text';
+        name.id = id;
+        name.value = String(healer[field] ?? '');
+        name.addEventListener('input', () => { healer[field] = name.value; editor.changed(); refresh(); });
+        controls.append(name);
+        view.names[field] = name;
+
+        const list = n('select');
+        list.setAttribute('aria-label', label + ' detectado');
+        list.addEventListener('change', () => choose(field, list.value));
+        const arrows = [];
+        for (const [step, icon, action] of [[-1, 'arrow-w', 'anterior'], [1, 'arrow-e', 'próximo']]) {
+          const arrow = button(controls, '', () => choose(field, model.cycleNames(model.detectedNames(editor.getSession()), name.value, step)), 'healer-cycle');
+          arrow.append(window.PkaUI.icon('arrow', icon));
+          arrow.setAttribute('aria-label', label + ' ' + action);
+          arrows.push(arrow);
+        }
+        view.pickers[field] = { list, arrows, signature: null };
+        picker.append(caption, controls, list);
+        fields.append(picker);
+        const switchField = input(row(fields), 'Tecla de troca · ' + label, healer, hotkey, { change: () => { editor.changed(); refresh(); } });
+        const element = switchField.matches('input') ? switchField : switchField.querySelector('input');
+        if (element && healer[hotkey] == null) element.value = '';
+        tip(switchField, 'No modo chain, use a tecla da action bar que invoca este Pokémon.');
+      }
+      view.hint = n('p', 'hint');
+      fields.append(view.hint);
+
+      const pause = section(panel, 'Pausa');
+      const pauseRow = row(pause);
+      pauseRow.classList.add('healer-pause');
+      tip(input(pauseRow, 'Tecla de pausa', editor.getConfig().tools, 'pauseHotkey'), 'Pausa ou retoma todos os módulos.');
+
+      const state = section(statusPanel, 'Estado da cura');
+      view.badge = n('strong', 'healer-badge', '—');
+      view.status = n('p', 'healer-state-text');
+      state.append(view.badge, view.status);
+      const hp = section(statusPanel, 'Seu HP');
+      view.hp = n('strong', 'healer-hp', '—');
+      view.hpBar = n('progress');
+      view.hpBar.max = 100;
+      view.hpBar.setAttribute('aria-label', 'HP do jogador');
+      hp.append(view.hp, view.hpBar);
+      const pokemon = section(statusPanel, 'Pokémon em uso');
+      view.active = n('p', 'healer-active');
+      pokemon.append(view.active);
+      refresh();
+    }
+
+    return { render, refresh, hide() { view = null; } };
+  },
+};

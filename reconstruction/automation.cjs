@@ -3,7 +3,7 @@
 const { ready, realPosition, runtimeMismatch, isPosition, distance, normalizeName, ignoredNames, isIgnored, activePokemon } = require('./engines/shared.cjs');
 const { createWalkerEngine } = require('./engines/walker-engine.cjs');
 const { createTargetEngine, nativeComboWaitMs } = require('./engines/target-engine.cjs');
-const { createHealerEngine } = require('./engines/healer-engine.cjs');
+const { createHealerEngine, createSafeHealerCycle } = require('./engines/healer-engine.cjs');
 const { createLureEngine, normalizeLuring } = require('./engines/lure-engine.cjs');
 const { createConsumablesEngine } = require('./engines/consumables-engine.cjs');
 const { encodeCommand } = require('./protocol.cjs');
@@ -88,6 +88,8 @@ function createAutomation(config, options = {}) {
     hoenn: { ...config.hoenn, potionHpPercent: Number(config.hoenn?.potionHpPercent) > 0 ? resumeAbove : 0 },
     healer: { ...config.healer, healHpPercent: Number(config.healer?.healHpPercent) > 0 ? resumeAbove : 0 },
   } : config, { switchBeforeHeal: true });
+  const safeHealer = createSafeHealerCycle(hunt ? {} : config);
+  let lastHealerSeq = null;
   const lure = createLureEngine(config, options);
   const consumables = createConsumablesEngine(config);
   const state = { ticks: 0, last: null, lastHotkeyAt: null, recovering: false, revive: null, reviveHandledAt: null };
@@ -122,6 +124,8 @@ function createAutomation(config, options = {}) {
 
   function blocked(reason, error) {
     target.clearTarget();
+    safeHealer.reset();
+    lastHealerSeq = null;
     state.last = { status: 'blocked', reason, emitted: [], ...(hunt ? { pauseWalker: true } : {}),
       ...(error ? { error } : {}) };
     return state.last;
@@ -137,7 +141,7 @@ function createAutomation(config, options = {}) {
 
   function reviveStep(telemetry, output, now) {
     const revive = config.target?.autoRevive;
-    if (!enabled('target') || revive?.enabled !== true || typeof revive.hotkey !== 'string' || !revive.hotkey.trim()) {
+    if ((!enabled('target') && !safeHealer.clearing) || revive?.enabled !== true || typeof revive.hotkey !== 'string' || !revive.hotkey.trim()) {
       state.revive = null;
       return null;
     }
@@ -167,7 +171,7 @@ function createAutomation(config, options = {}) {
     const finish = () => {
       state.revive = null;
       state.reviveHandledAt = completedAt;
-      target.finishCombo(telemetry);
+      target.finishCombo(telemetry, { forceClear: safeHealer.clearing });
     };
 
     if (pending.sentAt === null) {
@@ -303,14 +307,45 @@ function createAutomation(config, options = {}) {
       return result;
     } };
     state.ticks += 1;
+    const safeHealingEnabled = enabled('healer') && safeHealer.enabled(true);
+    if (safeHealingEnabled) {
+      const seq = telemetry.seq ?? telemetry.tick;
+      const fresh = !Number.isInteger(seq) || lastHealerSeq === null || seq > lastHealerSeq;
+      if (fresh) lastHealerSeq = Number.isInteger(seq) ? seq : null;
+      const count = telemetry.creaturesAvailable !== false && Array.isArray(telemetry.creatures)
+        ? target.inspect(telemetry, { forceClear: true }).length : null;
+      const progress = hotkeysBlocked || (Number.isInteger(seq) && seq < lastHealerSeq) ? null
+        : safeHealer.step(telemetry, now, { seq, fresh, count, canSwitchByName: true,
+            canStart: !state.revive && now >= target.skillLockUntil() });
+      if (progress && progress.phase !== 'healer-clearing') {
+        const command = progress.command;
+        if (command) output.command(command.name, command.parameter, { healerStage: progress.phase });
+        walker.notifySkipped();
+        state.last = { status: 'heal', reason: progress.phase, healerPhase: progress.phase,
+          emitted: command ? [[command.name, command.parameter]] : [], blocked: [] };
+        return state.last;
+      }
+      if (hotkeysBlocked && safeHealer.switching) {
+        walker.notifySkipped();
+        return (state.last = { status: 'heal', reason: safeHealer.phase, emitted: [], blocked: [] });
+      }
+      if (safeHealer.clearing && !state.revive && now < target.skillLockUntil()) {
+        walker.notifySkipped();
+        return (state.last = { status: 'healer-clearing', reason: 'await-skill-lock', emitted: [], blocked: [] });
+      }
+    } else if (safeHealer.phase !== 'idle') {
+      safeHealer.reset();
+      lastHealerSeq = null;
+    }
     /* Sem lista de criaturas o combate fica cego: nao da' para escolher alvo,
      * entao o walker assume e `detected` e' `null` (desconhecido), nunca 0 —
      * zero significaria "olhei e nao havia nenhuma". */
     if (telemetry.creaturesAvailable === false) {
       target.clearTarget();
-      const walk = enabled('walker') ? walker.step({ ...telemetry, creatures: [], wildCount: null }, output, now)
+      const walk = enabled('walker') && !safeHealer.clearing
+        ? walker.step({ ...telemetry, creatures: [], wildCount: null }, output, now)
         : { action: 'disabled', emitted: [] };
-      state.last = { status: enabled('walker') ? 'walking' : 'idle', walk, emitted: walk.emitted,
+      state.last = { status: safeHealer.clearing ? 'healer-clearing' : enabled('walker') ? 'walking' : 'idle', walk, emitted: walk.emitted,
         blocked: [], detected: null, creaturesAvailable: false, reason: 'creatures-unavailable' };
       return state.last;
     }
@@ -330,15 +365,17 @@ function createAutomation(config, options = {}) {
       state.last = pendingRevive;
       return state.last;
     }
-    const heal = hotkeysBlocked || !enabled('healer') ? { emitted: [], blocked: [] } : healer.step(telemetry, output, now);
-    if (heal.emitted.length || heal.waiting || (enabled('healer') && healer.state.healing)) {
+    const heal = hotkeysBlocked || !enabled('healer') || safeHealingEnabled ? { emitted: [], blocked: [] } : healer.step(telemetry, output, now);
+    if (heal.emitted.length || heal.waiting || (!safeHealingEnabled && enabled('healer') && healer.state.healing)) {
       state.last = { status: 'heal', reason: null, emitted: heal.emitted, blocked: heal.blocked };
       return state.last;
     }
-    const capture = beforeActions?.(telemetry, target.inspect(telemetry).length > 0);
+    const capture = !safeHealer.clearing && beforeActions?.(telemetry, target.inspect(telemetry).length > 0);
     if (capture) { state.last = capture; return capture; }
-    if (!enabled('target')) target.clearTarget();
-    const fight = !enabled('target') ? { action: 'idle', emitted: [] } : target.step(telemetry, output, now, {
+    const canFight = enabled('target') || safeHealer.clearing;
+    if (!canFight) target.clearTarget();
+    const fight = !canFight ? { action: 'idle', emitted: [] } : target.step(telemetry, output, now, {
+      forceClear: safeHealer.clearing,
       luring: lureActive, hotkeysBlocked,
     });
     const revive = reviveStep(telemetry, output, now);
@@ -346,10 +383,11 @@ function createAutomation(config, options = {}) {
       state.last = { ...revive, fight, emitted: [...fight.emitted, ...revive.emitted] };
       return state.last;
     }
-    if (fight.reason === 'combo-done') target.finishCombo(telemetry);
+    if (fight.reason === 'combo-done') target.finishCombo(telemetry, { forceClear: safeHealer.clearing });
     let walk = { action: 'skipped', emitted: [] };
     let lureResult = { allowMovement: true, state: 'off', emitted: [] };
-    if (fight.action === 'idle' || fight.action === 'luring') {
+    if (safeHealer.clearing) walker.notifySkipped();
+    else if (fight.action === 'idle' || fight.action === 'luring') {
       if (enabled('target')) lureResult = lure.step(telemetry, output, now);
       if (!enabled('walker')) walk = { action: 'disabled', emitted: [] };
       else if (lureResult.allowMovement) walk = walker.step(telemetry, output, now);
@@ -359,7 +397,7 @@ function createAutomation(config, options = {}) {
       }
     }
     state.last = {
-      status: fight.action === 'idle' && !enabled('walker') ? 'idle'
+      status: safeHealer.clearing ? 'healer-clearing' : fight.action === 'idle' && !enabled('walker') ? 'idle'
         : fight.action === 'luring' ? (lureResult.allowMovement ? 'luring' : 'lure-hold') : fight.action === 'idle' ? (lureResult.allowMovement ? 'walking' : 'lure-hold') : 'combat',
       fight, walk, lure: { state: lureResult.state, allowMovement: lureResult.allowMovement, range: lureResult.range ?? null },
       emitted: [...heal.emitted, ...fight.emitted, ...(lureResult.emitted || []), ...(walk.emitted || [])],
@@ -372,6 +410,9 @@ function createAutomation(config, options = {}) {
   return {
     tick,
     recordAttackDelivery: target.recordAttackDelivery,
+    recordHealerDispatch: safeHealer.recordDispatch,
+    rejectHealerCommand: safeHealer.reject,
+    interruptHealer() { safeHealer.reset(); lastHealerSeq = null; },
     recordDispatch(name, parameter, timestamp) {
       if (name === 'hotkey') {
         state.lastHotkeyAt = timestamp;
@@ -382,7 +423,7 @@ function createAutomation(config, options = {}) {
       target.recordDispatch(name, parameter, timestamp);
     },
     reset() {
-      walker.reset(); target.reset(); healer.reset(); lure.reset(); consumables.reset();
+      walker.reset(); target.reset(); healer.reset(); safeHealer.reset(); lastHealerSeq = null; lure.reset(); consumables.reset();
       state.ticks = 0; state.last = null; state.lastHotkeyAt = null; state.recovering = false; state.revive = null; state.reviveHandledAt = null;
     },
     walker,

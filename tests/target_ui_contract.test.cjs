@@ -17,6 +17,14 @@ test('native AutoCombo UI displays its hotkey only in native mode', () => {
   assert.match(published, /target\.combo\.leaveShinyEnabled/u);
   assert.match(published, /target\.combo\.leaveShinyCount/u);
   assert.doesNotMatch(published, /"Deixar Shiny para trás"/u);
+  /* Trava do Dig (skill de 2 tempos) DEVE estar na UI da aba Combate. E' campo
+   * de EXTENSAO (como nativeHotkey/autocomboBootstrap): renderizado em target.js
+   * e validado em settings.cjs, nao no schema combo legado. */
+  assert.match(published, /skillLockMoves/u);
+  assert.match(published, /skillLockMs/u);
+  const fields = require('../reconstruction/app/ui/schema.js').tabs.find(tab => tab.key === 'target').fields
+    .find(field => field.key === 'combo').fields;
+  assert.equal(fields.some(field => ['skillLockMoves', 'skillLockMs'].includes(field.key)), false);
 });
 
 test('native AutoCombo persists a configured hotkey and accepts older profiles', () => {

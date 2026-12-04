@@ -446,26 +446,34 @@ function createTargetEngine(config, options = {}) {
     };
   }
 
-  function wilds(telemetry) {
+  function wilds(telemetry, includeIgnored = false) {
     const ownId = telemetry?.ownPokemon?.id;
     return (Array.isArray(telemetry?.creatures) ? telemetry.creatures : [])
-      .filter(creature => creature && creature.canAttack === true
+      .filter(creature => creature && (creature.canAttack === true
+        || (includeIgnored && (creature.type === 1 || creature.creatureType === 1)))
         && Number.isInteger(creature.id) && creature.id > 0 && creature.id <= 0xffffffff
         && creature.creatureType !== 3 && creature.isOwnPokemon !== true && creature.ownPokemon !== true
         && (creature.type === undefined || creature.type === 1)
         && (creature.name == null || typeof creature.name === 'string')
         && creature.creatureType !== 0 && creature.is_player !== true
         && (ownId === undefined || creature.id !== ownId))
-      .filter(creature => !shouldIgnore(creature.name));
+      .filter(creature => includeIgnored || !shouldIgnore(creature.name));
+  }
+
+  function nearbyThreats(telemetry) {
+    const position = telemetry.position;
+    if (!position) return [];
+    return wilds(telemetry, true).filter(creature => creature.pos?.z === position.z && creature.healthPercent !== 0
+      && Math.abs(creature.pos.x - position.x) <= 7 && Math.abs(creature.pos.y - position.y) <= 5);
   }
 
   function candidates(telemetry, player, settings) {
     return engine.filterCandidates(player, wilds(telemetry), settings);
   }
 
-  function finishCombo(telemetry) {
-    const remaining = candidates(telemetry, telemetry.position, engineConfig());
-    const { count: finishCount, ignoreShiny } = effectiveFinishThreshold(combo);
+  function finishCombo(telemetry, { forceClear = false } = {}) {
+    const remaining = forceClear ? nearbyThreats(telemetry) : candidates(telemetry, telemetry.position, engineConfig());
+    const { count: finishCount, ignoreShiny } = forceClear ? { count: 0 } : effectiveFinishThreshold(combo);
     if (remaining.length <= finishCount && (ignoreShiny || !remaining.some(isShiny))) {
       clearTarget();
       state.finishing = new Set(remaining.map(creature => creature.id));
@@ -699,18 +707,20 @@ function createTargetEngine(config, options = {}) {
     const settings = engineConfig();
     const rules = matchingRules(settings.monsters, settings.maxDistance);
     const origin = referencePoint(telemetry, player);
-    const all = wilds(telemetry);
-    const inRange = all.filter(creature => {
+    const forceClear = context.forceClear === true;
+    const all = forceClear ? nearbyThreats(telemetry) : wilds(telemetry);
+    const inRange = forceClear ? all.filter(creature => creature.canAttack === true) : all.filter(creature => {
       const rule = findMatchingRule(creature.name, rules);
       return Boolean(rule) && chebyshev(origin, creature.pos) <= rule.range;
     });
     // O alcance por regra ja foi aplicado acima (a partir do `origin`/pet); a
     // selecao nao deve filtrar de novo pelo TREINADOR, senao selvagens colados
     // no Pokemon mas longe do treinador somem do pool. Usa `origin`.
-    const pool = inRange.length
+    const pool = forceClear ? inRange : inRange.length
       ? engine.filterCandidates(origin, inRange, { ...settings, maxDistance: Number.MAX_SAFE_INTEGER })
       : [];
-    if (state.finishing) {
+    if (forceClear) state.finishing = null;
+    else if (state.finishing) {
       if (pool.length && pool.every(creature => state.finishing.has(creature.id))) {
         return { action: 'idle', emitted: [], reason: 'finish-remaining' };
       }
@@ -739,7 +749,7 @@ function createTargetEngine(config, options = {}) {
     const minCountSatisfied = checkMinCountMet(pool, rules, minWilds);
     const hasExplicitMinCount = rules.some(r => Number.isInteger(r?.minCount) && r.minCount > 1);
     const lureReady = (perfectLure || !hasExplicitMinCount) && minWilds > 0 && detected >= minWilds;
-    const inCombat = context.inCombat === true;
+    const inCombat = forceClear || context.inCombat === true;
 
     if (!inCombat && !isHpEmergency && !isPerfectHpEmergency && !isShinyPriority && !minCountSatisfied && !lureReady) {
       clearTarget();
@@ -756,7 +766,8 @@ function createTargetEngine(config, options = {}) {
     const preferRange = perfectingLureEnabled
       ? (Number.isInteger(combo.perfectingLureRange) && combo.perfectingLureRange >= 1 ? combo.perfectingLureRange : 1)
       : 0;
-    const creature = choose(player, available.length ? available : pool, settings, telemetry?.ownPokemon?.pos,
+    const selection = forceClear ? { ...settings, monsters: ['*'], maxDistance: Number.MAX_SAFE_INTEGER } : settings;
+    const creature = choose(player, available.length ? available : pool, selection, telemetry?.ownPokemon?.pos,
       { frameCommands: context.frameCommands === true, preferRange });
     if (!creature) {
       clearTarget();
@@ -883,7 +894,7 @@ function createTargetEngine(config, options = {}) {
       }
     }
 
-    if (comboEnabled && !lowHpOnly && perfectingLureEnabled && state.comboIndex === 0) {
+    if (!forceClear && comboEnabled && !lowHpOnly && perfectingLureEnabled && state.comboIndex === 0) {
       const center = telemetry?.ownPokemon?.pos || telemetry?.position;
       const range = Number.isInteger(combo.perfectingLureRange) && combo.perfectingLureRange >= 1
         ? combo.perfectingLureRange : 1;
@@ -944,7 +955,7 @@ function createTargetEngine(config, options = {}) {
       }
     }
 
-    const allowAttack = !(comboEnabled && combo.targetCreaturesEnabled === false);
+    const allowAttack = forceClear || !(comboEnabled && combo.targetCreaturesEnabled === false);
     /* POKESTOP — "o Pokemon permanece parado no lugar com a hotkey de PokeStop".
      *
      * Quando o Best Tile ja' resolveu (ou o Best Tile esta' desligado) e o
@@ -1170,8 +1181,9 @@ function createTargetEngine(config, options = {}) {
     /* Fim da janela de resolucao (Dig). 0/ausente = sem trava. Consumido pelo
      * frame-automation para nao disparar Revive/troca durante a skill. */
     skillLockUntil() { return state.skillLockUntil; },
-    inspect(telemetry) {
+    inspect(telemetry, { forceClear = false } = {}) {
       if (telemetry.creaturesAvailable === false) return [];
+      if (forceClear) return nearbyThreats(telemetry);
       const player = { ...telemetry.position, name: telemetry.playerName };
       /* Alcance e Min Count contam a partir do POKEMON (referencePoint), igual ao
        * `tick`. Usar o treinador aqui fazia `wildCount` zerar quando os selvagens

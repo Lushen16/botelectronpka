@@ -862,6 +862,7 @@ test('healer safety blocks healMove while pokemon is switching', () => {
   assert.deepEqual(recorder3.events.map(e => [e.name, e.parameter]), [['talk', 'm1']]);
 });
 
+
 test('combo perfect lure holds combo when monster is outside 3x3 of own pokemon', () => {
   const engine = createTargetEngine(config({ target: { combo: { enabled: true, sequenceText: 'm1', perfectingLureEnabled: true, perfectingLureRange: 1, perfectingLureHpPercent: 30 } } }));
   const recorder = createRecorder();

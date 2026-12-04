@@ -179,8 +179,25 @@ async function runAudit(window, togglePause) {
     const healMoveSlot = 5;
     const healConfigured = await setLabelNumber('Skill de cura (m)', healMoveSlot);
     const resetConfigured = await setLabelNumber('Slot de reset', 0);
-    await setIdValue('healer-healPokemonName', 'Blastoise');
-    await setIdValue('healer-returnPokemonName', 'Charizard');
+    const healerPicker = await evaluate(`(() => {
+      const settings = document.querySelector('#settings');
+      return {
+        options: [...settings.querySelectorAll('.healer-picker select')]
+          .map(select => [...select.options].filter(option => option.value).map(option => option.value)),
+        undefinedInputs: [...settings.querySelectorAll('input')].filter(input => input.value === 'undefined').length
+      };
+    })()`);
+    const appliedPicker = await evaluate(`(() => {
+      const selects = [...document.querySelectorAll('#settings .healer-picker select')];
+      return ['Blastoise', 'Charizard'].every((name, index) => {
+        const select = selects[index];
+        if (!select || select.disabled || ![...select.options].some(option => option.value === name)) return false;
+        select.value = name;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        const field = index === 0 ? 'healer-healPokemonName' : 'healer-returnPokemonName';
+        return document.getElementById(field)?.value === name;
+      });
+    })()`);
     await sleep(1200); // autosave settles
     await simulate({ health: 40 });
     await clickTab('healer');
@@ -196,8 +213,12 @@ async function runAudit(window, togglePause) {
       }
     }
     const pokemonDetected = await waitFor('document.querySelector(".healer-active")?.textContent.startsWith("Blastoise")');
-    record('healer.healCommand', healConfigured && resetConfigured && pokemonDetected && isExpectedHealCommand(healCast, healMoveSlot),
-      { healReady, healConfigured, resetConfigured, pokemonDetected, expectedCommand: 'm' + healMoveSlot, healCast });
+    const pickerReady = healerPicker.options.length === 2 && healerPicker.options.every(names =>
+      names.includes('Blastoise') && names.includes('Charizard'));
+    record('healer.healCommand', healConfigured && resetConfigured && pokemonDetected && pickerReady && appliedPicker
+      && healerPicker.undefinedInputs === 0 && isExpectedHealCommand(healCast, healMoveSlot),
+    { healReady, healConfigured, resetConfigured, pokemonDetected, healerPicker, appliedPicker,
+      expectedCommand: 'm' + healMoveSlot, healCast });
 
     // 7. Switch confirmation: switch out, healer switches back, client confirms it.
     await simulate({ health: 100, activeSlot: 1 });

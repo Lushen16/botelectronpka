@@ -409,6 +409,7 @@ button.recording { background: #a31224; border-color: #e62b3e; color: #fff; }
 .healer-picker > label { margin-bottom: 3px; font-size: 10px; color: var(--muted); }
 .healer-picker-controls { display: flex; align-items: center; gap: 4px; }
 .healer-picker-controls input { flex: 1; margin: 0; }
+.healer-picker > select { width: 100%; margin-top: 4px; }
 .healer-cycle { flex: none; width: 26px; min-height: 26px; padding: 1px; border-radius: 8px; font-size: 17px; border-color: transparent; }
 .healer-pause { max-width: 120px; }
 .healer-hp { display: block; font-size: 20px; margin: 5px 0; }

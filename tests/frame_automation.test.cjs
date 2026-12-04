@@ -1401,3 +1401,99 @@ test('order follow: dedup por seq reduz spam — nao mais 9-10 cliques por amost
   const fresh = engine.tick(snapshot(2, petAt(9)), 5000, ctx);
   assert.ok(fresh.orders.some(o => o.name === 'order'), 'nova amostra libera o reenvio');
 });
+
+
+/* ============================================================================
+ * EMERGENCY REVIVE — summon morre/some durante a hunt. Reaproveita o canal
+ * do autoRevive (hotkey), com guarda contra Dig e off-screen transitorio
+ * (seq 166: summon sumiu 1 amostra porque o player andou ~10 tiles) e
+ * disjuntor de 3 tentativas.
+ * ========================================================================== */
+const emPet = (x, hp = 80) => ({ id: 8, hp, type: 3, ownPokemon: true, name: 'Diglett', healthPercent: hp, pos: pos(x) });
+const emSnap = (seq, creatures, over = {}) => ({ online: true, telemetry: {
+  seq, player: { id: 9, name: 'D', pos: pos(10) }, healthPercent: 100, creaturesAvailable: true, creatures, ...over } });
+const emergencyPots = r => r.orders.filter(o => o.name === 'potion' && o.parameter === 'F').length;
+function emEngine(over = {}) {
+  return createFrameAutomation({ target: { monsters: [], maxDistance: 15,
+    autoRevive: { enabled: true, hotkey: 'F', interval: 1500, waitForPokemon: false, ...over } },
+    walker: { waypoints: [{ action: 'walk', pos: pos(90) }] } });
+}
+
+test('emergency revive (a): summon com HP <= 0 dispara Revive e retoma quando volta', () => {
+  const e = emEngine();
+  const r0 = e.tick(emSnap(1, [emPet(10, 0)]), 0, { walkerActive: true });
+  assert.equal(r0.phase, 'emergency-revive');
+  assert.equal(emergencyPots(r0), 1, 'um Revive pelo canal do autoRevive');
+  const r1 = e.tick(emSnap(2, [emPet(10, 80)]), 5000, { walkerActive: true });
+  assert.notEqual(r1.phase, 'emergency-revive', 'summon voltou: nao revive mais');
+});
+
+test('emergency revive (b): ownPos null durante a trava do Dig NAO dispara', () => {
+  const e = createFrameAutomation({ target: { monsters: ['*'], maxDistance: 15,
+    combo: { enabled: true, useNativeSequence: true, nativeHotkey: '', stepDelay: 0, skillLockMoves: 'm5', skillLockMs: 8000 },
+    autoRevive: { enabled: true, hotkey: 'F', interval: 1500, waitForPokemon: false } },
+    walker: { waypoints: [{ action: 'walk', pos: pos(90) }] } });
+  // amostra 1 arma a trava (m5) via combo nativo
+  e.tick(emSnap(1, [emPet(10), { id: 1, hp: 100, type: 1, name: 'W', healthPercent: 100, canAttack: true, pos: pos(11) }]), 0, { walkerActive: true });
+  const lock = e.skillLockUntil ? e.skillLockUntil() : 0;
+  // durante a trava, pet some: nao pode disparar emergency-revive
+  const r = e.tick(emSnap(2, [{ id: 1, hp: 100, type: 1, name: 'W', healthPercent: 100, canAttack: true, pos: pos(11) }]), Math.min(2000, Math.max(0, lock - 1000)), { walkerActive: true });
+  assert.notEqual(r.phase, 'emergency-revive', 'nao revive durante a janela do Dig');
+  assert.equal(emergencyPots(r), 0);
+});
+
+test('emergency revive (d): sumico off-screen 1 amostra andando rapido NAO dispara; 2a sim', () => {
+  const e = emEngine();
+  e.tick(emSnap(1, [emPet(10)]), 0, { walkerActive: true }); // near, parado
+  // amostra 2: pet some e o player andou ~30 tiles (off-screen transitorio)
+  const r2 = e.tick(emSnap(2, [], { player: { id: 9, name: 'D', pos: pos(40) } }), 5000, { walkerActive: true });
+  assert.equal(emergencyPots(r2), 0, '1a amostra rapida: nao reviver (era so off-screen)');
+  // amostra 3: continua sem summon (seq distinto) -> dispara
+  const r3 = e.tick(emSnap(3, [], { player: { id: 9, name: 'D', pos: pos(60) } }), 10000, { walkerActive: true });
+  assert.equal(r3.phase, 'emergency-revive');
+  assert.equal(emergencyPots(r3), 1, '2a amostra consecutiva sem summon: revive');
+});
+
+test('emergency revive (c): nao duplica Revive durante ciclo revive/await-post-revive do combo', () => {
+  /* Combo termina -> autoRevive arma `revive` (revive-delay); o summon some nesse
+   * meio. O emergency NAO pode disparar um segundo Revive por cima do ciclo. */
+  const e = createFrameAutomation({ target: { monsters: ['*'], maxDistance: 15,
+    combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c', lureDelay: 0, stepDelay: 0 },
+    autoRevive: { enabled: true, hotkey: 'F', interval: 1500, waitForPokemon: false } },
+    walker: { waypoints: [{ action: 'walk', pos: pos(90) }] } });
+  const wild = { id: 1, hp: 100, type: 1, name: 'W', healthPercent: 100, canAttack: true, pos: pos(11) };
+  // amostra 1: combo dispara e arma o ciclo de revive
+  e.tick(emSnap(1, [emPet(10), wild]), 0, { walkerActive: true });
+  // durante revive-delay (summon some) -> nao dispara emergency (phase de revive, sem 2o potion)
+  const r = e.tick(emSnap(2, [wild]), 500, { walkerActive: true });
+  assert.notEqual(r.phase, 'emergency-revive', 'nao duplica durante o ciclo de revive do combo');
+});
+
+test('emergency revive (e): disjuntor para apos 3 tentativas e reseta quando volta', () => {
+  const e = emEngine();
+  e.tick(emSnap(1, [emPet(10)]), 0, { walkerActive: true });
+  let fired = 0;
+  for (const [seq, at] of [[2, 5000], [3, 10000], [4, 15000]]) {
+    fired += emergencyPots(e.tick(emSnap(seq, []), at, { walkerActive: true }));
+  }
+  assert.equal(fired, 3, '3 tentativas');
+  const ex = e.tick(emSnap(5, []), 20000, { walkerActive: true });
+  assert.equal(ex.phase, 'emergency-revive-exhausted');
+  assert.equal(emergencyPots(ex), 0, 'disjuntor: para de disparar');
+  // summon volta -> reseta; some de novo -> pode reviver outra vez
+  e.tick(emSnap(6, [emPet(10)]), 25000, { walkerActive: true });
+  const again = e.tick(emSnap(7, []), 30000, { walkerActive: true });
+  assert.equal(again.phase, 'emergency-revive', 'reset apos o Pokemon voltar');
+});
+
+test('emergency revive (f): autoRevive desligado nunca dispara', () => {
+  const e = createFrameAutomation({ target: { monsters: [], maxDistance: 15,
+    autoRevive: { enabled: false, hotkey: 'F' } },
+    walker: { waypoints: [{ action: 'walk', pos: pos(90) }] } });
+  e.tick(emSnap(1, [emPet(10)]), 0, { walkerActive: true });
+  for (const [seq, at] of [[2, 5000], [3, 10000]]) {
+    const r = e.tick(emSnap(seq, []), at, { walkerActive: true });
+    assert.equal(emergencyPots(r), 0, 'sem autoRevive nao revive');
+    assert.notEqual(r.phase, 'emergency-revive');
+  }
+});

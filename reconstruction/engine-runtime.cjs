@@ -243,9 +243,16 @@ class EngineRuntime extends EventEmitter {
         }
       }
       if (this.modules.includes('healer')) {
-        phases.healer = (st === 'healing' || fstate.healer?.waiting)
-          ? 'Healer: curando Pokémon'
-          : 'Healer: aguardando necessidade de cura';
+        phases.healer = ({
+          'healer-clearing': 'Limpando as ameaças para curar',
+          'swap-to-healer': 'Trocando para o Pokémon de cura',
+          'cast-heal': 'Usando a skill de cura',
+          'revive-healer': 'Recuperando o Pokémon de cura',
+          'swap-to-hunter': 'Voltando ao Pokémon de caça',
+          'revive-hunter': 'Recuperando o Pokémon de caça',
+          'recover-hunter': 'Recuperando a formação de caça',
+        })[this.last?.healerPhase] || (st === 'healing' || st === 'healer'
+          ? 'Healer: curando o treinador' : 'Healer: aguardando necessidade de cura');
       }
     }
     return { modules: [...this.modules], pausedModules: this.paused ? [...this.modules] : [], pid: this.pid, paused: this.paused, phase,
@@ -565,6 +572,7 @@ class EngineRuntime extends EventEmitter {
       this.automation?.walker?.notifySkipped();
       this.frameAutomation.interrupt?.();
     }
+    this.automation?.interruptHealer?.();
     this.paused = true;
     this.epoch++;
     this.stopTimer();
@@ -752,6 +760,7 @@ class EngineRuntime extends EventEmitter {
     const walkerCardinalMs = Number(walkerDiag?.timing?.cardinalStepMs) || null;
     const frameContext = {
       walkerActive,
+      canSwitchPokemon: this.adapter.supportedCommands.includes('switchPokemon'),
       projectedPos: walkerDiag ? walkerDiag.projectedPosition : null,
       corridorAhead: walkerActive && typeof walker.peekAheadTiles === 'function' ? walker.peekAheadTiles(3) : [],
     };
@@ -895,6 +904,7 @@ class EngineRuntime extends EventEmitter {
         if (commandName === 'order') continue;
         const msg = 'Comando sem suporte: ' + order.name;
         if (isChainWalk) walker.settleChainStep(false, { error: msg });
+        if (order.extra?.healerStage) this.frameAutomation.rejectHealerCommand();
         faults.push({ name: order.name, error: msg });
         continue;
       }
@@ -902,6 +912,11 @@ class EngineRuntime extends EventEmitter {
         const adapter = this.adapter;
         const canDispatch = () => {
           if (this.paused || epoch !== this.epoch || this.adapter !== adapter) return false;
+          if (order.extra?.healerStage) {
+            const current = adapter.getSnapshot();
+            return Boolean(current?.online && !current.stale && !current.error
+              && current.telemetry?.seq === telemetry.seq);
+          }
           if (!isChainWalk) return true;
           const current = adapter.getSnapshot();
           return walker.canSendChainStep(this.now()) && !!current && chainFrameReady(current) && current.telemetry.seq === telemetry.seq;
@@ -915,17 +930,24 @@ class EngineRuntime extends EventEmitter {
             superseded = true;
             decision.walk = { action: 'hold', emitted: [], reason: 'superseded-walk' };
           }
+          if (order.extra?.healerStage && epoch === this.epoch) this.frameAutomation.rejectHealerCommand();
           continue;
         }
         if (isChainWalk) walker.settleChainStep(isPositiveAck(ack), ack);
-        if (isPositiveAck(ack) && (decision.phase === 'combo' || decision.phase === 'skill')
+        const combatPhase = decision.combatPhase ?? decision.phase;
+        if (isPositiveAck(ack) && (combatPhase === 'combo' || combatPhase === 'skill')
             && (order.name === 'potion' || order.name === 'talk')) {
           this.frameAutomation?.recordComboDispatched?.(this.now(), order.name, order.parameter);
+        }
+        if (order.extra?.healerStage && epoch === this.epoch) {
+          if (isPositiveAck(ack)) this.frameAutomation.recordHealerDispatch(order.extra.healerStage, this.now());
+          else this.frameAutomation.rejectHealerCommand();
         }
         if (!isPositiveAck(ack) && ack?.transient !== true && !(commandName === 'order' && ack?.unsupported === true)) {
           faults.push({ name: order.name, error: ack?.error || 'Comando sem ACK positivo' });
         }
       } catch (error) {
+        if (order.extra?.healerStage && epoch === this.epoch) this.frameAutomation.rejectHealerCommand();
         if (isChainWalk) {
           walker.settleChainStep(false, {
             error: error.message,
@@ -938,7 +960,8 @@ class EngineRuntime extends EventEmitter {
         faults.push({ name: order.name, error: error.message });
       }
     }
-    const result = { status: decision.phase, emitted: superseded ? [] : orders.map(o => [o.name, o.parameter]),
+    const result = { status: decision.phase, reason: decision.reason, healerPhase: decision.healerPhase,
+      emitted: superseded ? [] : orders.map(o => [o.name, o.parameter]),
       allowMovement: decision.allowMovement, monitor: decision.monitor, targetId: decision.targetId,
       effectVerified: decision.effectVerified, wildCount: decision.wildCount,
       creaturesAvailable: decision.creaturesAvailable, pokemonFollow: decision.pokemonFollow || null,
@@ -997,7 +1020,7 @@ class EngineRuntime extends EventEmitter {
         if (!this.adapter.supportedCommands.includes(event.name)) throw Error('Comando sem suporte: ' + event.name);
         encodeCommand(1, event.name, event.parameter, event.extra);
       }
-      if ((this.moving && ['blocked', 'combat', 'heal', 'revive', 'capture'].includes(result.status))
+      if ((this.moving && ['blocked', 'combat', 'heal', 'healer-clearing', 'revive', 'capture'].includes(result.status))
           || (this.engaged && result.status !== 'combat')) {
         if (await this.bounded(() => this.adapter.pauseWalker(true, { pid: this.pid }), 'stop') !== true) {
           throw Error('Walker sem confirmacao de parada.');
@@ -1027,7 +1050,10 @@ class EngineRuntime extends EventEmitter {
         this.automation.recordDispatch(event.name, event.parameter, this.now());
         const ack = await this.bounded(() => adapter.command(event.name, event.parameter,
           { pid: this.pid, extra: event.extra }), event.name);
-        if (!isPositiveAck(ack)) throw Error('Comando sem ACK positivo: ' + event.name);
+        if (event.extra?.healerStage && epoch === this.epoch) {
+          if (isPositiveAck(ack)) this.automation.recordHealerDispatch(event.extra.healerStage, this.now());
+          else this.automation.rejectHealerCommand();
+        } else if (!isPositiveAck(ack)) throw Error('Comando sem ACK positivo: ' + event.name);
         if (event.name === 'attack' && epoch === this.epoch) {
           this.automation.recordAttackDelivery(event.parameter, current.telemetry, this.now());
         }

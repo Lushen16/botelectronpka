@@ -145,6 +145,25 @@ function validateConfig(config) {
       Object.hasOwn(entrada, campo.key) && !Object.hasOwn(result[grupo], campo.key));
     Object.assign(result[grupo], validateFields(campos, entrada, grupo));
   }
+  const healer = candidate.healer;
+  for (const key of ['healPokemonHotkey', 'returnPokemonHotkey']) {
+    if (healer[key] === undefined) continue;
+    const value = healer[key];
+    if (typeof value !== 'string' || Buffer.byteLength(value.trim(), 'utf8') > 40
+        || !/^(?:(?:(?:ctrl|alt|shift)\s*\+\s*)*(?:[a-z0-9]|f(?:[1-9]|1[0-2])))?$/iu.test(value.trim())) {
+      throw Error('Healer.' + key + ': hotkey de troca inválida.');
+    }
+    result.healer[key] = value.trim();
+  }
+  if (result.healer.healPokemonHotkey && result.healer.returnPokemonHotkey
+      && result.healer.healPokemonHotkey.replace(/\s/gu, '').toLowerCase()
+        === result.healer.returnPokemonHotkey.replace(/\s/gu, '').toLowerCase()) {
+    throw Error('Configure hotkeys de troca diferentes para o Healer.');
+  }
+  if (healer.healResolveMs !== undefined) {
+    Object.assign(result.healer, validateFields([{ key: 'healResolveMs', type: 'number', min: 1000, max: 15000 }],
+      healer, 'Healer'));
+  }
   /* Coleira (leash): campos NOVOS do editor, sem equivalente no schema legado
    * (para nao divergir dos vetores do fornecedor). Copia/valida SO' quando o
    * perfil os traz; ausentes ficam de fora (o runtime aplica default 6/4 via

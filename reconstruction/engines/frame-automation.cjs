@@ -1,7 +1,7 @@
 'use strict';
 
 const { createTargetEngine, isShiny, effectiveFinishThreshold } = require('./target-engine.cjs');
-const { createHealerEngine } = require('./healer-engine.cjs');
+const { createHealerEngine, createSafeHealerCycle } = require('./healer-engine.cjs');
 const { createFrameCapture } = require('./capture-engine.cjs');
 const { createAlertsEngine } = require('./alerts-engine.cjs');
 const { normalizeLuring, pickLureOrderTile, HOLD_TIMEOUT_MS, RELEASE_MS } = require('./lure-engine.cjs');
@@ -32,8 +32,11 @@ function perception(raw) {
 function createFrameAutomation(config = {}, modulos, options = {}) {
   const somenteWalker = modulos?.length === 1 && modulos[0] === 'walker';
   const combateAtivo = !modulos || modulos.includes('target');
+  const healerActive = !modulos || modulos.includes('healer');
   const target = createTargetEngine(config, { mapProvider: options.mapProvider });
-  const healer = createHealerEngine({ ...config, hoenn: { ...config.hoenn, potionHpPercent: 0 } }, { switchBeforeHeal: true });
+  const healer = createHealerEngine({ ...config, healer: healerActive ? config.healer : {},
+    hoenn: { ...config.hoenn, potionHpPercent: 0 } }, { switchBeforeHeal: true });
+  const safeHealer = createSafeHealerCycle(healerActive ? config : {});
   const capture = createFrameCapture(config);
   const alerts = createAlertsEngine(config);
   const hoenn = config.hoenn ?? {}, settings = config.target ?? {};
@@ -47,6 +50,25 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
   let autocomboNextAt = 0;
   let availability, missingFrames = 0, missingSeq = null;
   let postReviveSeq = null, postBestTileSeq = null;
+  /* EMERGENCY REVIVE (summon morreu durante a hunt). Estado:
+   *   - emergencyAttempts: disparos de Revive ja feitos sem o summon voltar;
+   *   - emergencySentSeq: ultimo `seq` em que disparamos (no maximo 1/amostra);
+   *   - emergencyNullStreak: amostras consecutivas (seq distintos) sem summon;
+   *   - emergencyLastNear: o summon estava perto (<= EMERGENCY_NEAR_SQM) na
+   *     amostra anterior -> dispensa a 2a amostra no fallback por ausencia.
+   * Disjuntor: EMERGENCY_MAX_ATTEMPTS disparos; depois entra em
+   * `emergency-revive-exhausted` sem spamar. Reseta quando o summon reaparece. */
+  const EMERGENCY_MAX_ATTEMPTS = 3;
+  const EMERGENCY_NEAR_SQM = 5;
+  let emergencyAttempts = 0;
+  let emergencySentSeq = null;
+  let emergencyNullStreak = 0;
+  let emergencyLastNear = false;
+  /* So' consideramos "summon morreu/sumiu" se ele JA' foi visto vivo antes.
+   * Sem isso, configuracoes/testes sem summon no frame (combate puro, ou
+   * perfil que nunca trouxe ownPokemon) disparariam Revive a toa. HP<=0
+   * explicito continua disparando mesmo na 1a amostra. */
+  let summonSeenAlive = false;
   /* Ultimo `seq` em que um `attack` foi despachado. Em modo chain (amostras a
    * cada ~5 s), ticks de relogio dentro da MESMA janela avancam passos
    * temporizados (combo/medicine/revive) sem nova amostra, mas NAO re-atacam o
@@ -138,9 +160,10 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       autocomboNextAt = lastNow + AUTOCOMBO_BOOTSTRAP_GAP_MS;
     }
   }
-  function interrupt() {
+  function interrupt({ preserveHealing = false } = {}) {
     resetFight();
     healer.reset();
+    if (!preserveHealing) safeHealer.reset();
     capture.reset();
     potionAt = -Infinity;
     luringHold = false;
@@ -159,6 +182,8 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     identity = null; lastSeq = null; availability = null;
     lastAttackSeq = null;
     autocomboBootstrapped = false; autocomboPending = 0; autocomboNextAt = 0;
+    emergencyAttempts = 0; emergencySentSeq = null; emergencyNullStreak = 0; emergencyLastNear = false;
+    summonSeenAlive = false;
   }
   /* Acompanhamento do Pokemon (luring). Usa `target.luring` (ver lure-engine):
    *   - modo `distance` (`enabled`): segura o Walker se o Pokemon/player se
@@ -318,7 +343,7 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       const sentSeq = revive.sentSeq;
       const comboSeq = revive.comboSeq;
       revive = null;
-      const comboFinished = target.finishCombo(frame);
+      const comboFinished = target.finishCombo(frame, { forceClear: safeHealer.clearing });
       const freshPostCombo = !Number.isInteger(comboSeq) || (Number.isInteger(seq) && seq > comboSeq);
       if (comboFinished && freshPostCombo) {
         fighting = false;
@@ -341,8 +366,9 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     /* Combo temporizado: reusa o motor de alvo, que so' libera a proxima skill
      * quando `now` passa do stepDelay. `attack` nao e' despachado nem contado
      * como tentativa em passo temporizado (`suppressAttack: true`). */
-    if (combateAtivo && frame.creaturesAvailable && fighting) {
+    if ((combateAtivo || safeHealer.clearing) && frame.creaturesAvailable && fighting) {
       const fight = target.step(frame, output, now, { frameCommands: true, inCombat: true,
+        forceClear: safeHealer.clearing,
         boxMode: isBoxTile(frame), suppressAttack: lastAttackSeq === seq, suppressOrder: true,
         allowPerfectLureTimeout: !isBoxTile(frame), map: options.mapProvider?.() });
       /* 2o disparo do bootstrap (janela de ~500 ms) cai no passo temporizado.
@@ -359,7 +385,7 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
         if (target.state.comboCompletedAt === now && settings.autoRevive?.enabled && settings.autoRevive.hotkey) {
           const interval = Math.max(0, settings.autoRevive.interval ?? 1500);
           revive = { due: reviveDue(now, interval), interval, name: frame.pokemonName, sent: null, comboSeq: Number.isInteger(seq) ? seq : null };
-        } else if (fight.reason === 'combo-done') target.finishCombo(frame);
+        } else if (fight.reason === 'combo-done') target.finishCombo(frame, { forceClear: safeHealer.clearing });
         return buildResult(fight.reason ?? fight.action, true, orders);
       }
       fighting = fight.action !== 'idle' && fight.action !== 'luring';
@@ -369,6 +395,72 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     }
     return null;
   }
+  /* EMERGENCY REVIVE — avalia se o summon do jogador morreu/sumiu e precisa de
+   * Revive. Retorna:
+   *   { fire: true }   -> dispara Revive agora (hold walker, 1 por seq);
+   *   { exhausted: true } -> disjuntor estourou (nao dispara, sinaliza);
+   *   null             -> nada a fazer.
+   *
+   * Regras (ver cabeçalho de estado):
+   *  1. so' com autoRevive habilitado + hotkey valida (mesmo canal do combo);
+   *  2. HP do summon <= 0 na amostra -> dispara na hora (fora de ciclo de revive);
+   *  3. fallback ownPos ausente: NUNCA durante skillLockUntil (Dig), NUNCA em
+   *     ciclo revive-delay/revive/revive-finished/await-post-revive; se o summon
+   *     estava perto em combate/parado -> 1a amostra; se o jogador se deslocava
+   *     rapido (off-screen transitorio, seq 166) -> exige 2 seqs consecutivos. */
+  function evaluateEmergencyRevive(frame, seq, now) {
+    const rule = settings.autoRevive;
+    if (!rule || rule.enabled !== true || typeof rule.hotkey !== 'string' || !rule.hotkey.trim()) return null;
+    // Nunca durante um ciclo de revive do combo.
+    if (revive || postReviveSeq !== null) return null;
+    const summon = frame.ownPokemon;
+    const summonHp = summon && Number.isFinite(summon.healthPercent) ? summon.healthPercent : null;
+    const hasHp = summonHp !== null;
+    const summonPos = summon && realPosition(summon.pos) ? summon.pos : null;
+    const absent = !summonPos;
+
+    if (!absent && hasHp && summonHp > 0) {
+      // Summon vivo e visivel: reseta tudo.
+      summonSeenAlive = true;
+      emergencyAttempts = 0; emergencySentSeq = null; emergencyNullStreak = 0;
+      emergencyLastNear = false;
+      return null;
+    }
+
+    // Disjuntor: nao spamma depois de N tentativas sem retorno.
+    if (emergencyAttempts >= EMERGENCY_MAX_ATTEMPTS) {
+      return { exhausted: true };
+    }
+    // No maximo 1 disparo por amostra (seq) — evita spam no mesmo frame.
+    if (Number.isInteger(seq) && seq === emergencySentSeq) return null;
+
+    // HP <= 0 explicito: dispara sem guardas de off-screen.
+    if (hasHp && summonHp <= 0) {
+      return { fire: true };
+    }
+
+    // Fallback por ausencia (sem posicao e sem HP conhecido).
+    if (!absent) return null;
+    // Sem summon JA' visto vivo, nao ha' como saber se morreu — nao dispara
+    // (evita falso positivo em config/teste sem summon no frame).
+    if (!summonSeenAlive) return null;
+    // Dig / skill de dois tempos pode esconder o summon: nao dispara.
+    const lockUntil = typeof target.skillLockUntil === 'function' ? target.skillLockUntil() : 0;
+    if (Number.isFinite(lockUntil) && now < lockUntil) return null;
+
+    // Off-screen transitorio: conta amostras consecutivas (seq distintos).
+    emergencyNullStreak += 1;
+    const lastPos = lastKnownPlayerPos;
+    const moved = lastPos && realPosition(frame.position)
+      ? distance(lastPos, frame.position) : 0;
+    const movingFast = moved > 3;
+    // Perto em combate/parado na amostra anterior -> libera na 1a.
+    if (emergencyLastNear && !movingFast) return { fire: true };
+    // Caso contrario exige 2 amostras consecutivas.
+    if (emergencyNullStreak >= 2) return { fire: true };
+    return null;
+  }
+  let lastKnownPlayerPos = null;
   function tick(snapshot, now, context = {}) {
     if (!Number.isFinite(now) || now < lastNow) throw RangeError('Expected a monotonic clock');
     lastNow = now;
@@ -451,6 +543,11 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       }
     };
     const result = (phase, pauseWalker, extra = {}) => {
+      if (safeHealer.clearing) {
+        extra = { ...extra, reason: 'healer-clearing', healerPhase: 'healer-clearing', combatPhase: phase };
+        phase = 'healer-clearing';
+        pauseWalker = true;
+      }
       const activeSample = phase !== 'interrupted' && phase !== 'session-changed';
       if (!activeSample) freshPausedWalker = false;
       else if (phase !== 'await-frame') freshPausedWalker = Boolean(pauseWalker);
@@ -468,7 +565,7 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
           && (!pauseWalker || pokemonFollow.holdWalker === true || allowAwaitFollow)) {
         maybeEmitLureOrder(pokemonFollow, phase === 'await-frame');
       }
-      const hold = pauseWalker || luringHold;
+      const hold = phase !== 'healer-finished' && (pauseWalker || luringHold);
       return { phase, pauseWalker: hold, allowMovement: !hold, orders, monitor,
         creaturesAvailable: frame.creaturesAvailable, targetId: target.state.targetId,
         effectVerified: target.state.effectVerified, pokemonFollow, ...extra };
@@ -494,7 +591,33 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
      * isso o combo travava: so' um passo por janela de 5 s. */
     frame.tick = seq;
     const repeatedFrame = Number.isInteger(seq) && lastSeq !== null && seq <= lastSeq;
+    const canSwitchByName = context.canSwitchPokemon !== false;
+    const tickHealer = fresh => {
+      if ((!fresh && safeHealer.phase === 'idle') || frame.healthPercent === 0
+          || !safeHealer.enabled(canSwitchByName)) return null;
+      const count = frame.creaturesAvailable ? target.inspect(frame, { forceClear: true }).length : null;
+      const progress = safeHealer.step(frame, now, {
+        seq, fresh, count, canSwitchByName,
+        canStart: !revive && postReviveSeq === null && now >= target.skillLockUntil(),
+      });
+      if (!progress) return null;
+      if (progress.phase === 'healer-clearing') {
+        return !revive && now < target.skillLockUntil()
+          ? result('await-skill-lock', true, { wildCount: count }) : null;
+      }
+      if (progress.command) {
+        const { name, parameter } = progress.command;
+        orders.push({ name: name === 'hotkey' ? 'potion' : name, parameter, extra: { healerStage: progress.phase } });
+      }
+      if (progress.phase === 'healer-aborted' || progress.phase === 'healer-finished') {
+        if (now >= target.skillLockUntil() && !revive) resetFight();
+        return result(progress.phase, false, { wildCount: count });
+      }
+      return result('healer', true, { reason: 'healer', healerPhase: progress.phase, wildCount: count });
+    };
     if (repeatedFrame) {
+      const healing = seq === lastSeq ? tickHealer(false) : null;
+      if (healing) return healing;
       const buildResult = (phase, pauseWalker, timedOrders, extra = {}) => {
         for (const order of timedOrders || []) orders.push(order);
         const holdWalker = extra.finishedCombat === true ? Boolean(pauseWalker) : true;
@@ -512,13 +635,15 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       if (frame.healthPercent === 0) return result('player-down', true);
       return result(frame.creaturesAvailable ? 'walker' : 'blind', false, { wildCount: null });
     }
-    if (availability === true && !frame.creaturesAvailable) {
+    if (availability === true && !frame.creaturesAvailable && safeHealer.phase === 'idle') {
       resetFight(); healer.reset(); capture.reset(); potionAt = -Infinity;
       availability = false;
       return result('blind', true, { wildCount: null });
     }
     availability = frame.creaturesAvailable;
-    if (frame.healthPercent === 0) { resetFight(); return result('player-down', true); }
+    if (frame.healthPercent === 0) { resetFight(); safeHealer.reset(); return result('player-down', true); }
+    const safeHealing = tickHealer(true);
+    if (safeHealing) return safeHealing;
     const output = { command(name, parameter, extra) {
       if (name === 'attack') {
         const pos = extra.pos;
@@ -527,6 +652,27 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
         orders.push({ name: 'order', parameter: { pos: { x: parameter.x, y: parameter.y, z: parameter.z } } });
       } else orders.push({ name: name === 'combo' ? 'talk' : name === 'hotkey' ? 'potion' : name, parameter });
     } };
+    /* EMERGENCY REVIVE: summon morto/sumido durante a hunt. Roda antes do
+     * combo/combate para segurar o Walker e reanimar sem congelar. So' avalia em
+     * amostra NOVA (seq distinto); ticks repetidos so' mantem a espera. */
+    const emergency = repeatedFrame ? null : evaluateEmergencyRevive(frame, seq, now);
+    if (emergency?.fire) {
+      interrupt({ preserveHealing: safeHealer.clearing });
+      output.command('potion', settings.autoRevive.hotkey.trim());
+      emergencyAttempts += 1;
+      emergencySentSeq = Number.isInteger(seq) ? seq : null;
+      fighting = false; emptySince = null;
+      return result('emergency-revive', true, { emergencyAttempts });
+    }
+    if (emergency?.exhausted) {
+      return result('emergency-revive-exhausted', true, { emergencyAttempts });
+    }
+    // Mantem a referencia usada pelo gatilho de off-screen na proxima amostra.
+    if (!repeatedFrame) {
+      emergencyLastNear = Boolean(frame.ownPokemon && realPosition(frame.ownPokemon.pos)
+        && realPosition(frame.position) && distance(frame.position, frame.ownPokemon.pos) <= EMERGENCY_NEAR_SQM);
+      lastKnownPlayerPos = realPosition(frame.position) ? { ...frame.position } : lastKnownPlayerPos;
+    }
     if (revive) {
       const rule = settings.autoRevive;
       if (now < revive.due) return result('revive-delay', true);
@@ -543,7 +689,7 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       const sentSeq = revive.sentSeq;
       const comboSeq = revive.comboSeq;
       revive = null;
-      const comboFinished = target.finishCombo(frame);
+      const comboFinished = target.finishCombo(frame, { forceClear: safeHealer.clearing });
       const freshPostCombo = !Number.isInteger(comboSeq) || (Number.isInteger(seq) && seq > comboSeq);
       if (comboFinished && freshPostCombo) {
         fighting = false;
@@ -563,9 +709,11 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       potionAt = now; output.command('potion', hoenn.potionHotkey);
       return result('emergency-potion', true);
     }
-    const candidates = target.inspect(frame);
+    const candidates = target.inspect(frame, { forceClear: safeHealer.clearing });
     const wildCount = frame.creaturesAvailable ? candidates.length : null;
-    if (!config.healer?.onlyOutsideCombat || (wildCount === 0 && !fighting)) {
+    if (!safeHealer.enabled(canSwitchByName)
+        && (canSwitchByName || !config.healer?.returnPokemonName?.trim())
+        && (!config.healer?.onlyOutsideCombat || (wildCount === 0 && !fighting))) {
       const healing = healer.step(frame, output, now);
       if (orders.length || healing.waiting) return result('healing', true);
     }
@@ -577,11 +725,11 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       resetFight();
     } else if (wildCount) emptySince = null;
     const finishPolicy = effectiveFinishThreshold(settings.combo);
-    if (fighting && wildCount && finishPolicy.count > 0 && wildCount <= finishPolicy.count
+    if (!safeHealer.clearing && fighting && wildCount && finishPolicy.count > 0 && wildCount <= finishPolicy.count
         && (finishPolicy.ignoreShiny === true || !candidates.some(isShiny))) {
       resetFight(); finished = new Set(candidates.map(creature => creature.id));
     }
-    const engage = combateAtivo && wildCount > 0 && !candidates.every(creature => finished.has(creature.id));
+    const engage = wildCount > 0 && (safeHealer.clearing || (combateAtivo && !candidates.every(creature => finished.has(creature.id))));
     if (!engage) {
       const loot = capture.step(frame, now, !combateAtivo && wildCount > 0);
       if (loot) {
@@ -592,11 +740,12 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       return result('walker', false, { wildCount });
     }
     finished.clear();
-    if (!fighting && hoenn.forceBox && wildCount >= Math.max(1, hoenn.minWildsToEngage ?? 1)) {
+    if (!safeHealer.clearing && !fighting && hoenn.forceBox && wildCount >= Math.max(1, hoenn.minWildsToEngage ?? 1)) {
       const box = config.walker?.waypoints?.find(point => point.action === 'box' && distance(frame.position, point.pos) < Infinity);
       if (box && !sameTile(frame.position, box.pos)) return result('force-box', false, { waypoint: box, wildCount });
     }
     const fight = target.step(frame, output, now, { frameCommands: true, inCombat: fighting,
+      forceClear: safeHealer.clearing,
       boxMode: isBoxTile(frame), map: options.mapProvider?.(), canOrder: options.canOrder !== false });
     /* Bootstrap do AutoCombo: 1x (ou 2x) por sessao, no PRIMEIRO combo real —
      * nunca durante posicionamento/PokeStop (que retornam `combat`), nem a
@@ -614,11 +763,13 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     if (target.state.comboCompletedAt === now && settings.autoRevive?.enabled && settings.autoRevive.hotkey) {
       const interval = Math.max(0, settings.autoRevive.interval ?? 1500);
       revive = { due: reviveDue(now, interval), interval, name: frame.pokemonName, sent: null, comboSeq: Number.isInteger(seq) ? seq : null };
-    } else if (fight.reason === 'combo-done') target.finishCombo(frame);
+    } else if (fight.reason === 'combo-done') target.finishCombo(frame, { forceClear: safeHealer.clearing });
     return result(fight.reason ?? fight.action, fighting, { wildCount });
   }
-  return { tick, recordComboDispatched, interrupt, reset() { reset(); alerts.reset(); lastNow = -Infinity; missingSeq = null; missingFrames = 0; },
-    get state() { return { fighting, target: target.state, healer: healer.state, revive: revive && { ...revive },
+  return { tick, recordComboDispatched, recordHealerDispatch: safeHealer.recordDispatch,
+    rejectHealerCommand: safeHealer.reject, interrupt,
+    reset() { reset(); alerts.reset(); lastNow = -Infinity; missingSeq = null; missingFrames = 0; },
+    get state() { return { fighting, target: target.state, healer: { ...healer.state, phase: safeHealer.phase }, revive: revive && { ...revive },
       awaitingPostRevive: postReviveSeq !== null, awaitingBestTile: postBestTileSeq !== null,
       alerts: alerts.states, pokemonFollow: lastPokemonFollow }; } };
 }
