@@ -339,6 +339,21 @@ function selectCluster(wilds, aoeRadius, options = {}) {
   return { core, centroid, inAoE, withinMargin, priorityInAoE, maxDist, radius };
 }
 
+/**
+ * Contagem REAL de selvagens no AoE ao redor de uma posicao OBSERVADA (o summon
+ * de verdade), nao do centroide usado para planejar/ancorar. E' esta contagem
+ * que libera o combo: usar o centroide aqui permitia combar com mobs a 5-6 SQM
+ * do summon (o "bug inverso"). `center` pode ser null -> 0.
+ */
+function aoeCountAt(center, wilds, aoeRadius) {
+  const radius = Number.isInteger(aoeRadius) && aoeRadius >= 1 ? aoeRadius : 2;
+  if (!center || !Number.isFinite(center.x) || !Number.isFinite(center.y)) return 0;
+  return (Array.isArray(wilds) ? wilds : []).reduce((sum, m) => sum
+    + (m?.pos && Number.isFinite(m.pos.x) && Number.isFinite(m.pos.y)
+      && (m.healthPercent === undefined || m.healthPercent !== 0)
+      && chebyshev(center, m.pos) <= radius ? 1 : 0), 0);
+}
+
 /** Bounded 8-directional BFS measuring shortest step distance without diagonal corner-cutting. */
 function reachableBestTileSteps(map, start, maxSteps, playerPos, blockedSet = null) {
   const visited = new Map();
@@ -932,6 +947,27 @@ function createTargetEngine(config, options = {}) {
       && !isHpEmergency && !isPerfectHpEmergency;
     const emergencyComboStart = isPerfectHpEmergency && state.comboIndex === 0;
 
+    /* PULO IMEDIATO QUANDO JA' ESTA' NA BOX: se a cobertura REAL no summon
+     * observado ja' satisfaz a regra do Cluster/Perfect, nao ha' por que rodar
+     * Best Tile nem esperar `lureDelay` de convergencia — marca resolvido e cai
+     * direto para pokestop -> combo. O centroide serve so' para ancorar. */
+    const summonNow = telemetry?.ownPokemon?.pos || null;
+    const aoeRadiusNow = Number.isInteger(combo.perfectingLureRange) && combo.perfectingLureRange >= 1
+      ? combo.perfectingLureRange : 2;
+    const clusterOnNow = combo.clusterLureEnabled !== false && hoenn.clusterLureEnabled !== false;
+    let alreadyInBox = false;
+    /* So' no modo CLUSTER: no Perfect legado a contagem ja' e' ao redor do
+     * summon observado (`center`), entao o pulo de `lureDelay`/convergencia e'
+     * um atalho do Cluster. Mantem o fluxo legado intacto. */
+    if (clusterOnNow && perfectingLureEnabled && state.comboIndex === 0 && summonNow && !context.boxMode) {
+      const baseMinNow = hasExplicitMinCount
+        ? Math.max(...rules.filter(r => Number.isInteger(r?.minCount) && r.minCount > 1).map(r => r.minCount))
+        : (minWilds > 0 ? minWilds : 1);
+      const realCount = aoeCountAt(summonNow, pool, aoeRadiusNow);
+      const needInBox = clusterTargetFor(baseMinNow);
+      alreadyInBox = realCount >= needInBox && needInBox > 0;
+    }
+
     if (comboEnabled && !lowHpOnly && bestTileEnabled && !state.bestTileDone && state.comboIndex === 0
         && !context.hotkeysBlocked) {
       if (isPerfectHpEmergency) {
@@ -1074,19 +1110,29 @@ function createTargetEngine(config, options = {}) {
         if (cluster) {
           const baseMin = explicitRuleMin > 1 ? explicitRuleMin : (minWilds > 0 ? minWilds : 1);
           const clusterTarget = clusterTargetFor(baseMin);
-          const inAoE = cluster.inAoE.length;
+          /* CONTAGEM REAL no summon OBSERVADO (nao no centroide). O centroide
+           * serve so' para planejar/ancorar; liberar pelo centroide permitia
+           * combar com mobs a 5-6 SQM do summon (bug inverso). */
+          const observedSummon = telemetry?.ownPokemon?.pos || null;
+          const inAoE = aoeCountAt(observedSummon, effectivePool, aoeRadius);
+          const priorityInAoE = priorityIds
+            ? effectivePool.filter(m => priorityIds.has(m.id)
+              && observedSummon && chebyshev(observedSummon, m.pos) <= aoeRadius).length : 0;
           const convWaitMs = clusterConvergenceWaitMs(cluster.maxDist, aoeRadius);
           const waited = now - state.perfectLureSince;
           const partialOk = Math.max(2, Math.floor(clusterTarget * 0.6));
-          const priorityOk = cluster.priorityInAoE >= 1;
+          const priorityOk = priorityInAoE >= 1;
           const converged = inAoE >= clusterTarget;
           const waitElapsed = waited >= convWaitMs;
-          const release = isPerfectHpEmergency || isTimeout
+          /* Ja' na box observada: libera na hora (sem esperar convergencia). */
+          const release = isPerfectHpEmergency || isTimeout || alreadyInBox
             || converged || (waitElapsed && (inAoE >= partialOk || priorityOk));
           if (!release) {
             return { action: 'combat', emitted, targetId: creature.id,
               reason: 'waiting-perfect-lure', inBox: inAoE, needed: clusterTarget,
-              clusterTarget, convergenceWaitMs: convWaitMs, clusterInAoE: inAoE };
+              clusterTarget, convergenceWaitMs: convWaitMs, clusterInAoE: inAoE,
+              perfect: { wait: 'cluster', inBox: inAoE, needed: clusterTarget,
+                centroidInAoE: cluster.inAoE.length, convergenceWaitMs: convWaitMs } };
           }
         }
         /* Sem cluster (nenhum selvagem valido): cai no combo para seguir a rota. */
@@ -1229,7 +1275,7 @@ function createTargetEngine(config, options = {}) {
       if (nativeHotkey) {
         if (context.hotkeysBlocked) return { action: 'combat', emitted, targetId: creature.id, native: true };
         if (state.comboIndex === 0) {
-          if (comboReady(now, settings.globalCooldownMs, emergencyComboStart)) {
+          if (comboReady(now, settings.globalCooldownMs, emergencyComboStart || alreadyInBox)) {
             send('hotkey', nativeHotkey);
             state.comboIndex += 1;
             state.survivorRepeat = false;
@@ -1257,7 +1303,7 @@ function createTargetEngine(config, options = {}) {
     if (!steps.length) {
       if (combo.useNativeSequence === true && !context.hotkeysBlocked) {
         if (state.comboIndex === 0) {
-          if (comboReady(now, settings.globalCooldownMs, emergencyComboStart)) {
+          if (comboReady(now, settings.globalCooldownMs, emergencyComboStart || alreadyInBox)) {
             send('combo', '!autocombo', activeUuid ? { expectedUuid: activeUuid } : undefined);
             state.comboIndex += 1;
             state.survivorRepeat = false;
@@ -1278,7 +1324,7 @@ function createTargetEngine(config, options = {}) {
       return { action: 'attack', emitted, targetId: creature.id, reason: 'empty-combo' };
     }
     if (state.comboIndex >= steps.length) return { action: 'combat', emitted, targetId: creature.id, reason: 'combo-done' };
-    if (!comboReady(now, settings.globalCooldownMs, emergencyComboStart)) return { action: 'combat', emitted, targetId: creature.id };
+    if (!comboReady(now, settings.globalCooldownMs, emergencyComboStart || alreadyInBox)) return { action: 'combat', emitted, targetId: creature.id };
     const move = steps[state.comboIndex];
     const guard = activeUuid ? { expectedUuid: activeUuid, attackTargetId: creature.id } : undefined;
     if (!guard && context.keyboardTransport !== true && !context.frameCommands) {

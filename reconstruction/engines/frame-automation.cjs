@@ -50,6 +50,12 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
   let autocomboNextAt = 0;
   let availability, missingFrames = 0, missingSeq = null;
   let postReviveSeq = null, postBestTileSeq = null;
+  /* PLAYER-DOWN em 2 ZEROS: o 1º `healthPercent === 0` do TREINADOR pode ser
+   * leitura espuria (amostra em transicao / perda de pacote). No 1º zero so'
+   * SEGURA (pauseWalker) sem resetar combate/Healer; so' no 2º zero em amostras
+   * consecutivas da MESMA identidade confirma `player-down` e reseta. Voltar HP
+   * > 0 na amostra seguinte retoma normalmente. */
+  let playerDownSeq = null;
   /* EMERGENCY REVIVE (summon morreu durante a hunt). Estado:
    *   - emergencyAttempts: disparos de Revive ja feitos sem o summon voltar;
    *   - emergencySentSeq: ultimo `seq` em que disparamos (no maximo 1/amostra);
@@ -192,6 +198,7 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     autocomboBootstrapped = false; autocomboPending = 0; autocomboNextAt = 0;
     emergencyAttempts = 0; emergencySentSeq = null; emergencyNullStreak = 0; emergencyLastNear = false;
     summonSeenAlive = false;
+    playerDownSeq = null;
   }
   /* Acompanhamento do Pokemon (luring). Usa `target.luring` (ver lure-engine):
    *   - modo `distance` (`enabled`): segura o Walker se o Pokemon/player se
@@ -368,9 +375,12 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     if (postReviveSeq !== null && (!Number.isInteger(seq) || seq <= postReviveSeq)) {
       return buildResult('await-post-revive', true, orders);
     }
-    if (postBestTileSeq !== null && (!Number.isInteger(seq) || seq <= postBestTileSeq)) {
-      return buildResult('best-tile-wait', true, orders);
-    }
+    /* NAO bloquear o passo temporizado inteiro so' porque enviamos um `order`
+     * de Best Tile nesta amostra. O `target.step` abaixo roda com
+     * `suppressOrder: true`, entao NAO reenvia `order` duplicado, mas o
+     * timeout de Best Tile (2500 ms) e a convergencia do cluster podem
+     * progredir DENTRO da mesma `sampleSeq` (sem tratar ETA/ACK como chegada
+     * confirmada — so' a posicao observada/fisica do summon conta). */
     /* Combo temporizado: reusa o motor de alvo, que so' libera a proxima skill
      * quando `now` passa do stepDelay. `attack` nao e' despachado nem contado
      * como tentativa em passo temporizado (`suppressAttack: true`). */
@@ -394,11 +404,11 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
           const interval = Math.max(0, settings.autoRevive.interval ?? 1500);
           revive = { due: reviveDue(now, interval), interval, name: frame.pokemonName, sent: null, comboSeq: Number.isInteger(seq) ? seq : null };
         } else if (fight.reason === 'combo-done') target.finishCombo(frame, { forceClear: safeHealer.clearing });
-        return buildResult(fight.reason ?? fight.action, true, orders);
+        return buildResult(fight.reason ?? fight.action, true, orders, { perfect: fight.perfect || null });
       }
       fighting = fight.action !== 'idle' && fight.action !== 'luring';
       if (['waiting-perfect-lure', 'best-tile-wait', 'best-tile-order'].includes(fight.reason)) {
-        return buildResult(fight.reason, true, orders);
+        return buildResult(fight.reason, true, orders, { perfect: fight.perfect || null });
       }
     }
     return null;
@@ -469,6 +479,23 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     return null;
   }
   let lastKnownPlayerPos = null;
+  /* PLAYER-DOWN em 2 ZEROS. Retorna `{ confirm }`:
+   *   - 1º zero (ou SEQ repetido do mesmo zero): `confirm:false` (so' segura);
+   *   - 2º zero em SEQ distinto: `confirm:true` (reset + `player-down`).
+   * `seq` ausente (simulacao sem tick): trata cada chamada como amostra nova,
+   * entao confirma no 2º zero — comportamento deterministico. */
+  function playerDownState(seq) {
+    const distinctSample = !Number.isInteger(seq) || !Number.isInteger(playerDownSeq) || seq > playerDownSeq;
+    if (playerDownSeq === null || distinctSample) {
+      if (playerDownSeq !== null && distinctSample) return { confirm: true };
+      playerDownSeq = Number.isInteger(seq) ? seq : null;
+      /* Sem seq, `playerDownSeq` fica null; usa um marcador -1 para lembrar o
+       * 1º zero e confirmar no proximo tick. */
+      if (!Number.isInteger(seq)) playerDownSeq = -1;
+      return { confirm: false };
+    }
+    return { confirm: false };
+  }
   function tick(snapshot, now, context = {}) {
     if (!Number.isFinite(now) || now < lastNow) throw RangeError('Expected a monotonic clock');
     lastNow = now;
@@ -602,7 +629,10 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       const hold = phase !== 'healer-finished' && (pauseWalker || luringHold);
       return { phase, pauseWalker: hold, allowMovement: !hold, orders, monitor,
         creaturesAvailable: frame.creaturesAvailable, targetId: target.state.targetId,
-        effectVerified: target.state.effectVerified, pokemonFollow, ...extra };
+        effectVerified: target.state.effectVerified, pokemonFollow,
+        hpTrainer: Number.isFinite(frame.healthPercent) ? frame.healthPercent : null,
+        hpSummon: Number.isFinite(frame.ownPokemon?.healthPercent) ? frame.ownPokemon.healthPercent : null,
+        ...extra };
     };
     if (missing && !snapshot?.paused && Number.isInteger(seq) && lastSeq !== null && seq <= lastSeq) {
       return result('await-frame', true);
@@ -666,7 +696,12 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     if (postReviveSeq !== null && (!Number.isInteger(seq) || seq > postReviveSeq)) postReviveSeq = null;
     if (postBestTileSeq !== null && (!Number.isInteger(seq) || seq > postBestTileSeq)) postBestTileSeq = null;
     if (somenteWalker) {
-      if (frame.healthPercent === 0) return result('player-down', true);
+      if (frame.healthPercent === 0) {
+        const pd = playerDownState(seq);
+        if (pd.confirm) return result('player-down', true);
+        return result('player-down-pending', true, { wildCount: null });
+      }
+      playerDownSeq = null;
       return result(frame.creaturesAvailable ? 'walker' : 'blind', false, { wildCount: null });
     }
     if (availability === true && !frame.creaturesAvailable && safeHealer.phase === 'idle') {
@@ -675,7 +710,17 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       return result('blind', true, { wildCount: null });
     }
     availability = frame.creaturesAvailable;
-    if (frame.healthPercent === 0) { resetFight(); safeHealer.reset(); return result('player-down', true); }
+    if (frame.healthPercent === 0) {
+      const pd = playerDownState(seq);
+      if (!pd.confirm) {
+        /* 1º zero: NAO reseta combate/Healer, so' segura movimento e cura ate a
+         * proxima amostra confirmar (ou o HP voltar). */
+        return result('player-down-pending', true, { wildCount: null });
+      }
+      resetFight(); safeHealer.reset();
+      return result('player-down', true);
+    }
+    playerDownSeq = null;
     const safeHealing = tickHealer(true);
     if (safeHealing) return safeHealing;
     const output = { command(name, parameter, extra) {
@@ -798,7 +843,8 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       const interval = Math.max(0, settings.autoRevive.interval ?? 1500);
       revive = { due: reviveDue(now, interval), interval, name: frame.pokemonName, sent: null, comboSeq: Number.isInteger(seq) ? seq : null };
     } else if (fight.reason === 'combo-done') target.finishCombo(frame, { forceClear: safeHealer.clearing });
-    return result(fight.reason ?? fight.action, fighting, { wildCount });
+    return result(fight.reason ?? fight.action, fighting, { wildCount,
+      perfect: fight.perfect || null });
   }
   return { tick, recordComboDispatched, recordHealerDispatch: safeHealer.recordDispatch,
     rejectHealerCommand: safeHealer.reject, interrupt,

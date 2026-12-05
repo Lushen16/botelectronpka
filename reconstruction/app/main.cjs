@@ -868,6 +868,15 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
         sinkError: rtState.walker?.sinkError
           ?? engineRuntime?.last?.faults?.[0]?.error
           ?? (engineRuntime?.last?.status === 'error' ? engineRuntime.last.error : null),
+        /* TELEMETRIA LEVE do Perfect/Cluster (1x por amostra, sem mudar a
+         * cadencia de 5000 ms): HP bruto do treinador/summon, contagem de alvos
+         * no summon observado vs. no centroide, motivo de espera e o corte do
+         * corredor (N_base/N_tras/N_frente). Tudo vem de campos ja' lidos —
+         * nenhuma varredura nova. */
+        hpTrainer: Number.isFinite(engineRuntime?.last?.hpTrainer) ? engineRuntime.last.hpTrainer : null,
+        hpSummon: Number.isFinite(engineRuntime?.last?.hpSummon) ? engineRuntime.last.hpSummon : null,
+        perfect: engineRuntime?.last?.perfect || null,
+        corridorCut: rtState.walker?.corridorCut || null,
         trace: freshTrace,
       };
       fs.mkdirSync(path.dirname(monitorLogPath), { recursive: true });

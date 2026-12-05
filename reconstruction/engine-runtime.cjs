@@ -965,6 +965,8 @@ class EngineRuntime extends EventEmitter {
       allowMovement: decision.allowMovement, monitor: decision.monitor, targetId: decision.targetId,
       effectVerified: decision.effectVerified, wildCount: decision.wildCount,
       creaturesAvailable: decision.creaturesAvailable, pokemonFollow: decision.pokemonFollow || null,
+      hpTrainer: decision.hpTrainer ?? null, hpSummon: decision.hpSummon ?? null,
+      perfect: decision.perfect || null,
       walk: decision.walk || null, faults };
     /* Emite `change` tambem quando a superficie de estado de combate/acompanhamento
      * mudou (nao somente quando o walker se moveu): phases/targetId/wildCount/

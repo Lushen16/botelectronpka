@@ -89,7 +89,7 @@
           o("ignoredCreaturesText", "Ignorar criaturas (vírgulas)"),
           r("shinyPriorityEnabled", "Prioridade para Shiny"),
           r("instanceModeEnabled", "Modo instância"),
-          t("lowHpComboPercent", "HP de emergência do combo %", 0),
+          t("lowHpComboPercent", "HP de emergência do treinador %", 0),
           s("monsters", "Criaturas configuradas", [
             d(
               o("name", "Nome do monstro (* = qualquer)", "*"),
@@ -164,7 +164,7 @@
             o("medicineHotkey", "Hotkey Medicine"),
             a("medicineDelayMs", "Delay Medicine (ms)", 50),
             r("perfectingLureEnabled", "Perfect lure"),
-            t("perfectingLureHpPercent", "HP de segurança do Perfect %", 30),
+            t("perfectingLureHpPercent", "HP de segurança do Perfect % (HP restante do Pokémon)", 30),
             a(
               "medicineActionBar",
               "Slot de Medicine na action bar (0 desliga)",

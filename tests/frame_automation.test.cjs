@@ -1572,3 +1572,144 @@ test('emergency revive (f): autoRevive desligado nunca dispara', () => {
     assert.notEqual(r.phase, 'emergency-revive');
   }
 });
+
+/* ============================================================================
+ * PATCH GPT-SOL (a) — bug inverso do cluster: contagem de liberacao ao redor
+ * do SUMMON OBSERVADO, nao do centroide. Se os 6 mobs estao no centroide mas a
+ * 5-6 SQM do summon observado, NAO pode combar; quando ja' estao no AoE do
+ * summon, pula Best Tile + lureDelay e comba na hora.
+ * ========================================================================== */
+test('cluster (a): 6 mobs no centroide mas a 5-6 SQM do summon NAO libera combo (ancora antes)', () => {
+  const map = { tile: () => ({ walkable: true }) };
+  const engine = createFrameAutomation({
+    target: {
+      monsters: [{ name: '*', range: 15, minCount: 8 }], maxDistance: 15,
+      combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c',
+        perfectingLureEnabled: true, perfectingLureRange: 2, perfectingLureHpPercent: 0,
+        bestTileEnabled: true },
+    },
+    hoenn: { perfectLure: false, minWildsToEngage: 8, perfectLureTimeoutMs: 10000, bestTileMaxWaitMs: 2500 },
+  }, undefined, { mapProvider: () => map });
+  /* Summon em (10,10); 6 mobs agrupados em (16,10) — centroide denso, mas a 6 SQM
+   * do summon observado. */
+  const mobs = [[16,10],[16,11],[17,10],[16,9],[15,10],[17,11]]
+    .map(([x, y], i) => ({ id: 100 + i, hp: 100, type: 1, name: 'Wild', pos: { x, y, z: 7 }, canAttack: true, healthPercent: 100 }));
+  const frame = {
+    online: true,
+    telemetry: {
+      seq: 1, player: { id: 9, name: 'D', pos: pos(10) }, healthPercent: 100, creaturesAvailable: true,
+      ownPokemon: { id: 50, hp: 100, pos: pos(10), healthPercent: 90 },
+      creatures: [...mobs, { id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(10) }],
+    },
+  };
+  const r = engine.tick(frame, 0, { walkerActive: true });
+  assert.notEqual(r.orders.some(o => o.parameter === 'c'), true,
+    'NAO pode combar com o grupo a 6 SQM do summon observado: ' + JSON.stringify(r.orders));
+});
+
+test('cluster (a): quando ja esta no AoE do summon, pula Best Tile/lureDelay e comba imediato', () => {
+  const map = { tile: () => ({ walkable: true }) };
+  const engine = createFrameAutomation({
+    target: {
+      monsters: [{ name: '*', range: 15, minCount: 8 }], maxDistance: 15,
+      combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c',
+        perfectingLureEnabled: true, perfectingLureRange: 2, perfectingLureHpPercent: 0,
+        bestTileEnabled: true, lureDelay: 5000 },
+    },
+    hoenn: { perfectLure: false, minWildsToEngage: 8, perfectLureTimeoutMs: 10000, bestTileMaxWaitMs: 2500 },
+  }, undefined, { mapProvider: () => map });
+  /* Summon em (10,10); 6 mobs JA' no raio 2. */
+  const mobs = [[10,11],[9,10],[11,10],[10,9],[11,11],[9,9]]
+    .map(([x, y], i) => ({ id: 200 + i, hp: 100, type: 1, name: 'Wild', pos: { x, y, z: 7 }, canAttack: true, healthPercent: 100 }));
+  const frame = {
+    online: true,
+    telemetry: {
+      seq: 1, player: { id: 9, name: 'D', pos: pos(10) }, healthPercent: 100, creaturesAvailable: true,
+      ownPokemon: { id: 50, hp: 100, pos: pos(10), healthPercent: 90 },
+      creatures: [...mobs, { id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(10) }],
+    },
+  };
+  /* t=0, mesmo sem esperar lureDelay (5000): ja' na box -> comba na hora. */
+  const r = engine.tick(frame, 0, { walkerActive: true });
+  assert.equal(r.orders.some(o => o.parameter === 'c'), true,
+    'ja na box: pula Best Tile/lureDelay e comba: ' + JSON.stringify(r.orders));
+  assert.notEqual(r.orders.some(o => o.name === 'order'), true, 'nao reancora Best Tile quando ja esta na box');
+});
+
+/* ============================================================================
+ * PATCH GPT-SOL (b) — postBestTileSeq nao trava 5 s: o timeout/seguranca de
+ * Best Tile progride na MESMA sampleSeq sem reenviar `order` duplicado.
+ * ========================================================================== */
+test('Best Tile (b): timeout progride na MESMA sampleSeq sem reenviar order duplicado', () => {
+  const wall = new Set(['9,10,7', '9,9,7', '9,11,7']);
+  const map = { tile: p => (p?.z === 7 ? { walkable: !wall.has(`${p.x},${p.y},${p.z}`) } : null) };
+  const engine = createFrameAutomation({
+    target: {
+      monsters: [{ name: '*', range: 15, minCount: 1 }], maxDistance: 15,
+      combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c', bestTileEnabled: true,
+        perfectingLureEnabled: false, lureDelay: 0 },
+    },
+    hoenn: { minWildsToEngage: 1, bestTileMaxWaitMs: 2500, bestTileRetryMs: 700 },
+  }, undefined, { mapProvider: () => map });
+  const makeSnap = () => ({
+    online: true,
+    telemetry: {
+      seq: 1, player: { id: 1, name: 'Demo', pos: { x: 8, y: 10, z: 7 } },
+      healthPercent: 100, creaturesAvailable: true,
+      creatures: [
+        { id: 8, hp: 100, type: 3, ownPokemon: true, name: 'Diglett', pos: { x: 10, y: 10, z: 7 } },
+        { id: 99, hp: 100, type: 1, name: 'Wild', pos: { x: 13, y: 10, z: 7 }, canAttack: true },
+      ],
+    },
+  });
+  /* Mesma amostra (seq 1), relogio avanca ate' o timeout de 2500 ms. */
+  let ordersCount = 0;
+  let lastReason = null;
+  let reachedCombo = false;
+  for (let at = 0; at <= 2600; at += 100) {
+    const r = engine.tick(makeSnap(), at, { walkerActive: true });
+    ordersCount += r.orders.filter(o => o.name === 'order').length;
+    if (r.orders.some(o => o.parameter === 'c')) reachedCombo = true;
+    lastReason = r.phase;
+  }
+  assert.equal(ordersCount, 1, 'enviou 1 order de Best Tile (nao 9-10) mesmo avancando o relogio na mesma janela: ' + ordersCount);
+  assert.equal(reachedCombo, true, 'o timeout de 2500 ms progrediu DENTRO da mesma sampleSeq ate o combo (reason final: ' + lastReason + ')');
+});
+
+/* ============================================================================
+ * PATCH GPT-SOL (e) — player-down em 2 zeros: 1o zero so' pausa (sem resetar
+ * combate/Healer) e retoma se vier HP>0; 2o zero consecutivo confirma e reseta.
+ * ========================================================================== */
+test('player-down (e): 1o zero apenas pausa sem resetar; HP>0 retoma; 2o zero consecutivo confirma', () => {
+  const engine = createFrameAutomation({
+    target: { monsters: [{ name: '*', range: 15, minCount: 1 }], maxDistance: 15,
+      combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c', lureDelay: 0 } },
+  });
+  const frameAt = (seq, hp) => ({
+    online: true,
+    telemetry: {
+      seq, player: { id: 9, name: 'D', pos: pos(10) }, healthPercent: hp, creaturesAvailable: true,
+      ownPokemon: { id: 50, hp: 100, pos: pos(10), healthPercent: 90 },
+      creatures: [enemy(1), pet],
+    },
+  });
+  /* Estabelece combate. */
+  const r0 = engine.tick(frameAt(1, 100), 0, { walkerActive: true });
+  assert.notEqual(r0.phase, 'player-down');
+
+  /* 1o zero (seq 2): apenas pausa, NAO reseta. */
+  const r1 = engine.tick(frameAt(2, 0), 5000, { walkerActive: true });
+  assert.equal(r1.phase, 'player-down-pending', '1º zero: pausa sem confirmar');
+  assert.equal(r1.pauseWalker, true);
+
+  /* HP>0 na amostra seguinte (seq 3): retoma normalmente, sem player-down. */
+  const r2 = engine.tick(frameAt(3, 100), 10000, { walkerActive: true });
+  assert.notEqual(r2.phase, 'player-down');
+  assert.notEqual(r2.phase, 'player-down-pending');
+
+  /* Novo 1o zero (seq 4) + 2o zero consecutivo (seq 5): confirma player-down. */
+  const r3 = engine.tick(frameAt(4, 0), 15000, { walkerActive: true });
+  assert.equal(r3.phase, 'player-down-pending');
+  const r4 = engine.tick(frameAt(5, 0), 20000, { walkerActive: true });
+  assert.equal(r4.phase, 'player-down', '2º zero consecutivo confirma player-down');
+});

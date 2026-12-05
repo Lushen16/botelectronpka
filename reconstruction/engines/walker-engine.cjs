@@ -109,6 +109,13 @@ const CHAIN_HOLD_MAX_MS = 3200;
 const CHAIN_HOLD_OVERLAP_MS = 140;
 /* Repetição do WM_KEYDOWN no cliente, como um teclado físico (~22 Hz). */
 const CHAIN_KEY_REPEAT_MS = 45;
+/* FREIO ELASTICO ANTI-TELAGEM: retangulo conservador da tela em volta do
+ * treinador projetado (±7 x ±5, a mesma janela do viewport do Best Tile). */
+const CHAIN_VIEW_HALF_X = 7;
+const CHAIN_VIEW_HALF_Y = 5;
+/* Margem de folga (SQM) da borda interna para considerar que o mob "vai sair"
+ * do retangulo: ativa o freio quando o grupo atras esta' colado na borda. */
+const CHAIN_BEHIND_EDGE_MARGIN = 1;
 const THRESHOLD_OWN_SUMMON = 8;
 const chainTileKey = ({ x, y, z }) => x + ',' + y + ',' + z;
 /* Chave de bloqueios do corredor. DEVE ser identica entre `buildCorridor` (que
@@ -208,6 +215,13 @@ function normalizeWaypoint(waypoint) {
 
 function createWalkerEngine(config, options = {}) {
   const walker = config?.walker || {};
+  /* FRENTE 2 no walker: o corte N_frente so' liga com Perfect + Cluster ativos
+   * no Target/Hoenn (mesma config lida pelo target-engine). */
+  const targetCfg = config?.target || {};
+  const hoennCfg = config?.hoenn || {};
+  const comboW = targetCfg.combo || {};
+  const clusterOn = comboW.clusterLureEnabled !== false && hoennCfg.clusterLureEnabled !== false
+    && (comboW.perfectingLureEnabled === true || hoennCfg.perfectLure === true);
   /* Planejador opcional (ver reconstruction/pathfinder.cjs). Sem ele, ou sem
    * resposta, o motor mantem o passo guloso de sempre. */
   const planner = options && typeof options.stepPlanner?.plan === 'function'
@@ -299,6 +313,8 @@ function createWalkerEngine(config, options = {}) {
   let chainWindow = null;
   let chainProposal = null;
   let chainNextAt = -Infinity;
+  /* Ultimo corte N aplicado (N_base/N_tras/N_frente) — so' diagnostico. */
+  let lastCorridorCut = null;
   const walkTrace = [];
   /* Anti-zigzag (adaptado de nExBot `PathStrategy.smoothDirection`).
    * `isWalkable` e' relativo a direcao: a guarda so pode segurar uma direcao
@@ -1696,6 +1712,85 @@ function createWalkerEngine(config, options = {}) {
     };
   }
 
+  /* ===================== FREIO ELASTICO / CORTE N =====================
+   * Limite por amostra: N = min(N_base, N_tras, N_frente).
+   *   - N_base: orcamento atual da janela cheia (lureStepCap) — preservado.
+   *   - N_tras (anti-telagem): com >= 2 selvagens do MESMO cluster atras do
+   *     primeiro vetor da rota e ao menos um colado na borda interna do
+   *     retangulo conservador, corta no primeiro no' em que algum membro
+   *     sairia do ±7 x ±5 centrado no treinador projetado.
+   *   - N_frente (corte no cluster a frente): com Perfect+Cluster, corta no
+   *     primeiro no' que deixa alcancavel uma ancora cobrindo >= M mobs a
+   *     frente, sem avancar alem do cluster.
+   * Tudo SO' leitura: nao muta o corredor nem marca waypoint visitado. */
+  const behindGroupCut = (nodes, originOcc, sample) => {
+    const creatures = (sample.creatures || []).filter(c => c && c.id !== sample.playerId
+      && !isOwnSummon(c) && isPosition(c.pos) && c.pos.z === sample.position.z
+      && (c.healthPercent ?? c.hp) !== 0);
+    if (creatures.length < 2) return Infinity;
+    const p0 = sample.position;
+    const n1 = nodes[originOcc + 1];
+    if (!n1) return Infinity;
+    /* Vetor da rota: direcao do primeiro passo. */
+    const ux = Math.sign(n1.pos.x - p0.x);
+    const uy = Math.sign(n1.pos.y - p0.y);
+    if (ux === 0 && uy === 0) return Infinity;
+    /* Mob "atras": (mob - p0) . u < 0. */
+    const behind = creatures.filter(c => ((c.pos.x - p0.x) * ux + (c.pos.y - p0.y) * uy) < 0);
+    if (behind.length < 2) return Infinity;
+    /* >= 1 colado na borda interna do retangulo conservador (±7 x ±5). */
+    const nearEdge = behind.some(c => Math.abs(c.pos.x - p0.x) >= CHAIN_VIEW_HALF_X - CHAIN_BEHIND_EDGE_MARGIN
+      || Math.abs(c.pos.y - p0.y) >= CHAIN_VIEW_HALF_Y - CHAIN_BEHIND_EDGE_MARGIN);
+    if (!nearEdge) return Infinity;
+    /* Corta no 1o no' em que qualquer membro do grupo sairia do retangulo
+     * centrado no treinador PROJETADO (o no'). */
+    for (let occ = originOcc + 1; occ < nodes.length; occ++) {
+      const c = nodes[occ].pos;
+      const out = behind.some(m => Math.abs(m.pos.x - c.x) > CHAIN_VIEW_HALF_X
+        || Math.abs(m.pos.y - c.y) > CHAIN_VIEW_HALF_Y);
+      if (out) return occ - originOcc;
+    }
+    return Infinity;
+  };
+
+  const frontGroupCut = (nodes, originOcc, sample) => {
+    if (!clusterOn) return Infinity;
+    const creatures = (sample.creatures || []).filter(c => c && c.id !== sample.playerId
+      && !isOwnSummon(c) && isPosition(c.pos) && c.pos.z === sample.position.z
+      && (c.healthPercent ?? c.hp) !== 0);
+    if (creatures.length < 2) return Infinity;
+    const aoe = Number.isInteger(comboW.perfectingLureRange) && comboW.perfectingLureRange >= 1
+      ? comboW.perfectingLureRange : 2;
+    const explicitMin = Number.isInteger(comboW.minCount) && comboW.minCount > 1 ? comboW.minCount
+      : (Number.isInteger(hoennCfg.minWildsToEngage) && hoennCfg.minWildsToEngage > 0 ? hoennCfg.minWildsToEngage : 1);
+    const M = explicitMin <= 3 ? explicitMin : Math.ceil(explicitMin * 0.75);
+    const chew = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
+    /* Ancora legal = tile walkable coberto por >= M mobs no raio de AoE. */
+    const anchorCoversM = center => {
+      let count = 0;
+      for (const m of creatures) if (chew(center, m.pos) <= aoe) count += 1;
+      return count >= M;
+    };
+    for (let occ = originOcc + 1; occ < nodes.length; occ++) {
+      if (anchorCoversM(nodes[occ].pos)) return occ - originOcc;
+    }
+    return Infinity;
+  };
+
+  function computeThrottleN(sample, nodes, originOcc, lureStepCap) {
+    const base = lureStepCap != null ? lureStepCap : Infinity;
+    const back = behindGroupCut(nodes, originOcc, sample);
+    const front = frontGroupCut(nodes, originOcc, sample);
+    const n = Math.min(base, back, front);
+    const cut = {
+      base: Number.isFinite(base) ? base : null,
+      behind: Number.isFinite(back) ? back : null,
+      front: Number.isFinite(front) ? front : null,
+      n: Number.isFinite(n) ? Math.max(0, n) : null,
+    };
+    return { n: Number.isFinite(n) ? Math.max(0, n) : Infinity, cut };
+  }
+
   function openChainWindow(sample, now, remainingMs, reconciliation, windowOptions = {}) {
     if (!planner?.planTimed || !planner.hasMap() || state.pendingStairs || !waypoints.length) return false;
     const lureStepCap = Number.isInteger(windowOptions?.maxSteps) && windowOptions.maxSteps >= 1
@@ -1789,6 +1884,12 @@ function createWalkerEngine(config, options = {}) {
     }
 
     chainState = CHAIN_STATES.FOLLOW;
+    /* FREIO ELASTICO / CORTE: N = min(N_base, N_tras, N_frente). Aplicado ANTES
+     * de abrir a janela; nao muta o corredor nem marca waypoint visitado. */
+    const throttle = computeThrottleN(sample, corridor.nodes, originOcc, lureStepCap);
+    lastCorridorCut = throttle.cut;
+    const effectiveCap = throttle.n === Infinity ? lureStepCap
+      : Math.min(lureStepCap == null ? Infinity : lureStepCap, throttle.n);
     chainWindow = {
       seq: sample.tick,
       playerId: sample.playerId,
@@ -1800,7 +1901,8 @@ function createWalkerEngine(config, options = {}) {
       corridorSnapshot: corridor.nodes,
       corridorBarrierOcc: corridor.barrierOcc,
       ambiguousStopOcc,
-      lureStepCap,
+      lureStepCap: effectiveCap == null || !Number.isFinite(effectiveCap) ? null : Math.max(0, effectiveCap),
+      cutLimited: Number.isFinite(throttle.n),
       ocupadas,
       persistentes,
       waypointInicial: state.index,
@@ -1826,7 +1928,12 @@ function createWalkerEngine(config, options = {}) {
     const enviados = window.steps.length - window.herdados;
     if (window.passosObservados && enviados) return waitForSample('await-position-sample');
     if (window.steps.length >= CHAIN_MAX_STEPS || now >= window.deadline) return waitForSample('chain-budget');
-    if (window.lureStepCap != null && window.steps.length >= window.lureStepCap) return waitForSample('lure-pace');
+    /* N = 0 (corte anti-telagem / corte no cluster a frente): segura EXPLICITAMENTE
+     * sem andar. Sem isto `maxSteps=0` era descartado e o corredor andava cheio. */
+    if (window.lureStepCap != null && window.lureStepCap <= 0) return waitForSample('corridor-cut');
+    if (window.lureStepCap != null && window.steps.length >= window.lureStepCap) {
+      return waitForSample(window.cutLimited ? 'corridor-cut' : 'lure-pace');
+    }
     if (now < chainNextAt) return hold('cadence');
 
     const nodes = window.corridorSnapshot;
@@ -2006,7 +2113,10 @@ function createWalkerEngine(config, options = {}) {
     }
 
     // Calcula barreira à frente a partir de estOcc para teto absoluto do holdUntil (deadline + graceMs).
-    const tetoJanela = window.deadline + CHAIN_WINDOW_GRACE_MS;
+    // Quando o corredor foi CORTADO por limite/curva (N_tras/N_frente), NAO
+    // adiciona a folga de 900 ms: a seta subiria alem do no' de encontro e
+    // telava (overshoot do seq 48-49, WP 13->14). O teto fica no proprio prazo.
+    const tetoJanela = window.cutLimited ? window.deadline : window.deadline + CHAIN_WINDOW_GRACE_MS;
     const horizonMs = Math.max(duracao, tetoJanela - now);
     const capRemaining = window.lureStepCap != null ? (window.lureStepCap - window.steps.length) : Infinity;
     let tempoAteBarreira = duracao;
@@ -2571,6 +2681,7 @@ function createWalkerEngine(config, options = {}) {
         windowMinimized,
         windowState: windowState ?? (windowMinimized ? 'minimized' : null),
         sinkError,
+        corridorCut: lastCorridorCut,
       };
     },
     canWalkObserved(now) { return now >= chainNextAt; },
