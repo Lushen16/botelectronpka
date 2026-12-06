@@ -1105,7 +1105,7 @@ test('Perfect Lure com minCount=8 e range=15 nao trava esperando selvagens a 10+
     target: {
       monsters: [{ name: '*', range: 15, minCount: 8 }],
       maxDistance: 15,
-      combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c', perfectingLureEnabled: true, perfectingLureRange: 3, perfectingLureHpPercent: 30 },
+      combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c', perfectingLureEnabled: true, perfectingLureRange: 3, perfectingLureHpPercent: 30, clusterLureEnabled: false },
     },
     hoenn: { perfectLure: false, minWildsToEngage: 1, perfectLureTimeoutMs: 10000 },
   }));
@@ -1484,22 +1484,23 @@ test('Frente 2 (b): 5 mobs juntos + 1 preso a 7 SQM atras de parede -> cluster f
   assert.equal(cluster.withinMargin.some(m => m.id === 99), false, 'desgarrado fora do nucleo+2');
   assert.ok(cluster.inAoE.length >= 5, 'os 5 do nucleo fecham o cluster');
 
-  /* A ancora resolve longe da parede e NAO espera o 6o mob. */
+  /* A ancora resolve longe da parede e NAO espera o 6o mob. Com minCount=5 os
+   * 5 do nucleo ja' satisfazem a cota (o desgarrado preso nao conta). */
   const engine = createTargetEngine(config({
     target: {
-      monsters: [{ name: '*', range: 12, minCount: 8 }], maxDistance: 12,
+      monsters: [{ name: '*', range: 12, minCount: 5 }], maxDistance: 12,
       combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c',
         perfectingLureEnabled: true, perfectingLureRange: 2, perfectingLureHpPercent: 30 },
     },
-    hoenn: { perfectLure: false, minWildsToEngage: 8, perfectLureTimeoutMs: 10000 },
+    hoenn: { perfectLure: false, minWildsToEngage: 5, perfectLureTimeoutMs: 10000 },
   }), { mapProvider: () => map });
   const tel = (tick) => ({
     tick, position: { x: 10, y: 12, z: 7 }, playerName: 'Ash',
     ownPokemon: { id: 50, pos: { x: 10, y: 10, z: 7 }, healthPercent: 90 },
     healthPercent: 100, pokemonName: 'Diglett', creatures: wilds,
   });
-  /* clusterTarget para minCount 8 = ceil(6) = 6; com 5 no raio e o desgarrado
-   * fora, a espera ativa expira (maxDist entre os 5 <= 2 -> wait 0) e libera. */
+  /* Com minCount 5, clusterTarget = ceil(3.75) = 4; os 5 no raio fecham e o
+   * desgarrado atras da parede e' ignorado. */
   const res = engine.step(tel(1), createRecorder(), 0);
   assert.equal(res.action, 'combo', 'libera pro combo com os 5 do cluster, sem esperar o preso');
 });
@@ -1514,14 +1515,15 @@ test('Frente 2 (default): cluster liga sem o campo; soh clusterLureEnabled:false
     hoenn: { perfectLure: false, minWildsToEngage: 8, perfectLureTimeoutMs: 10000 },
   });
   const wilds = [...[[99,100],[101,100],[100,99],[100,101]].map(([x,y],i)=>creature(i+1,x,y)),
-    creature(20, 103, 100), creature(21, 100, 103)];
+    creature(20, 103, 100), creature(21, 100, 103), creature(22, 97, 100), creature(23, 100, 97)];
   const tel = (tick) => ({
     tick, position: { x: 100, y: 101, z: 7 }, playerName: 'Ash',
     ownPokemon: { id: 50, pos: { x: 100, y: 100, z: 7 }, healthPercent: 90 },
     healthPercent: 100, pokemonName: 'Diglett', creatures: wilds,
   });
   const map = { tile: () => ({ walkable: true }) };
-  /* SEM o campo: o cluster age por padrao (espera ativa de 450 ms; segura em t=0). */
+  /* 8 mobs >= minCount, mas so' 4 no AoE (clusterTarget 6): o cluster age e
+   * SEGURA em t=0 ate' convergir. SEM o campo = ligado por padrao. */
   const defEngine = createTargetEngine(baseCfg(), { mapProvider: () => map });
   const held = defEngine.step(tel(1), createRecorder(), 0);
   assert.equal(held.reason, 'waiting-perfect-lure', 'padrao ligado: espera ativa do cluster');
@@ -1552,10 +1554,10 @@ test('Frente 2 (c): minCount=8 -> clusterTarget=6 (nao 3); espera ativa <=2200 m
     },
     hoenn: { perfectLure: false, minWildsToEngage: 8, perfectLureTimeoutMs: 10000 },
   }), { mapProvider: () => map });
-  /* 4 no raio 2 + 2 chegando (dist 3, dentro do nucleo+2 mas fora do AoE):
-   * clusterTarget 6. Espera ativa = (3-2)*450 = 450 ms. */
+  /* 8 mobs elegiveis (minCount) — 4 no raio 2 + 4 chegando (dist 3, dentro do
+   * nucleo+2 mas fora do AoE). clusterTarget 6; espera ativa = (3-2)*450 = 450. */
   const wilds = [...[[99,100],[101,100],[100,99],[100,101]].map(([x,y],i)=>creature(i+1,x,y)),
-    creature(20, 103, 100), creature(21, 100, 103)];
+    creature(20, 103, 100), creature(21, 100, 103), creature(22, 97, 100), creature(23, 100, 97)];
   const tel = (tick) => ({
     tick, position: { x: 100, y: 101, z: 7 }, playerName: 'Ash',
     ownPokemon: { id: 50, pos: { x: 100, y: 100, z: 7 }, healthPercent: 90 },
@@ -1564,10 +1566,11 @@ test('Frente 2 (c): minCount=8 -> clusterTarget=6 (nao 3); espera ativa <=2200 m
   const held = engine.step(tel(1), createRecorder(), 0);
   assert.equal(held.reason, 'waiting-perfect-lure', 'ainda dentro da espera ativa');
   assert.equal(held.needed, 6, 'a meta e 6 mobs, nunca 3');
-  /* Mesma amostra (sem nova leitura); passou a espera ativa (>=450) e ja tem
-   * >= max(2, floor(6*0.6)=3) no raio: libera o combo SEM exigir amostra nova. */
+  /* Mesma amostra (sem nova leitura); passou a espera ativa (desconto fisico do
+   * mob mais distante) e ja tem >= max(2, floor(6*0.6)=3) no raio: libera sem
+   * exigir amostra nova. */
   const rec = createRecorder();
-  const released = engine.step(tel(1), rec, 500);
+  const released = engine.step(tel(1), rec, 1000);
   assert.equal(released.action, 'combo', 'espera ativa vencida com >= parcial libera sem nova amostra');
   assert.ok(rec.events.some(e => e.name === 'hotkey' && e.parameter === 'c'));
 });
@@ -1595,5 +1598,73 @@ test('Frente 2 (e): desgarrados nao alteram cursor idx/confirmedAbs/lap do Walke
   assert.equal(messy.state.index, clean.state.index, 'idx intocado por desgarrados');
   assert.equal(messy.state.absIndex, clean.state.absIndex, 'confirmedAbs intocado por desgarrados');
   assert.equal(messy.state.lap, clean.state.lap, 'lap intocado por desgarrados');
+});
+
+/* ============================================================================
+ * POWER PLANT (auditoria ao vivo): minCount=8 em target.monsters[], combo.minCount
+ * AUSENTE, hoenn.minWildsToEngage=1. Steelix (summon) HP cheio.
+ * ==========================================================================*/
+const ppCreature = (id, x, y, patch = {}) => ({ id, name: 'Magneton', type: 1, healthPercent: 100, canAttack: true, pos: { x, y, z: 7 }, ...patch });
+function powerPlantEngine(extraCombo = {}) {
+  return createTargetEngine(config({
+    target: {
+      monsters: [{ name: 'Magneton', range: 15, minCount: 8 }], maxDistance: 15,
+      combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c',
+        perfectingLureEnabled: true, perfectingLureRange: 2, perfectingLureHpPercent: 50, ...extraCombo },
+    },
+    hoenn: { perfectLure: false, minWildsToEngage: 1, perfectLureTimeoutMs: 10000 },
+  }), { mapProvider: () => ({ tile: () => ({ walkable: true }) }) });
+}
+const ppTel = (tick, mobs, petHp = 100) => ({
+  tick, position: { x: 100, y: 101, z: 7 }, playerName: 'Ash',
+  ownPokemon: { id: 50, pos: { x: 100, y: 100, z: 7 }, healthPercent: petHp },
+  healthPercent: 100, pokemonName: 'Steelix', creatures: mobs,
+});
+
+test('Power Plant (b): 8 Magnetons (6 no AoE + 2 desgarrados atras de parede) fecha cluster nos 6 e comba sem esperar os 2', () => {
+  const engine = powerPlantEngine();
+  /* 6 no AoE (raio 2 do summon em 100,100) + 2 longe (desgarrados). */
+  const inPack = [[99,100],[101,100],[100,99],[100,101],[99,99],[101,101]].map(([x,y],i) => ppCreature(i+1, x, y));
+  const stragglers = [ppCreature(90, 112, 100), ppCreature(91, 113, 101)];
+  const mobs = [...inPack, ...stragglers];
+  assert.equal(selectCluster(mobs, 2).inAoE.length, 6, 'cluster fecha nos 6 do nucleo');
+  const r = engine.step(ppTel(1, mobs, 100), createRecorder(), 0);
+  assert.equal(r.action, 'combo', '8 elegiveis (>= minCount): libera o combo sem esperar desgarrados');
+});
+
+test('Power Plant (c): 4 Magnetons com Steelix HP<=50% (embaixo do limite) fura minCount e comba', () => {
+  const engine = powerPlantEngine();
+  const mobs = [[99,100],[101,100],[100,99],[100,101]].map(([x,y],i) => ppCreature(i+1, x, y));
+  /* HP 42 <= perfectingLureHpPercent 50 -> emergencia. */
+  const r = engine.step(ppTel(1, mobs, 42), createRecorder(), 0);
+  assert.equal(r.action, 'combo', 'HP de emergencia fura o minCount e comba');
+});
+
+test('Power Plant (d): so Magnetons na tela NAO conta como prioridade (nao fura minCount)', () => {
+  const rules = [
+    { name: 'Electabuzz', priority: 1, range: 15, minCount: 1 },
+    { name: 'Magneton', priority: 2, range: 15, minCount: 8 },
+    { name: '*', priority: 2, range: 15, minCount: 8 },
+  ];
+  const onlyMagneton = [[99,100],[101,100],[100,99],[100,101]].map(([x,y],i) => ppCreature(i+1, x, y));
+  assert.equal(highestPriorityIds(onlyMagneton, rules).size, 0, 'so regra comum -> nenhum prioritario');
+  /* Com Electabuzz (prioridade 1) presente -> conta como prioritario. */
+  const withElecta = [...onlyMagneton, { id: 300, name: 'Electabuzz', type: 1, healthPercent: 100, canAttack: true, pos: { x: 104, y: 100, z: 7 } }];
+  const ids = highestPriorityIds(withElecta, rules);
+  assert.equal(ids.has(300), true, 'Electabuzz (prio superior) e prioritario');
+  assert.equal(ids.has(1), false, 'Magneton (prio comum) nao e prioritario');
+});
+
+test('Power Plant (e): perfect vem PREENCHIDO (nao null) no retorno do combo', () => {
+  const engine = powerPlantEngine();
+  const inPack = [[99,100],[101,100],[100,99],[100,101],[99,99],[101,101],[99,101],[101,99]]
+    .map(([x,y],i) => ppCreature(i+1, x, y));
+  const r = engine.step(ppTel(1, inPack, 100), createRecorder(), 0);
+  assert.equal(r.action, 'combo');
+  assert.ok(r.perfect && typeof r.perfect === 'object', 'perfect nao pode ser null no combo: ' + JSON.stringify(r.perfect));
+  assert.equal(typeof r.perfect.inAoE, 'number', 'perfect.inAoE presente');
+  assert.equal((r.perfect).wildCount, inPack.length, 'perfect.wildCount = selvagens elegiveis');
+  assert.equal((r.perfect).minCount, 8, 'perfect.minCount = minCount efetivo');
+  assert.ok(typeof (r.perfect).reason === 'string' && r.perfect.reason.length > 0, 'perfect.reason presente');
 });
 

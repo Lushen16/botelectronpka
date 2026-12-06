@@ -1611,12 +1611,12 @@ test('cluster (a): quando ja esta no AoE do summon, pula Best Tile/lureDelay e c
   const map = { tile: () => ({ walkable: true }) };
   const engine = createFrameAutomation({
     target: {
-      monsters: [{ name: '*', range: 15, minCount: 8 }], maxDistance: 15,
+      monsters: [{ name: '*', range: 15, minCount: 6 }], maxDistance: 15,
       combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c',
         perfectingLureEnabled: true, perfectingLureRange: 2, perfectingLureHpPercent: 0,
         bestTileEnabled: true, lureDelay: 5000 },
     },
-    hoenn: { perfectLure: false, minWildsToEngage: 8, perfectLureTimeoutMs: 10000, bestTileMaxWaitMs: 2500 },
+    hoenn: { perfectLure: false, minWildsToEngage: 6, perfectLureTimeoutMs: 10000, bestTileMaxWaitMs: 2500 },
   }, undefined, { mapProvider: () => map });
   /* Summon em (10,10); 6 mobs JA' no raio 2. */
   const mobs = [[10,11],[9,10],[11,10],[10,9],[11,11],[9,9]]

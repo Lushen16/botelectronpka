@@ -2759,6 +2759,43 @@ test('rota com cinco mobs e parede a direita: grupo distante nao congela a passa
 });
 
 /* ============================================================================
+ * POWER PLANT (ao vivo): minCount=8 em target.monsters[], combo.minCount AUSENTE,
+ * hoenn.minWildsToEngage=1. 3-4 Magnetons à frente com Steelix 100% HP NAO
+ * podem cortar N_base=14 -> 1 nem parar o lure.
+ * ========================================================================== */
+test('Power Plant (a): 3-4 Magnetons a frente com Steelix 100% -> frontGroupCut null, cutLimited false, Target luring', async t => {
+  let now = 10000; let receive;
+  const provider = { start(fn) { receive = fn; }, stop() {} };
+  const sink = { stepAsync() { return { accepted: true }; }, releaseWalk() { return true; } };
+  const tile = () => ({ seen: true, walkable: true, speed: 10 });
+  const runtime = new EngineRuntime({ now: () => now, automatic: false, mapProvider: () => ({ tile }),
+    openAdapter: params => openChainAdapter({ ...params, provider, sink, now: () => now }) });
+  await runtime.setModules('walker', true, 77, { telemetry: { mode: 'chain', intervalMs: 5000 },
+    target: { monsters: [{ name: 'Magneton', range: 15, minCount: 8 }], maxDistance: 15,
+      combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c',
+        perfectingLureEnabled: true, perfectingLureRange: 2, perfectingLureHpPercent: 50 } },
+    hoenn: { perfectLure: false, minWildsToEngage: 1, perfectLureTimeoutMs: 10000 },
+    walker: { loop: false, stepIntervalMs: 400, waypoints: [{ action: 'walk', param: '', pos: { x: 200, y: 100, z: 7 } }] } });
+  t.after(() => runtime.close());
+  const magneton = (id, x, y) => ({ id, name: 'Magneton', type: 1, healthPercent: 100, canAttack: true, pos: { x, y, z: 7 } });
+  /* 4 Magnetons à frente (leste) do Steelix em (100,100). */
+  const pack = [magneton(11, 108, 100), magneton(12, 109, 100), magneton(13, 108, 101), magneton(14, 109, 101)];
+  now = 10000;
+  receive({ seq: 1, sampledAtMs: 10000, player: { id: 1, pos: { x: 100, y: 100, z: 7 }, hp: 100 },
+    ownPokemon: { id: 50, name: 'Steelix', hp: 100, pos: { x: 100, y: 100, z: 7 }, healthPercent: 100 },
+    creaturesAvailable: true, creatures: pack });
+  const res = await runtime.tick();
+  const diag = runtime.automation.walker.chainDiagnostics;
+  assert.ok(diag.corridorCut, 'deve publicar corridorCut');
+  assert.equal(diag.corridorCut.front, null, 'com 4 < minCount=8, N_frente NAO corta: ' + JSON.stringify(diag.corridorCut));
+  assert.equal(diag.corridorCut.limited, false, 'cutLimited=false (nao houve corte frontal/traseiro)');
+  /* Target NAO comba: com 4 Magnetons < minCount e HP cheio nao sai combo/attack. */
+  const emitted = Array.isArray(res.emitted) ? res.emitted.map(e => e[0]) : [];
+  assert.equal(emitted.includes('talk') || emitted.includes('attack') || emitted.includes('potion'), false,
+    'nao dispara combo/attack com 4 e HP cheio: ' + JSON.stringify(emitted));
+});
+
+/* ============================================================================
  * PATCH GPT-SOL (c) — FREIO N_tras (anti-telagem): corredor livre mantem o
  * orcamento cheio (12-14); 2+ mobs ATRAS colados na borda do ±7 x ±5 reduzem N
  * (N_tras) para nao telar. So' leitura — nao muta corredor nem waypoint.
@@ -2817,7 +2854,7 @@ test('Corte (d): cluster a frente trunca o corredor no no de encontro (N_frente 
     walker: { loop: false, stepIntervalMs: 400, waypoints: [{ action: 'walk', param: '', pos: { x: 200, y: 100, z: 7 } }] } });
   t.after(() => runtime.close());
   const mob = (id, x, y) => ({ id, type: 1, name: 'Magnemite', healthPercent: 100, canAttack: true, pos: { x, y, z: 7 } });
-  const pack = [101, 102, 103, 104, 105, 106].map((id, i) => mob(id, 110 + (i % 3), 98 + Math.floor(i / 3) * 2));
+  const pack = [101, 102, 103, 104, 105, 106, 107, 108].map((id, i) => mob(id, 110 + (i % 4), 99 + Math.floor(i / 4) * 2));
   now = 10000;
   receive({ seq: 1, sampledAtMs: 10000, player: { id: 1, pos: { x: 100, y: 100, z: 7 }, hp: 100 },
     creaturesAvailable: true, creatures: pack });

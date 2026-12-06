@@ -1,6 +1,6 @@
 'use strict';
 
-const { sameTile, samePlane, planeDistance, direction, isPosition } = require('./shared.cjs');
+const { sameTile, samePlane, planeDistance, direction, isPosition, matchesName } = require('./shared.cjs');
 const { createDirectionGuard } = require('./direction-guard.cjs');
 
 const ACTIONS = Object.freeze(['walk', 'safespot', 'box', 'stairs', 'wait', 'say']);
@@ -1761,9 +1761,31 @@ function createWalkerEngine(config, options = {}) {
     if (creatures.length < 2) return Infinity;
     const aoe = Number.isInteger(comboW.perfectingLureRange) && comboW.perfectingLureRange >= 1
       ? comboW.perfectingLureRange : 2;
-    const explicitMin = Number.isInteger(comboW.minCount) && comboW.minCount > 1 ? comboW.minCount
+    /* `minCount` EFETIVO alinhado ao target-engine: a regra de `target.monsters[]`
+     * que casa com os candidatos observados manda; `combo.minCount` e
+     * `hoenn.minWildsToEngage` sao apenas fallback. Bug Power Plant: a regra
+     * `minCount=8` estava em `target.monsters[]` e o walker caia em
+     * `hoenn.minWildsToEngage=1`, cortando N_base=14 -> 1 com 3 mobs em luring. */
+    const monsters = Array.isArray(targetCfg.monsters) ? targetCfg.monsters : [];
+    let ruleMin = null;
+    for (const mob of creatures) {
+      for (const row of monsters) {
+        if (!row || typeof row !== 'object') continue;
+        const pattern = typeof row.name === 'string' && row.name.trim() ? row.name.trim() : '*';
+        if (matchesName(mob.name, pattern)
+            && Number.isInteger(row.minCount) && row.minCount > 1) {
+          ruleMin = ruleMin === null ? row.minCount : Math.max(ruleMin, row.minCount);
+        }
+      }
+    }
+    const fallbackMin = Number.isInteger(comboW.minCount) && comboW.minCount > 1 ? comboW.minCount
       : (Number.isInteger(hoennCfg.minWildsToEngage) && hoennCfg.minWildsToEngage > 0 ? hoennCfg.minWildsToEngage : 1);
-    const M = explicitMin <= 3 ? explicitMin : Math.ceil(explicitMin * 0.75);
+    const minCount = ruleMin !== null ? ruleMin : fallbackMin;
+    /* N_frente so' atua DEPOIS que o grupo elegivel ja' atinge o minCount
+     * efetivo. Com menos que isso o Walker precisa ANDAR para juntar mobs —
+     * cortar aqui travaria a rota com 3-4 mobs comuns e HP cheio. */
+    if (creatures.length < minCount) return Infinity;
+    const M = minCount <= 3 ? minCount : Math.ceil(minCount * 0.75);
     const chew = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
     /* Ancora legal = tile walkable coberto por >= M mobs no raio de AoE. */
     const anchorCoversM = center => {
@@ -1782,11 +1804,18 @@ function createWalkerEngine(config, options = {}) {
     const back = behindGroupCut(nodes, originOcc, sample);
     const front = frontGroupCut(nodes, originOcc, sample);
     const n = Math.min(base, back, front);
+    /* `limited` = true SO' quando N_tras ou N_frente reduzem o N_base. Um teto
+     * `base` finito (janela cheia normal do lure-pace) NAO e' corte: o corredor
+     * livre continua com a folga de janela cheia. Bug provado na Power Plant:
+     * `base=14` ja' marcava cutLimited e matava a folga de 900 ms sem corte. */
+    const limited = (Number.isFinite(back) && back < base)
+      || (Number.isFinite(front) && front < base);
     const cut = {
       base: Number.isFinite(base) ? base : null,
       behind: Number.isFinite(back) ? back : null,
       front: Number.isFinite(front) ? front : null,
       n: Number.isFinite(n) ? Math.max(0, n) : null,
+      limited,
     };
     return { n: Number.isFinite(n) ? Math.max(0, n) : Infinity, cut };
   }
@@ -1902,7 +1931,7 @@ function createWalkerEngine(config, options = {}) {
       corridorBarrierOcc: corridor.barrierOcc,
       ambiguousStopOcc,
       lureStepCap: effectiveCap == null || !Number.isFinite(effectiveCap) ? null : Math.max(0, effectiveCap),
-      cutLimited: Number.isFinite(throttle.n),
+      cutLimited: throttle.cut.limited === true,
       ocupadas,
       persistentes,
       waypointInicial: state.index,

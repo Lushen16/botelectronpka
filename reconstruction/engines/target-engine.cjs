@@ -282,6 +282,14 @@ function clusterConvergenceWaitMs(maxDist, aoeRadius) {
 function highestPriorityIds(pool, rules) {
   const ids = new Set();
   if (!Array.isArray(rules) || !rules.length || !Array.isArray(pool)) return ids;
+  /* So' marca prioridade quando ha' DIFERENCA REAL de prioridade entre regras
+   * configuradas. Com uma unica regra (ex.: so' `*`/Magnetons) toda a tela
+   * seria "prioritaria" e furaria o minCount indevidamente. */
+  const priorities = new Set();
+  for (const rule of rules) {
+    if (rule && Number.isFinite(rule.priority)) priorities.add(rule.priority);
+  }
+  if (priorities.size < 2) return ids;
   let best = Infinity;
   for (const rule of rules) {
     if (rule && Number.isFinite(rule.priority) && rule.priority < best) best = rule.priority;
@@ -862,20 +870,33 @@ function createTargetEngine(config, options = {}) {
     const hasExplicitMinCount = rules.some(r => Number.isInteger(r?.minCount) && r.minCount > 1);
     const lureReady = (perfectLure || !hasExplicitMinCount) && minWilds > 0 && detected >= minWilds;
     const inCombat = forceClear || context.inCombat === true;
-    /* FRENTE 2 — gate do cluster. Em modo cluster (opt-in), um cluster denso com
-     * pelo menos a fracao parcial (ou alvo prioritario) e' razao para ENTRAR no
-     * combate e deixar a convergencia ativa decidir esperar/soltar — sem isso o
-     * gate inicial devolveria `luring` e nunca avaliaria o cluster. */
+    /* `minCount` EFETIVO a partir da regra aplicavel (target.monsters[]), com
+     * combo.minCount/hoenn.minWildsToEngage apenas como fallback. */
+    const effectiveMinCount = hasExplicitMinCount
+      ? Math.max(...rules.filter(r => Number.isInteger(r?.minCount) && r.minCount > 1).map(r => r.minCount))
+      : (minWilds > 0 ? minWilds : 1);
+    const priorityIdsGate = highestPriorityIds(pool, rules);
+    const realPriorityPresent = priorityIdsGate.size > 0;
+    /* FRENTE 2 — gate do cluster. O cluster so' pode ENTRAR no combate quando:
+     *   - ja' existe `minCount` efetivo de selvagens elegiveis na tela; OU
+     *   - emergencia de HP do Pokemon/treinador; OU
+     *   - alvo de prioridade REALMENTE superior presente.
+     * Bug Power Plant: com 4 Magnetons (minCount=8) e Steelix full HP o gate
+     * entrava com a fracao parcial (0.6) e parava o lure. Agora, sem cota, sem
+     * emergencia e sem prioridade real, o Target segue em `luring`. */
     const clusterOn = comboEnabled && perfectingLureEnabled && !forceClear
       && (combo.clusterLureEnabled !== false && hoenn.clusterLureEnabled !== false);
+    const clusterGateOpen = pool.length >= effectiveMinCount
+      || isPerfectHpEmergency || isHpEmergency || realPriorityPresent
+      /* Sobrevivente de um Perfect ja' fechado: repete o combo sem exigir a cota
+       * inteira de novo (contrato do finishCombo/survivorRepeat). */
+      || state.survivorRepeat === true;
     let gateCluster = null;
-    if (clusterOn) {
+    if (clusterOn && clusterGateOpen) {
       const aoeRadiusGate = Number.isInteger(combo.perfectingLureRange) && combo.perfectingLureRange >= 1
         ? combo.perfectingLureRange : 2;
-      const gateClusterBase = hasExplicitMinCount
-        ? Math.max(...rules.filter(r => Number.isInteger(r?.minCount) && r.minCount > 1).map(r => r.minCount))
-        : (minWilds > 0 ? minWilds : 1);
-      const cluster = selectCluster(pool, aoeRadiusGate, { priorityIds: highestPriorityIds(pool, rules) });
+      const gateClusterBase = effectiveMinCount;
+      const cluster = selectCluster(pool, aoeRadiusGate, { priorityIds: priorityIdsGate });
       if (cluster) {
         const cTarget = clusterTargetFor(gateClusterBase);
         const partialOk = Math.max(2, Math.floor(cTarget * 0.6));
@@ -918,6 +939,9 @@ function createTargetEngine(config, options = {}) {
     const activeUuid = rosterUuid(telemetry, telemetry.pokemonName);
     const emitted = [];
     const send = (name, parameter, extra) => { sink.command(name, parameter, extra); emitted.push([name, parameter]); };
+    /* Resumo `perfect` do ciclo (preenchido no bloco Perfect/Cluster) para o
+     * monitor: tambem vai nos retornos de combo/attack, nao so' na espera. */
+    let perfectInfo = null;
 
     if (state.targetId !== creature.id) {
       const hadTarget = state.targetId !== null;
@@ -1124,15 +1148,29 @@ function createTargetEngine(config, options = {}) {
           const priorityOk = priorityInAoE >= 1;
           const converged = inAoE >= clusterTarget;
           const waitElapsed = waited >= convWaitMs;
-          /* Ja' na box observada: libera na hora (sem esperar convergencia). */
-          const release = isPerfectHpEmergency || isTimeout || alreadyInBox
+          /* Ja' na box observada: libera na hora (sem esperar convergencia).
+           * Sobrevivente de um Perfect ja' fechado com >=1 no AoE tambem libera
+           * (contrato do finishCombo/survivorRepeat) sem exigir a cota de novo. */
+          const survivorRelease = state.survivorRepeat === true && inAoE >= 1;
+          const release = survivorRelease || isPerfectHpEmergency || isTimeout || alreadyInBox
             || converged || (waitElapsed && (inAoE >= partialOk || priorityOk));
+          /* Resumo `perfect` para o monitor — vale tanto na espera quanto no
+           * combo. `reason` = por que liberou (ou por que espera). */
+          perfectInfo = {
+            inAoE, centroidCount: cluster.inAoE.length, wildCount: effectivePool.length,
+            minCount: baseMin, target: creature.id ?? null, clusterTarget,
+            convergenceWaitMs: convWaitMs, convWaitElapsed: waitElapsed,
+            hpEmergency: isPerfectHpEmergency, priorityInAoE,
+            reason: release
+              ? (isPerfectHpEmergency ? 'hp-emergency' : isTimeout ? 'timeout'
+                : alreadyInBox ? 'in-box' : converged ? 'converged' : 'partial-wait-elapsed')
+              : 'cluster-wait',
+          };
           if (!release) {
             return { action: 'combat', emitted, targetId: creature.id,
               reason: 'waiting-perfect-lure', inBox: inAoE, needed: clusterTarget,
               clusterTarget, convergenceWaitMs: convWaitMs, clusterInAoE: inAoE,
-              perfect: { wait: 'cluster', inBox: inAoE, needed: clusterTarget,
-                centroidInAoE: cluster.inAoE.length, convergenceWaitMs: convWaitMs } };
+              perfect: perfectInfo };
           }
         }
         /* Sem cluster (nenhum selvagem valido): cai no combo para seguir a rota. */
@@ -1154,8 +1192,14 @@ function createTargetEngine(config, options = {}) {
          * selvagem na box, libera o combo para ele sem esperar o Min Count
          * inteiro de novo. Logica escopada a `perfectLure` (ver finishCombo). */
         if (!(state.survivorRepeat === true && monstersInBox.length >= 1)) {
+          perfectInfo = {
+            inAoE: monstersInBox.length, centroidCount: monstersInBox.length,
+            wildCount: effectivePool.length, minCount: requiredInBox,
+            target: creature.id ?? null, reason: 'legacy-wait',
+          };
           return { action: 'combat', emitted, targetId: creature.id,
-            reason: 'waiting-perfect-lure', inBox: monstersInBox.length, needed: requiredInBox };
+            reason: 'waiting-perfect-lure', inBox: monstersInBox.length, needed: requiredInBox,
+            perfect: perfectInfo };
         }
       }
     }
@@ -1286,7 +1330,7 @@ function createTargetEngine(config, options = {}) {
             if (nativeLockMs > 0) state.skillLockUntil = Math.max(state.skillLockUntil, now + nativeLockMs);
             state.comboPokemonName = telemetry.pokemonName;
             state.lastSkillCommand = { name: 'hotkey', parameter: nativeHotkey };
-            return { action: 'combo', emitted, targetId: creature.id, step: state.comboIndex, native: true };
+            return { action: 'combo', emitted, targetId: creature.id, step: state.comboIndex, native: true, perfect: perfectInfo };
           }
           return { action: 'combat', emitted, targetId: creature.id, native: true };
         }
@@ -1314,14 +1358,14 @@ function createTargetEngine(config, options = {}) {
             if (nativeLockMs > 0) state.skillLockUntil = Math.max(state.skillLockUntil, now + nativeLockMs);
             state.comboPokemonName = telemetry.pokemonName;
             state.lastSkillCommand = { name: 'combo', parameter: '!autocombo' };
-            return { action: 'combo', emitted, targetId: creature.id, step: state.comboIndex, native: true };
+            return { action: 'combo', emitted, targetId: creature.id, step: state.comboIndex, native: true, perfect: perfectInfo };
           }
           return { action: 'combat', emitted, targetId: creature.id, native: true };
         }
         return { action: 'combat', emitted, targetId: creature.id,
           reason: state.comboAt.ready(now, nativeComboWaitMs(combo, hoenn)) ? 'combo-done' : 'await-combo-window', native: true };
       }
-      return { action: 'attack', emitted, targetId: creature.id, reason: 'empty-combo' };
+      return { action: 'attack', emitted, targetId: creature.id, reason: 'empty-combo', perfect: perfectInfo };
     }
     if (state.comboIndex >= steps.length) return { action: 'combat', emitted, targetId: creature.id, reason: 'combo-done' };
     if (!comboReady(now, settings.globalCooldownMs, emergencyComboStart || alreadyInBox)) return { action: 'combat', emitted, targetId: creature.id };
@@ -1361,7 +1405,7 @@ function createTargetEngine(config, options = {}) {
       state.comboPokemonName = telemetry.pokemonName;
       state.lastSkillCommand = { name: 'talk', parameter: move };
     }
-    return { action: 'combo', emitted, targetId: creature.id, step: state.comboIndex, total: steps.length };
+    return { action: 'combo', emitted, targetId: creature.id, step: state.comboIndex, total: steps.length, perfect: perfectInfo };
   }
 
   return {
