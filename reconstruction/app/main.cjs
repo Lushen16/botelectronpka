@@ -35,12 +35,25 @@ const {
   bootProviders,
   createReconnectCoordinator,
 } = require('./provider-guard.cjs');
+const { createRuntimeReaderSupervisor, readerSampleFields } = require('./reader-supervisor.cjs');
 const os = require('node:os');
 const { OtmmReader } = require('../otmm.cjs');
 const { createPathPlanner } = require('../pathfinder.cjs');
 const { createShortcutManager } = require('./shortcuts.cjs');
 const { acquireSingleInstanceLock, createRelaunchHandler } = require('./relaunch.cjs');
 const root = path.resolve(__dirname, '../..');
+/* Log duravel de ciclo de vida em ESCOPO DE MODULO: cobre excecoes fatais e
+ * `render-process-gone` que acontecem fora do escopo da janela. O logger da
+ * execucao (`recordLifecycle`) reusa `appendLifecycleLine`. */
+const MODULE_LIFECYCLE_PATH = path.join(root, 'local-data', 'walker-lifecycle.jsonl');
+function appendLifecycleLine(entry) {
+  if (process.env.PKA_LIFECYCLE_LOG === '0') return;
+  try {
+    fs.mkdirSync(path.dirname(MODULE_LIFECYCLE_PATH), { recursive: true });
+    const line = { at: new Date().toISOString(), ...entry };
+    fs.appendFileSync(MODULE_LIFECYCLE_PATH, JSON.stringify(line) + '\n');
+  } catch {}
+}
 require(path.join(root, 'extracted_v3.3.1/bytecode-runtime.cjs'));
 const configSharing = require(path.join(root, 'extracted_v3.3.1/lib/config-sharing.jsc'));
 const legado = require(path.join(root, 'extracted_v3.3.1/lib/legacy.jsc'));
@@ -222,6 +235,7 @@ async function handlePauseHotkey() {
   const st = engineRuntime.state;
   const activeMods = Array.isArray(st?.modules) ? st.modules : [];
   if (!activeMods.length) {
+    engineRuntime.cancelReaderRestore?.();
     if (window && !window.isDestroyed()) {
       window.webContents.send('pka:notice', { kind: 'info', message: 'Nenhum módulo ativo para pausar.' });
     }
@@ -429,6 +443,7 @@ function stopLiveProvider() {
   if (itemProvider) { killTree(itemProvider.pid); try { itemProvider.kill(); } catch {} itemProvider = null; }
   if (creatureProvider) { killTree(creatureProvider.pid); try { creatureProvider.kill(); } catch {} creatureProvider = null; }
   if (!liveProvider) return;
+  appendLifecycleLine({ event: 'stop', reason: 'stop-provider', origin: 'main' });
   killTree(liveProvider.pid);
   try { liveProvider.kill(); } catch (_) { /* ignore */ }
   liveProvider = null;
@@ -607,7 +622,7 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
       return own || controller?.sessions?.[0] || null;
     },
     send: (channel, value) => { if (window && !window.isDestroyed()) window.webContents.send(channel, value); },
-    onPause: () => { void engineRuntime?.pause().catch(() => {}); },
+    onPause: () => { void engineRuntime?.pause({ operator: true }).catch(() => {}); },
   });
   const runtimePort = !engineRuntime ? null : {
     get sessions() { return (engineRuntime.sessions || []).map(applyBuildSessionState); },
@@ -888,10 +903,56 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
       fs.appendFileSync(monitorLogPath, JSON.stringify(entry) + '\n');
     } catch {}
   };
-  engineRuntime?.on('change', () => {
+  /* LOG DURAVEL DE CICLO DE VIDA: uma linha por transicao (stop/fault/
+   * reader-exit/stale/reconnect/close/pausa critica), mesmo com modulos vazios.
+   * Inclui motivo, origem, geracao, PID, seq, idade da amostra e ultimo HP valido
+   * (nunca reutiliza HP/ownPos velho como amostra nova depois de seq=0). */
+  const recordLifecycle = (entry) => {
+    if (smoke || audit || liveAudit || liveChannelAudit || process.env.PKA_LIFECYCLE_LOG === '0') return;
+    try {
+      const rtState = engineRuntime?.state || {};
+      const session = engineRuntime?.adapter?.providerRunning === false ? null : controller?.sessions?.[0];
+      const { seq, ageMs, hp } = readerSampleFields(session);
+      appendLifecycleLine({
+        event: entry.event,
+        reason: entry.reason ?? null,
+        origin: entry.origin ?? 'main',
+        generation: entry.generation ?? supervisor?.state?.().generation ?? null,
+        pid: entry.pid ?? engineRuntime?.pid ?? null,
+        seq,
+        ageMs,
+        hp,
+        modules: Array.isArray(rtState.modules) ? [...rtState.modules] : [],
+        ...entry.extra,
+      });
+    } catch {}
+  };
+  /* Supervisor do leitor por geracao (recicla + auto-restauracao segura). */
+  const supervisor = createRuntimeReaderSupervisor(engineRuntime, {
+    periodMs: 5000,
+    getConfig: pid => runtimeConfig(activeNormalizedConfig(), pid),
+    onLog: info => recordLifecycle({ event: info.event, reason: info.cause || null,
+      origin: 'reader-supervisor', pid: info.pid ?? null, generation: info.generation,
+      extra: { attempts: info.attempts, lastKnownHp: info.lastValidHp, blocked: info.blocked, error: info.error } }),
+  });
+  engineRuntime?.on?.('reader-exit', info => {
+    recordLifecycle({ event: 'reader-exit', reason: 'process-exit', origin: 'adapter',
+      generation: supervisor.state().generation, pid: info?.pid ?? null, seq: info?.seq ?? null,
+      extra: { code: info?.code ?? null, signal: info?.signal ?? null, lastReaderSeq: info?.lastFrame?.seq ?? null } });
+    void supervisor.request('reader-exit');
+  });
+  engineRuntime?.on?.('change', () => {
     recordWalkMonitor('change');
     if (window && !window.isDestroyed()) window.webContents.send('pka:snapshot', controller.snapshot());
     const state = engineRuntime.state;
+    if (state.status === 'input-uncertain') {
+      const fault = engineRuntime.last?.faults?.at(-1);
+      recordLifecycle({ event: 'fault', reason: 'input-uncertain', origin: 'transport', extra: {
+        command: fault?.name, error: fault?.error, exitStatus: fault?.exitStatus,
+        errorCode: fault?.errorCode, win32Error: fault?.win32Error, eventsSent: fault?.eventsSent,
+        cleanupEventsSent: fault?.cleanupEventsSent, windowState: fault?.windowState,
+      } });
+    }
     if (state.status === 'error' && state.error && window && !window.isDestroyed()) {
       window.webContents.send('pka:notice', { kind: 'error', message: state.error });
     }
@@ -926,7 +987,11 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
     window.webContents.send('pka:closing');
   });
   window.webContents.on('will-navigate', event => event.preventDefault());
-  window.webContents.on('render-process-gone', (event, details) => failures.push({ kind: 'renderer', reason: details.reason }));
+  window.webContents.on('render-process-gone', (event, details) => {
+    failures.push({ kind: 'renderer', reason: details.reason });
+    try { recordLifecycle({ event: 'close', reason: 'render-process-gone', origin: 'renderer',
+      extra: { detail: details.reason, exitCode: details.exitCode ?? null } }); } catch {}
+  });
   window.webContents.on('console-message', (event, ...args) => {
     const details = typeof args[0] === 'object' ? args[0] : { level: args[0], message: args[1] };
     if (details.level === 'error' || details.level === 3) failures.push({ kind: 'console', message: details.message });
@@ -978,12 +1043,16 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
   const relaunchApp = createRelaunchHandler({
     app,
     session,
-    onBeforeClose: () => { closing = true; stopReaderInvariant(); },
+    onBeforeClose: () => {
+      closing = true;
+      stopReaderInvariant();
+      appendLifecycleLine({ event: 'relaunch', reason: 'ui-button', origin: 'main', pid: process.pid });
+    },
     unregisterShortcuts: () => { globalShortcut.unregisterAll(); },
     closeLook: () => { lookWindow?.destroy(); },
     closeMonitor: () => { monitor?.close(); },
     closeRuntime: () => engineRuntime?.close(),
-    stopProviders: () => stopLiveProvider(),
+    stopProviders: () => { try { supervisor?.stop?.(); } catch {} stopLiveProvider(); },
     getWindow: () => window,
   });
   ipcMain.handle('pka-app:relaunch', async event => {
@@ -1046,6 +1115,7 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
       for (const timer of invariantTimers) clearTimeout(timer);
     };
 
+    let checkingReader = false;
     const liveTimer = setInterval(() => {
       if (!window || window.isDestroyed()) {
         clearInterval(liveTimer);
@@ -1054,23 +1124,28 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
       if (!liveProvider && !simEnabled && legacySpawnAllowed()) {
         startLiveProvider(activeNormalizedConfig());
       }
-      if (!audit && !simEnabled && engineRuntime && isChainModeActive()) {
+      if (!audit && !simEnabled && engineRuntime && isChainModeActive() && !checkingReader) {
         const cfg = activeNormalizedConfig();
+        checkingReader = true;
         Promise.resolve().then(async () => {
+          await supervisor.poll();
+          const reader = supervisor.state();
+          if (reader.recovering || reader.retryPending || reader.pendingRestore.length) return;
           const outcome = await reconnectCoordinator.tick({
             connected: engineRuntime.connected,
             currentPid: engineRuntime.pid,
             providerRunning: engineRuntime.adapter?.providerRunning !== false,
             normalizedConfig: cfg,
           });
-          /* Teto de sessao chain e cooldown REMOVIDOS (pedido do operador):
-           * o coordenador nao emite mais 'cooldown-stop'. Sessao segue enquanto
-           * o cliente estiver vivo, sem pausa de 5 min. Handler mantido apenas
-           * como no-op defensivo caso um coordenador antigo devolva o sinal. */
+          if (outcome.action === 'reconnected') {
+            recordLifecycle({ event: 'reconnect', reason: 'coordinator', origin: 'main',
+              generation: supervisor.state().generation });
+          }
           if (outcome.action === 'cooldown-stop') {
             console.warn('[chain] teto de sessao ignorado (limite removido).');
           }
-        }).catch(() => {});
+        }).catch(error => recordLifecycle({ event: 'fault', reason: 'reader-check',
+          extra: { error: error.message } })).finally(() => { checkingReader = false; });
       }
       recordWalkMonitor('sample');
       window.webContents.send('pka:snapshot', controller.snapshot());
@@ -1078,6 +1153,7 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
     window.on('closed', () => {
       clearInterval(liveTimer);
       stopReaderInvariant();
+      recordLifecycle({ event: 'close', reason: 'window-closed', origin: 'main' });
     });
   }
   if (liveAudit) {
@@ -1148,3 +1224,24 @@ app.on('window-all-closed', () => { stopLiveProvider(); app.quit(); });
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => { stopLiveProvider(); app.quit(); });
 }
+/* Excecoes fatais e promessas nao tratadas viram linha duravel de ciclo de vida
+ * (o processo pode morrer logo em seguida; o log fica). */
+let exitingAfterFault = false;
+function exitAfterFault(error, reason) {
+  appendLifecycleLine({ event: 'fault', reason, origin: 'process',
+    error: error && (error.stack || error.message) ? String(error.stack || error.message).slice(0, 4000) : String(error) });
+  if (exitingAfterFault) return;
+  exitingAfterFault = true;
+  const deadline = setTimeout(() => process.exit(1), 1200);
+  if (engineRuntime) {
+    engineRuntime.paused = true;
+    engineRuntime.epoch++;
+    engineRuntime.stopTimer?.();
+  }
+  Promise.resolve().then(() => engineRuntime?.adapter?.releaseWalk?.()).catch(() => {}).finally(() => {
+    clearTimeout(deadline);
+    process.exit(1);
+  });
+}
+process.on('uncaughtException', error => exitAfterFault(error, 'uncaughtException'));
+process.on('unhandledRejection', reason => exitAfterFault(reason, 'unhandledRejection'));

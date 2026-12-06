@@ -11,7 +11,8 @@ function chainRvaFor(wanted = {}) {
 
 const SUPPORTED_SHA256 = 'ed2560a00801b26796d8d666cf46d503a0c25c56075338e9102baef0d2f9c986';
 
-async function openChainAdapter({ pid, config, signal, provider: givenProvider, sink: givenSink, now = Date.now, pidFile = null } = {}) {
+async function openChainAdapter({ pid, config, signal, provider: givenProvider, providerFactory = createLiveProvider,
+  sink: givenSink, now = Date.now, pidFile = null } = {}) {
   const wanted = config?.telemetry || {};
   const intervalMs = givenProvider
     ? Math.max(2000, Number(wanted.intervalMs) || PROD_MIN_INTERVAL_MS) : PROD_MIN_INTERVAL_MS;
@@ -23,7 +24,13 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
   const tileBlocksRva = wanted.mapTileBlocksRva || wanted.tileBlocksRva
     || (wantItems && wanted.executableSha256 ? profile.mapTileBlocksRvaFor(wanted.executableSha256) : null);
   const tileRadius = wanted.tileRadius;
-  const provider = givenProvider || createLiveProvider({
+  const events = new EventEmitter();
+  let latest = null;
+  let closed = false;
+  let providerStopped = false;
+  let consecutiveHotkeyFailures = 0;
+  let failedHotkeySeq = null;
+  const provider = givenProvider || providerFactory({
     pid,
     name,
     chainRva: wanted.chainRva || chainRvaFor(wanted) || CHAIN_RVA,
@@ -33,10 +40,14 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
     intervalMs,
     maxSessionMin,
     pidFile: pidFile || wanted.pidFile || null,
+    onExit: info => { try { events.emit('reader-exit', info || {}); } catch {} },
   });
   const sink = givenSink || createLiveSink({ pid });
-  const events = new EventEmitter();
-  let latest = null;
+  function stopProvider() {
+    if (providerStopped) return;
+    providerStopped = true;
+    provider.stop();
+  }
   const BASE_COMMANDS = ['walk', 'attack', 'order', 'talk', 'combo', 'potion', 'hotkey', 'stop'];
   const itemsAvailable = () => latest?.itemsAvailable === true && Array.isArray(latest.items);
   const currentCommands = () => ((wantItems || itemsAvailable()) ? [...BASE_COMMANDS, 'useWith'] : [...BASE_COMMANDS]);
@@ -45,9 +56,10 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
     latest = frame;
     events.emit('frame', frame);
   });
-  if (signal) signal.addEventListener('abort', () => provider.stop(), { once: true });
+  if (signal) signal.addEventListener('abort', stopProvider, { once: true });
 
   const adapter = {
+    get closed() { return closed; },
     get supportedCommands() { return currentCommands(); },
     capabilities: () => ({ state: 'valid', contract: 'pka-capabilities', version: 1, server: 'chain', serverValid: true, commands: currentCommands(), effects: [], unrecognised: [], reason: null }),
     on: (event, handler) => { events.on(event, handler); return adapter; },
@@ -147,6 +159,7 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
     },
     walkTimeoutMs: 3500,
     async command(name, parameter, { canDispatch, extra } = {}) {
+      if (closed) return { status: 0, delivered: false, cancelled: true };
       if (name !== 'walk' && extra?.keepWalk !== true && !await adapter.releaseWalk()) {
         return { status: 0, delivered: false, error: 'Soltura da seta pendente' };
       }
@@ -169,6 +182,20 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
           return { status: 0, delivered: false, transient: true, error: result.error, ...winMeta };
         }
         if (!result.accepted) {
+          /* ENVIO INCERTO (exit != 0 com JSON estruturado, sem rejeicao
+           * definitiva): NAO derruba a automacao nem faz retry cego. Solta a
+           * seta e devolve `transient` para o runtime aguardar a proxima
+           * amostra. Rejeicao DEFINITIVA (ex.: minimized com Win32 error 5,
+           * sem transient) continua disparando `fault` como antes. */
+          const sendUncertain = Number.isInteger(result.exitStatus) && result.transient !== true
+            ? true : false;
+          if (sendUncertain) {
+            try { if (typeof adapter.releaseWalk === 'function') await adapter.releaseWalk(); } catch {}
+            return { status: 0, delivered: false, transient: true, sendUncertain: true,
+              exitStatus: result.exitStatus,
+              error: result.error || ('envio incerto (exit ' + result.exitStatus + ')'),
+              ...winMeta };
+          }
           const error = Error(result.error || 'walk rejeitado');
           Object.assign(error, winMeta);
           if (events.listenerCount('fault')) events.emit('fault', error);
@@ -287,11 +314,25 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
         if (hotkey === undefined || hotkey === null || hotkey === '') {
           return { status: 0, delivered: false, error: name + ' exige hotkey' };
         }
+        const seq = latest?.seq;
+        if (failedHotkeySeq !== null && (!Number.isInteger(seq) || seq <= failedHotkeySeq)) {
+          return { status: 0, delivered: false, cancelled: true };
+        }
         const result = sink.potion(String(hotkey));
         if (!result.accepted) {
+          if (result.exitStatus === 1) {
+            failedHotkeySeq = Number.isInteger(seq) ? seq : null;
+            consecutiveHotkeyFailures++;
+            try { await adapter.releaseWalk(); } catch {}
+            if (consecutiveHotkeyFailures < 3) {
+              return { ...result, status: 0, delivered: false, transient: true, sendUncertain: true };
+            }
+          }
           if (events.listenerCount('fault')) events.emit('fault', Error(result.error || name + ' rejeitado'));
           return { status: 0, delivered: false, error: result.error || name + ' rejeitado' };
         }
+        failedHotkeySeq = null;
+        consecutiveHotkeyFailures = 0;
         return { status: 0, delivered: true, transport: 'PostMessageW', queuedAtMs: result.queuedAtMs };
       }
       if (name === 'useWith') {
@@ -335,7 +376,10 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
     async releaseWalk() { return typeof sink.releaseWalk !== 'function' || await sink.releaseWalk(); },
     async pauseWalker(paused) { return !paused || await adapter.releaseWalk(); },
     async close() {
-      provider.stop();
+      if (closed) return;
+      closed = true;
+      signal?.removeEventListener('abort', stopProvider);
+      stopProvider();
       events.removeAllListeners();
       await sink.close?.();
     },

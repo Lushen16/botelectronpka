@@ -31,12 +31,18 @@ test('provider decodes three frames and stops delivering callbacks after stop', 
 
 test('sink distinguishes acceptance, rejection, invalid JSON and child failure', () => {
   for (const [status, stdout, accepted] of [[0, '{"success":true}', true], [0, '{"success":false}', false],
-    [0, 'not JSON', false], [1, '{"success":true}', false]]) {
+    [0, 'not JSON', false], [1, 'not JSON', false]]) {
     const sink = createInputSink({ mode: 'live', pid: 1, spawnSyncImpl: () => ({ status, stdout }) });
     const result = sink.step(0);
     assert.equal(result.accepted, accepted);
     assert.ok(Number.isFinite(result.queuedAtMs));
   }
+  /* PATCH: exit != 0 COM JSON estruturado preserva a operacao (nao colapsa para
+   * "exit 1"). Antes este caso era accepted:false; agora decodifica o JSON. */
+  const okJson = createInputSink({ mode: 'live', pid: 1, spawnSyncImpl: () => ({ status: 1, stdout: '{"success":true}' }) });
+  const decoded = okJson.step(0);
+  assert.equal(decoded.accepted, true, 'exit 1 + JSON success preservado');
+  assert.equal(decoded.exitStatus, 1, 'codigo de exit preservado');
 });
 
 test('blind replay never dispatches or advances with only null players', () => {

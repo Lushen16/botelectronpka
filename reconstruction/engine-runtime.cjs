@@ -116,6 +116,9 @@ class EngineRuntime extends EventEmitter {
     this.chainTimer = null;
     this.inFlight = null;
     this.epoch = 0;
+    this.readerIntent = 0;
+    this.replacingReader = false;
+    this.uncertainInputSeq = null;
     this.lastHotkeyAt = null;
     this.last = null;
     this.moving = false;
@@ -285,6 +288,7 @@ class EngineRuntime extends EventEmitter {
   }
 
   fault(error) {
+    this.uncertainInputSeq = null;
     if (this.frameAutomation) {
       const walker = this.automation?.walker;
       if (walker?.chainStepPending) {
@@ -310,15 +314,18 @@ class EngineRuntime extends EventEmitter {
     this.emit('change', this.state);
   }
 
-  async setModules(module, enabled, pid, config) {
+  async setModules(module, enabled, pid, config, recovery = null) {
     if (!MODULES.includes(module) && module !== 'all') throw Error('Modulo sem motor implementado: ' + module);
     if (typeof enabled !== 'boolean') throw Error('Estado do modulo invalido.');
+    if (recovery && !recovery.canRestore()) throw Error('Retomada do leitor cancelada.');
+    if (!recovery) this.readerIntent++;
+    if (this.replacingReader) throw Error('Aguarde a reconexão do leitor.');
     /* `prevHadWalker`: o motor WAS ativo antes desta chamada? Usado para
      * re-selecionar o waypoint mais proximo quando o modulo `walker` acabou de
      * ser reativado com a mesma config (automacao reaproveitada). */
     const prevHadWalker = this.modules.includes('walker');
     const wasPaused = this.paused;
-    const next = module === 'all' ? (enabled ? [...CORE_MODULES] : []) : enabled
+    const next = recovery ? recovery.modules : module === 'all' ? (enabled ? [...CORE_MODULES] : []) : enabled
       ? [...new Set([...this.modules, module])] : this.modules.filter(value => value !== module);
     if (!next.length) {
       await this.pause();
@@ -335,9 +342,11 @@ class EngineRuntime extends EventEmitter {
     const itemsChanged = config?.telemetry?.mode === 'chain'
       && itemsWanted(this.config) !== itemsWanted(config);
     await this.pause();
-    if (this.adapter && (pid !== this.pid || telemetryChanged || itemsChanged)) {
-      await this.adapter.close();
-      this.adapter = null;
+    if (recovery && !recovery.canRestore()) throw Error('Retomada do leitor cancelada.');
+    if (this.adapter && (this.adapter.closed || this.adapter.providerRunning === false
+        || pid !== this.pid || telemetryChanged || itemsChanged)) {
+      if (recovery) throw Error('Sessao mudou durante a retomada do leitor.');
+      await this.detachAdapter();
     }
     if (pid !== this.pid) this.capture.reset();
     this.pid = pid;
@@ -373,6 +382,10 @@ class EngineRuntime extends EventEmitter {
         }
         const adapter = this.adapter;
         adapter.on?.('fault', error => { if (this.adapter === adapter) this.fault(error); });
+        adapter.on?.('reader-exit', info => {
+          if (this.adapter !== adapter) return;
+          this.emit('reader-exit', { ...(info || {}), pid: this.pid, seq: this.last?.seq ?? null });
+        });
       } catch (error) {
         this.connection.abort();
         this.fault(error);
@@ -562,7 +575,8 @@ class EngineRuntime extends EventEmitter {
     return this.last;
   }
 
-  async pause() {
+  async pause({ operator = false } = {}) {
+    if (operator) this.readerIntent++;
     /* `wasActive` sozinho pulava a parada quando algo ja tinha marcado
      * `paused` (ex.: o ramo capability-lost). `pending` cobre esse caso: se
      * havia movimento/combate entregue, ainda precisamos interromper. */
@@ -596,7 +610,12 @@ class EngineRuntime extends EventEmitter {
     return this.state;
   }
 
+  cancelReaderRestore() {
+    this.readerIntent++;
+  }
+
   async togglePause() {
+    this.cancelReaderRestore();
     if (!this.paused) return this.pause();
     if (!this.modules.length || !this.adapter) throw Error('Ative um motor conectado antes de continuar.');
     /* Nao retoma depois de uma retirada de capacidade, mesmo que ela volte:
@@ -710,10 +729,10 @@ class EngineRuntime extends EventEmitter {
   }
 
   async connect(pid, config) {
-    if (this.adapter && this.pid === pid) return this.adapter;
+    if (this.adapter && this.pid === pid && !this.adapter.closed && this.adapter.providerRunning !== false) return this.adapter;
     if (!Number.isInteger(pid) || pid <= 0) throw Error('Selecione uma sessao com PID valido.');
     await this.pause();
-    if (this.adapter && pid !== this.pid) { await this.adapter.close(); this.adapter = null; }
+    if (this.adapter) await this.detachAdapter();
     this.pid = pid;
     if (!this.automation) {
       this.config = structuredClone(config || {});
@@ -737,6 +756,10 @@ class EngineRuntime extends EventEmitter {
         }
         const adapter = this.adapter;
         adapter.on?.('fault', error => { if (this.adapter === adapter) this.fault(error); });
+        adapter.on?.('reader-exit', info => {
+          if (this.adapter !== adapter) return;
+          this.emit('reader-exit', { ...(info || {}), pid: this.pid, seq: this.last?.seq ?? null });
+        });
       } catch (error) {
         this.connection.abort();
         this.fault(error);
@@ -747,8 +770,20 @@ class EngineRuntime extends EventEmitter {
     return this.adapter;
   }
 
+  async replaceReader(pid, config) {
+    this.replacingReader = true;
+    try {
+      await this.close();
+      return await this.connect(pid, config);
+    } finally {
+      this.replacingReader = false;
+    }
+  }
+
   async runFrameTick(snapshot, epoch) {
     const telemetry = snapshot.telemetry || {};
+    if (this.uncertainInputSeq !== null && telemetry.seq <= this.uncertainInputSeq) return this.last;
+    this.uncertainInputSeq = null;
     const frame = { ...snapshot, telemetry: { ...telemetry,
       seq: telemetry.seq ?? snapshot.seq ?? Math.round(this.now()),
       player: telemetry.player !== undefined ? telemetry.player : (telemetry.position
@@ -933,6 +968,18 @@ class EngineRuntime extends EventEmitter {
           if (order.extra?.healerStage && epoch === this.epoch) this.frameAutomation.rejectHealerCommand();
           continue;
         }
+        if (ack?.sendUncertain === true) {
+          if (isChainWalk) walker.settleChainStep(null, ack);
+          else if (walker?.chainStepPending) walker.settleChainStep(null);
+          if (order.extra?.healerStage && epoch === this.epoch) this.frameAutomation.rejectHealerCommand();
+          this.uncertainInputSeq = Number.isInteger(telemetry.seq) ? telemetry.seq : null;
+          decision.phase = 'input-uncertain';
+          decision.walk = { action: 'hold', emitted: [], reason: 'await-position-sample' };
+          decision.pauseWalker = true;
+          decision.allowMovement = false;
+          faults.push({ ...ack, name: order.name });
+          break;
+        }
         if (isChainWalk) walker.settleChainStep(isPositiveAck(ack), ack);
         const combatPhase = decision.combatPhase ?? decision.phase;
         if (isPositiveAck(ack) && (combatPhase === 'combo' || combatPhase === 'skill')
@@ -1084,12 +1131,20 @@ class EngineRuntime extends EventEmitter {
       /* Se a pausa pulou a parada (ja estava pausado e sem pendencia), ainda
        * tentamos uma vez antes de fechar o canal — nunca duas. */
       if (this.adapter) await this.requestStop('close');
-      this.connection?.abort();
-      await this.adapter?.close();
-      this.adapter = null;
-      this.pid = null;
-      this.modules = [];
+      try { await this.detachAdapter(); } finally {
+        this.pid = null;
+        this.modules = [];
+      }
     }
+  }
+
+  async detachAdapter() {
+    const adapter = this.adapter;
+    this.adapter = null;
+    this.uncertainInputSeq = null;
+    this.connection?.abort();
+    this.connection = null;
+    await adapter?.close();
   }
 }
 

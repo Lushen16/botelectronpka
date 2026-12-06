@@ -469,18 +469,29 @@ def press_hotkey(user, hwnd, spec, result, validate=None):
                 raise ValueError('tecla desconhecida: ' + parte)
     if tecla is None:
         raise ValueError('hotkey sem tecla final.')
+    pressed = []
     try:
         if validate is not None:
             validate()
         for vk, sc in modificadores:
             post_checked(user, hwnd, (0x0100, vk, 1 | (sc << 16)), result, 'eventsSent')
+            pressed.append((vk, sc))
             time.sleep(0.01)
         post_checked(user, hwnd, (0x0100, tecla, 1 | (scan << 16)), result, 'eventsSent')
+        pressed.append((tecla, scan))
         time.sleep(0.03)
         post_checked(user, hwnd, (0x0101, tecla, (1 | (scan << 16)) | 0xC0000000), result, 'eventsSent')
+        pressed.pop()
         for vk, sc in reversed(modificadores):
             post_checked(user, hwnd, (0x0101, vk, (1 | (sc << 16)) | 0xC0000000), result, 'eventsSent')
+            pressed.pop()
     except Exception as error:
+        result['cleanupEventsSent'] = 0
+        for vk, sc in reversed(pressed):
+            try:
+                post_checked(user, hwnd, (0x0101, vk, (1 | (sc << 16)) | 0xC0000000), result, 'cleanupEventsSent')
+            except Exception:
+                pass
         result.update(success=False, error=str(error), errorCode='INPUT_DISPATCH_FAILED', retrySafe=False)
         raise DispatchError(str(error), result) from error
     result['queuedAtMs'] = time.time_ns() // 1000000

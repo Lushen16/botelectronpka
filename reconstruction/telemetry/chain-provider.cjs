@@ -10,6 +10,14 @@ const MIN_INTERVAL_MS = 2000;
 const PROD_MIN_INTERVAL_MS = 5000;
 const DEFAULT_MAX_SESSION_MIN = 20;
 
+/* Minutos para o `--minutes` do leitor: producao continua (app Electron) usa 0
+ * (permanente); ferramentas avulsas usam o `maxSessionMin` (>0). */
+function resolveReaderMinutes(continuousSession, maxSessionMin) {
+  if (continuousSession) return 0;
+  return Number.isFinite(Number(maxSessionMin)) && Number(maxSessionMin) > 0
+    ? Number(maxSessionMin) : DEFAULT_MAX_SESSION_MIN;
+}
+
 function resolvePython(env) {
   return env.PKA_PYTHON || 'python';
 }
@@ -42,11 +50,15 @@ function unrecordPid(pidFile, pid) {
   } catch {}
 }
 
-function createLiveProvider({ pid, name, chainRva, creatureChainRva, mapTileBlocksRva, tileRadius, intervalMs = 5000, maxSessionMin = DEFAULT_MAX_SESSION_MIN, pidFile = null, onExit = null, python, env = process.env, spawnImpl = spawn } = {}) {
+function createLiveProvider({ pid, name, chainRva, creatureChainRva, mapTileBlocksRva, tileRadius, intervalMs = 5000, maxSessionMin = DEFAULT_MAX_SESSION_MIN, continuousSession = true, pidFile = null, onExit = null, python, env = process.env, spawnImpl = spawn } = {}) {
   if (!Number.isInteger(pid) || pid <= 0) throw TypeError('pid precisa ser inteiro positivo');
   const usePackaged = !python && spawnImpl === spawn && env.PKA_CHAIN_USE_PYTHON !== '1' && existsSync(PACKAGED_BIN);
   const interval = Math.max(usePackaged ? PROD_MIN_INTERVAL_MS : MIN_INTERVAL_MS, Number(intervalMs) || MIN_INTERVAL_MS);
-  const minutes = Number.isFinite(Number(maxSessionMin)) && Number(maxSessionMin) > 0 ? Number(maxSessionMin) : DEFAULT_MAX_SESSION_MIN;
+  /* SESSAO CONTINUA (producao): `--minutes 0` = leitor permanente (o
+   * `pka_tools_wrapper.py` interpreta `<= 0` como continuo). Sem isto o app
+   * Electron passava `--minutes 20` e o leitor DESLIGAVA aos 20 min. Ferramentas
+   * avulsas mantem o `--minutes` (continuousSession:false). */
+  const minutes = resolveReaderMinutes(continuousSession, maxSessionMin);
   const commonArgs = ['--pid', String(pid), '--chain-rva', String(chainRva), '--interval-ms', String(interval), '--no-scan'];
   if (name) commonArgs.push('--name', name);
   if (creatureChainRva) commonArgs.push('--creatures', '--creature-chain-rva', String(creatureChainRva));
@@ -196,6 +208,7 @@ function createChainProvider({ mode = 'replay', file, frames, ...live } = {}) {
 module.exports = {
   createChainProvider,
   createLiveProvider,
+  resolveReaderMinutes,
   PACKAGED_BIN,
   MIN_INTERVAL_MS,
   PROD_MIN_INTERVAL_MS,

@@ -220,6 +220,7 @@ function createWalkerEngine(config, options = {}) {
   const targetCfg = config?.target || {};
   const hoennCfg = config?.hoenn || {};
   const comboW = targetCfg.combo || {};
+  const dynamicLureOn = targetCfg.luring?.frontEnabled === true;
   const clusterOn = comboW.clusterLureEnabled !== false && hoennCfg.clusterLureEnabled !== false
     && (comboW.perfectingLureEnabled === true || hoennCfg.perfectLure === true);
   /* Planejador opcional (ver reconstruction/pathfinder.cjs). Sem ele, ou sem
@@ -1724,6 +1725,9 @@ function createWalkerEngine(config, options = {}) {
    *     frente, sem avancar alem do cluster.
    * Tudo SO' leitura: nao muta o corredor nem marca waypoint visitado. */
   const behindGroupCut = (nodes, originOcc, sample) => {
+    /* No Dynamic Lure, o treinador NAO para por mobs atras: ele segue a rota
+     * enquanto o Pokemon recebe `order` para acompanhar e puxar o grupo. */
+    if (dynamicLureOn) return Infinity;
     const creatures = (sample.creatures || []).filter(c => c && c.id !== sample.playerId
       && !isOwnSummon(c) && isPosition(c.pos) && c.pos.z === sample.position.z
       && (c.healthPercent ?? c.hp) !== 0);
@@ -2335,8 +2339,15 @@ function createWalkerEngine(config, options = {}) {
       if (focusChanged) window.focusChanged = true;
     }
     if (accepted === null) {
+      const uncertain = ack?.sendUncertain === true;
+      if (uncertain) {
+        sinkError = ack.error || 'Envio do passo sem confirmação';
+        window.hold = 'await-position-sample';
+        chainState = CHAIN_STATES.AWAIT_OBS;
+      }
       inputLog.push({ gen, dir: step.direcao, startedAtMs: step.enviadoEm, requestedAtMs: step.enviadoEm,
-        holdMs: step.holdMs, releaseAtMs: step.enviadoEm, cancelled: true, uncertain: false });
+        holdMs: step.holdMs, releaseAtMs: step.enviadoEm, cancelled: !uncertain, uncertain });
+      if (inputLog.length > 64) inputLog.shift();
       return;
     }
     if (!accepted) {

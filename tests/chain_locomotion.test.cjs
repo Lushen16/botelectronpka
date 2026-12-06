@@ -2935,3 +2935,26 @@ test('corredor 3-wide com criatura: desvia pelo tile livre em vez de congelar', 
   assert.equal(steppedOnCreature, false, 'nao pode atravessar o tile da criatura');
   assert.equal(finished, true, 'corredor 3-wide tem que ser atravessado desviando (parou em x=' + world.x + ')');
 });
+
+test('Dynamic Lure: 2+ mobs atras na borda NAO cortam N_tras (personagem nao para ao iniciar lure)', async t => {
+  let now = 10000; let receive;
+  const provider = { start(fn) { receive = fn; }, stop() {} };
+  const sink = { stepAsync() { return { accepted: true }; }, releaseWalk() { return true; } };
+  const tile = () => ({ seen: true, walkable: true, speed: 10 });
+  const runtime = new EngineRuntime({ now: () => now, automatic: false, mapProvider: () => ({ tile }),
+    openAdapter: params => openChainAdapter({ ...params, provider, sink, now: () => now }) });
+  await runtime.setModules('walker', true, 77, {
+    telemetry: { mode: 'chain', intervalMs: 5000 },
+    target: { luring: { frontEnabled: true } },
+    walker: { loop: false, stepIntervalMs: 400, waypoints: [{ action: 'walk', param: '', pos: { x: 200, y: 100, z: 7 } }] },
+  });
+  t.after(() => runtime.close());
+  const mob = (id, x, y) => ({ id, type: 1, name: 'Magnemite', healthPercent: 100, canAttack: true, pos: { x, y, z: 7 } });
+  now = 10000;
+  receive({ seq: 1, sampledAtMs: 10000, player: { id: 1, pos: { x: 100, y: 100, z: 7 }, hp: 100 },
+    creaturesAvailable: true, creatures: [mob(11, 92, 96), mob(12, 92, 104)] });
+  await runtime.tick();
+  const diag = runtime.automation.walker.chainDiagnostics;
+  assert.equal(diag.corridorCut.behind, null, 'Dynamic Lure nao pode cortar por N_tras: ' + JSON.stringify(diag.corridorCut));
+  assert.equal(diag.corridorCut.limited, false, 'corredor deve seguir livre no Dynamic Lure');
+});

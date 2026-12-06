@@ -21,6 +21,19 @@ CREATURE_CANATTACK = 0xB4
 CREATURE_TYPE = 0x176
 
 
+def _emit(payload):
+    """Escreve uma linha JSON no stdout, tolerando BrokenPipeError.
+    O leitor e' encerrado pelo app (taskkill/kill); quando o pipe fecha no meio
+    de um `print(..., flush=True)`, o Python levanta BrokenPipeError e morre com
+    traceback no stderr. Aqui tratamos como encerramento limpo (retorna False)."""
+    try:
+        sys.stdout.write(json.dumps(payload) + '\n')
+        sys.stdout.flush()
+        return True
+    except (BrokenPipeError, ConnectionResetError, OSError):
+        return False
+
+
 def _block_name(read, blk, offset):
     raw = blk[offset:offset + 32]
     if len(raw) >= 32:
@@ -222,7 +235,7 @@ def main():
                     items = res['items']
                     items_available = res['available'] is True
         except Exception as error:
-            print(json.dumps({'seq': frame, 'error': str(error)}), flush=True)
+            _emit({'seq': frame, 'error': str(error)})
             player = None
         frame += 1
         payload = {'seq': frame, 'sampledAtMs': int(time.time() * 1000),
@@ -235,21 +248,22 @@ def main():
             payload['itemsAvailable'] = items_available
         if not handle:
             payload['abort'] = 'open-process-failed'
-        print(json.dumps(payload), flush=True)
+        if not _emit(payload):
+            return 0  # pipe fechado (leitor encerrado): encerramento limpo
         if args.once:
             return
 
         # Protocolo anti-ban: abortar quando a leitura deixa de funcionar.
         if not handle:
-            print(json.dumps({'seq': frame, 'fatal': 'OpenProcess negado',
-                              'sampledAtMs': int(time.time() * 1000)}), flush=True)
+            _emit({'seq': frame, 'fatal': 'OpenProcess negado',
+                   'sampledAtMs': int(time.time() * 1000)})
             return 3
         if player is None:
             nulls_seguidos += 1
             if nulls_seguidos >= ABORTO_NULLS:
-                print(json.dumps({'seq': frame, 'fatal': '3 amostras null seguidas',
-                                  'abort': 'null-streak',
-                                  'sampledAtMs': int(time.time() * 1000)}), flush=True)
+                _emit({'seq': frame, 'fatal': '3 amostras null seguidas',
+                       'abort': 'null-streak',
+                       'sampledAtMs': int(time.time() * 1000)})
                 return 4
         else:
             nulls_seguidos = 0
@@ -259,4 +273,6 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    # Propaga o codigo de retorno de main() (abortos 3/4, pipe fechado 0),
+    # em vez de deixar o interpretador sair sempre com 0.
+    sys.exit(main() or 0)

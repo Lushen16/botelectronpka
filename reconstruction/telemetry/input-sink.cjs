@@ -184,26 +184,42 @@ function createLiveSink({ pid, python, env = process.env, spawnSyncImpl = spawnS
       const timedOut = outcome.error.killed === true || outcome.error.code === 'ETIMEDOUT';
       return { accepted: false, queuedAtMs, error: outcome.error.message, ...(timedOut ? { transient: true } : {}) };
     }
-    if (outcome.status !== 0) {
-      return { accepted: false, queuedAtMs, error: (outcome.stderr || '').trim() || 'exit ' + outcome.status };
-    }
+    /* EXIT NAO-ZERO: o processo avulso pode ter enviado o JSON estruturado em
+     * stdout ANTES de sair com codigo != 0 (ex.: pos-envio, ao soltar a seta).
+     * Decodifique o ultimo JSON e preserve operacao/codigo Win32/janela/eventos.
+     * So' colapsa para "exit N" quando NAO ha' JSON decodificavel. */
     const text = (outcome.stdout || '').trim().split('\n').pop();
-    let parsed;
-    try { parsed = JSON.parse(text); } catch { return { accepted: false, queuedAtMs, error: 'stdout invalido' }; }
-    return inputResult(parsed, queuedAtMs);
+    let parsed = null;
+    if (text) { try { parsed = JSON.parse(text); } catch { parsed = null; } }
+    if (parsed && typeof parsed === 'object') {
+      const result = inputResult(parsed, queuedAtMs);
+      if (outcome.status !== 0 && result.accepted !== true && result.transient !== true) {
+        /* Sem `success`/`transient` no JSON e exit != 0: trata como incerto. */
+        return { ...result, accepted: false, exitStatus: outcome.status,
+          stderr: (outcome.stderr || '').trim() || undefined };
+      }
+      return outcome.status !== 0 ? { ...result, exitStatus: outcome.status } : result;
+    }
+    if (outcome.status !== 0) {
+      return { accepted: false, queuedAtMs, error: (outcome.stderr || '').trim() || 'exit ' + outcome.status,
+        exitStatus: outcome.status };
+    }
+    return { accepted: false, queuedAtMs, error: 'stdout invalido' };
   }
 
   function inputResult(parsed, requestedAtMs) {
     return { accepted: parsed.success === true, requestedAtMs, queuedAtMs: parsed.queuedAtMs ?? requestedAtMs,
       startedAtMs: parsed.startedAtMs, transport: parsed.transport, error: parsed.error, transient: parsed.transient,
-      cancelled: parsed.cancelled,
+      cancelled: parsed.cancelled, errorCode: parsed.errorCode, win32Error: parsed.win32Error,
+      uncertain: parsed.uncertain,
       ...(typeof parsed.minimized === 'boolean' ? { minimized: parsed.minimized } : {}),
       ...(typeof parsed.focused === 'boolean' ? { focused: parsed.focused } : {}),
       ...(typeof parsed.windowState === 'string' ? { windowState: parsed.windowState } : {}),
       ...(typeof parsed.windowStateChanged === 'boolean' ? { windowStateChanged: parsed.windowStateChanged } : {}),
       ...(parsed.outOfViewport === true ? { outOfViewport: true } : {}),
       ...(Number.isInteger(parsed.heldDirection) ? { heldDirection: parsed.heldDirection } : {}),
-      eventsSent: parsed.eventsSent, pointerEventsSent: parsed.pointerEventsSent };
+      eventsSent: parsed.eventsSent, pointerEventsSent: parsed.pointerEventsSent,
+      cleanupEventsSent: parsed.cleanupEventsSent };
   }
 
   function run(args) {

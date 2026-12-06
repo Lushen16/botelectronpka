@@ -27,7 +27,7 @@ function syncSleep(ms) {
 function acquireSingleInstanceLock(app, argv = [], options = {}) {
   if (app.requestSingleInstanceLock()) return true;
   if (parseRelaunchWaitPid(argv) === null) return false;
-  const maxAttempts = Number.isInteger(options.maxAttempts) && options.maxAttempts >= 0 ? options.maxAttempts : 20;
+  const maxAttempts = Number.isInteger(options.maxAttempts) && options.maxAttempts >= 0 ? options.maxAttempts : 40;
   const sleepMs = Number.isFinite(options.sleepMs) && options.sleepMs >= 0 ? options.sleepMs : 150;
   const sleep = typeof options.sleep === 'function' ? options.sleep : syncSleep;
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
