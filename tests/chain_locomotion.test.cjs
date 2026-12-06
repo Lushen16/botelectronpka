@@ -2958,3 +2958,36 @@ test('Dynamic Lure: 2+ mobs atras na borda NAO cortam N_tras (personagem nao par
   assert.equal(diag.corridorCut.behind, null, 'Dynamic Lure nao pode cortar por N_tras: ' + JSON.stringify(diag.corridorCut));
   assert.equal(diag.corridorCut.limited, false, 'corredor deve seguir livre no Dynamic Lure');
 });
+
+/* ============================================================================
+ * REGRESSAO (22-32-26 seq 236->237 / 384->385): quando a janela anterior
+ * divergiu (o corpo real saiu do corredor projetado e a projecao disparava rumo
+ * ao vertice seguinte, telando 4-9 SQM), a projecao exposta no
+ * `chainDiagnostics` NAO pode exceder 2 SQM do no' confirmado, e o hold na curva
+ * para de empurrar `deadline + 200`.
+ * ========================================================================== */
+test('regressao: projecao divergida nao telha >2 SQM do no confirmado', async t => {
+  let now = 10000; let receive;
+  const provider = { start(fn) { receive = fn; }, stop() {} };
+  const sink = { stepAsync() { return { accepted: true }; }, releaseWalk() { return true; } };
+  const tile = () => ({ seen: true, walkable: true, speed: 10 });
+  const runtime = new EngineRuntime({ now: () => now, automatic: false, mapProvider: () => ({ tile }),
+    openAdapter: params => openChainAdapter({ ...params, provider, sink, now: () => now }) });
+  await runtime.setModules('walker', true, 77, { telemetry: { mode: 'chain', intervalMs: 5000 },
+    walker: { loop: false, stepIntervalMs: 400,
+      waypoints: [{ action: 'walk', param: '', pos: { x: 200, y: 100, z: 7 } }] } });
+  t.after(() => runtime.close());
+  now = 10000;
+  receive({ seq: 1, sampledAtMs: 10000, player: { id: 1, pos: { x: 100, y: 100, z: 7 }, hp: 100 }, creaturesAvailable: true, creatures: [] });
+  await runtime.tick();
+  /* Projeta a janela cheia (12 passos a leste) sem nova amostra. */
+  for (let ms = 10100; ms < 15000; ms += 100) { now = ms; await runtime.tick(); }
+  /* 2a amostra com o char FORA do corredor (subiu 6 tiles): diverged. */
+  receive({ seq: 2, sampledAtMs: 15000, player: { id: 1, pos: { x: 100, y: 106, z: 7 }, hp: 100 }, creaturesAvailable: true, creatures: [] });
+  now = 15001; await runtime.tick();
+  for (let ms = 15100; ms < 20000; ms += 100) { now = ms; await runtime.tick(); }
+  const diag = runtime.automation.walker.chainDiagnostics;
+  assert.ok(diag.projectedPosition, 'deve publicar projectedPosition');
+  const cheb = Math.max(Math.abs(diag.projectedPosition.x - 100), Math.abs(diag.projectedPosition.y - 106));
+  assert.ok(cheb <= 2, 'projecao divergida nao pode telhar >2 SQM do confirmado: ' + cheb + ' -> ' + JSON.stringify(diag.projectedPosition));
+});

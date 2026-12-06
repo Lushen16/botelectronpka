@@ -27,11 +27,15 @@ const SKILL_RETRY_MS = 300;
  *     Medicine), sem abrir chat.
  * Qualquer valor invalido (contem `!`, longo demais) cai no caminho de talk. */
 const POKESTOP_TEXT = '!pokestop';
-/* Hotkey: 4 tentativas em ~1,6 s, como o Shiba mediu (`PokeStop sem
- * confirmacao apos quatro tentativas`). Talk (chat): mandar `!pokestop` 4x
- * seguidas em 1,2 s pode gerar flood/mute no servidor — no canal de chat
- * disparamos 1x limpo por entrada e seguimos o fluxo. */
-const POKESTOP_ATTEMPTS = 4;
+/* Hotkey: 1 tentativa limpa por luta. MEDIDO em modo chain
+ * (`walker-live-monitor-2026-12-06T22-32-26.jsonl`): a hotkey da action bar
+ * (ex.: "p") NAO devolve confirmacao de condicao ao bot, entao as 4 tentativas
+ * do contrato antigo do Shiba (`PokeStop sem confirmacao apos quatro
+ * tentativas`) apenas reenviavam a mesma tecla a cada ~400 ms e DESPERDICAVAM
+ * 0,8–1,2 s por luta (48 seqs com 4x, 17 com 5–6x). A tecla e' fire-and-forget:
+ * 1 disparo e segue o fluxo. Talk (chat): idem, 1x limpo por entrada (4x em
+ * 1,2 s geraria flood/mute). */
+const POKESTOP_ATTEMPTS = 1;
 const POKESTOP_TALK_ATTEMPTS = 1;
 const POKESTOP_RETRY_MS = 400;
 

@@ -203,7 +203,9 @@ test('RPM combat readiness asks for Medicine and Revive hotkeys', () => {
  *   ordem real: Best Tile -> Aguardando PokeStop -> Perfect lure -> AutoCombo
  *   `PokeStop sem confirmacao apos quatro tentativas` x336.531
  *   fase dura 1.375 ms de mediana
- * Ele NAO trava a hunt: 4 tentativas e segue.
+ * AJUSTE (modo chain, 2026-12-06): a hotkey da action bar nao devolve
+ * confirmacao, entao 4x reenviavam a mesma tecla (~400 ms cada, 0,8-1,2 s/luta).
+ * Agora 1x limpo nos dois canais e segue o fluxo — nao trava a hunt.
  */
 test('PokeStop canal TALK: envia !pokestop 1x (sem flood) e segue o fluxo', () => {
   const engine = createTargetEngine({ target: {
@@ -230,20 +232,24 @@ test('PokeStop canal TALK: envia !pokestop 1x (sem flood) e segue o fluxo', () =
     'depois do PokeStop o combo sai normalmente');
 });
 
-test('PokeStop canal HOTKEY: mantem 4 tentativas (comportamento do Shiba)', () => {
+test('PokeStop canal HOTKEY: 1 tentativa limpa e segue o fluxo (nao repete por tick)', () => {
   const engine = createTargetEngine({ target: {
     combo: { enabled: true, useNativeSequence: true, usePokeStop: true, sequenceText: 'm5', pokestopHotkey: 'F9' },
   } });
   const recorder = createRecorder();
   const t = telemetry();
   const presses = () => recorder.events.filter(e => e.name === 'hotkey' && e.parameter === 'F9').length;
+  /* MEDIDO em modo chain: a hotkey da action bar nao devolve confirmacao, entao
+   * 4x so' reenviavam a mesma tecla (~400 ms cada) e gastavam 0,8-1,2 s/luta.
+   * Agora: 1 disparo limpo e segue direto para o combate/combo. */
   engine.step(t, recorder, 0);
+  assert.equal(presses(), 1, 'hotkey tenta 1x limpo (nao 4x)');
   engine.step(t, recorder, 400);
   engine.step(t, recorder, 800);
   engine.step(t, recorder, 1200);
-  assert.equal(presses(), 4, 'hotkey tenta 4x (Shiba)');
-  engine.step(t, recorder, 1600);
-  assert.equal(presses(), 4, 'nao passa de 4 tentativas no canal hotkey');
+  assert.equal(presses(), 1, 'nao repete a hotkey nos ticks seguintes');
+  assert.ok(recorder.events.some(e => e.parameter === '!autocombo'),
+    'depois do PokeStop (1x) o combo sai normalmente');
 });
 
 test('PokeStop com hotkey preenchida usa a tecla e nao digita no chat', () => {

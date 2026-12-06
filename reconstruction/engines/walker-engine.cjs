@@ -1940,6 +1940,11 @@ function createWalkerEngine(config, options = {}) {
       persistentes,
       waypointInicial: state.index,
       prevHold: reconciliation?.prevHold ?? null,
+      /* Janela abriu apos reconciliacao `diverged`: projecao da janela anterior
+       * nao casou com a posicao observada. Usado para clampar a projecao exposta
+       * no `chainDiagnostics` (que exige TAMBEM distancia real >2 SQM do no'
+       * confirmado, para nao afetar diagonal/curva em U legitima). */
+      diverged: reconciliation?.result === 'diverged',
       passosObservados: Boolean(passoObservado),
       steps,
       herdados,
@@ -2698,12 +2703,35 @@ function createWalkerEngine(config, options = {}) {
        * Nesse estado a unica posicao honesta e' a ultima observada: a origem
        * da janela atual (`chainWindow.origin`) ou null se nao houver janela. */
       const minimizedNow = windowMinimized === true || chainWindow?.minimized === true;
-      const projected = minimizedNow
+      let projected = minimizedNow
         ? (chainWindow ? { ...chainWindow.origin } : null)
         : (chainWindow ? (chainWindow.steps.at(-1)?.position ?? chainWindow.origin) : null);
-      const projectedIndex = minimizedNow
+      let projectedIndex = minimizedNow
         ? state.index
         : (chainWindow ? (chainWindow.steps.at(-1)?.index ?? state.index) : state.index);
+      /* PROJECAO DIVERGIDA: a janela abriu apos divergencia (`chainWindow.diverged`)
+       * E a projecao esta' mais de 2 SQM a frente do no' CONFIRMADO (corpo real
+       * ficou para tras, projecao disparou rumo ao vertice seguinte — medido 4-9
+       * SQM no log 22-32-26). Clampa posicao/indice para o no' confirmado. O
+       * limiar de distancia evita afetar a diagonal legitima, onde a projecao
+       * cola no confirmado. */
+      let divergedProjection = false;
+      if (!minimizedNow && chainWindow?.diverged === true && projected) {
+        const nodes = chainWindow.corridorSnapshot;
+        const occ = Math.min(Math.max(0, confirmedOcc), nodes.length - 1);
+        const sealed = nodes[occ];
+        if (sealed && planeDistance(sealed.pos, projected) > 2) divergedProjection = true;
+      }
+      if (divergedProjection) {
+        const nodes = chainWindow.corridorSnapshot;
+        const occ = Math.min(Math.max(0, confirmedOcc), nodes.length - 1);
+        const sealed = nodes[occ];
+        if (sealed) {
+          projected = { ...sealed.pos };
+          projectedIndex = Number.isInteger(sealed.completedAbs)
+            ? publicIndexFromAbs(sealed.completedAbs) : projectedIndex;
+        }
+      }
       return {
         timing: { ...timing },
         trace: structuredClone(walkTrace),
