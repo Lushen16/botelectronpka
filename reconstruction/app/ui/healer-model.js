@@ -2,6 +2,28 @@
   'use strict';
   const t = (value) => String(value ?? '').trim().toLowerCase();
 
+  /* Canonicaliza uma hotkey (mesma regra de client-hotkeys.cjs / walker_input.py):
+   * ate' 2 modificadores ctrl<alt<shift + tecla, minusculo, sem duplicatas.
+   * Inline (sem require) para rodar no browser e no Node. */
+  const MODIFIER_ORDER = ['ctrl', 'alt', 'shift'];
+  const KEY_TOKEN = /^(?:[a-z0-9]|f(?:[1-9]|1[0-2]))$/u;
+  function canonicalHotkey(raw) {
+    if (typeof raw !== 'string' || !raw.trim()) return '';
+    if (/^mouse/iu.test(raw.trim())) return '';
+    const parts = raw.trim().split('+').map((p) => p.trim().toLowerCase()).filter(Boolean);
+    if (!parts.length || parts.length > 3) return '';
+    const key = parts[parts.length - 1];
+    if (!KEY_TOKEN.test(key)) return '';
+    const mods = parts.slice(0, -1);
+    const seen = new Set();
+    for (const mod of mods) {
+      if (!MODIFIER_ORDER.includes(mod) || seen.has(mod)) return '';
+      seen.add(mod);
+    }
+    mods.sort((a, b) => MODIFIER_ORDER.indexOf(a) - MODIFIER_ORDER.indexOf(b));
+    return [...mods, key].join('+');
+  }
+
   /* Pokebar names a partir do roster (slots 1..6, unicos por nome). */
   function pokebarNames(roster) {
     const seen = new Set();
@@ -92,6 +114,9 @@
     const healerName = t(healer.healPokemonName);
     const declaredHunter = t(healer.returnPokemonName);
     const autoHunter = !declaredHunter;
+    /* Hunter declarado igual ao healer: mesmo Pokemon nos dois papeis -> null
+     * (mesma regra do motor). */
+    if (declaredHunter && declaredHunter === healerName) return null;
     /* Hunter implicito (autoHunter em chain): Pokemon ativo da hunt. */
     const activeName = String(activeEntry(telemetry)?.name ?? '').trim();
     const hunterName = declaredHunter ? String(healer.returnPokemonName).trim() : activeName;
@@ -101,9 +126,9 @@
     const huntKey = twoDistinct ? effectiveSwapKey(session, hunterName, healer.returnPokemonHotkey) : '';
     const reviveKey = t(config.target?.autoRevive?.hotkey);
     /* Com dois Pokemon distintos, precisa de ambas as teclas (manual ou Pokebar)
-     * e diferentes entre si, alem do Revive. */
+     * e diferentes entre si (comparacao CANONICA), alem do Revive. */
     const keysOk = Boolean(reviveKey) && Boolean(healKey)
-      && (!twoDistinct || (Boolean(huntKey) && t(healKey) !== t(huntKey)));
+      && (!twoDistinct || (Boolean(huntKey) && canonicalHotkey(healKey) !== canonicalHotkey(huntKey)));
 
     if (healer.healHpPercent > 0 && (!healerName
         || (twoDistinct && telemetry.mode === 'chain' && !keysOk)
@@ -122,7 +147,7 @@
 
   const api = {
     activeEntry, nameAvailable, sessionReady, detectedNames, pokebarNames,
-    resolvedPokebarKey, effectiveSwapKey, cycleNames,
+    resolvedPokebarKey, effectiveSwapKey, cycleNames, canonicalHotkey,
     cycleName: (roster, current, step) => cycleNames(pokebarNames(roster), current, step),
     autoPlan,
     createAutomatic: function ({ start, onError = () => {}, now = Date.now }) {

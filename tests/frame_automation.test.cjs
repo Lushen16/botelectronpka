@@ -3,6 +3,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createFrameAutomation } = require('../reconstruction/automation.cjs');
+const { EngineRuntime } = require('../reconstruction/engine-runtime.cjs');
+const { openChainAdapter } = require('../reconstruction/telemetry/chain-adapter.cjs');
 const pos = (x, y = 10) => ({ x, y, z: 7 });
 const enemy = (id, hp = 100) => ({ id, hp, type: 1, name: 'Wild', pos: pos(10 + id) });
 const pet = { id: 8, hp: 80, type: 3, ownPokemon: true, name: 'Pet', pos: pos(10) };
@@ -1712,4 +1714,118 @@ test('player-down (e): 1o zero apenas pausa sem resetar; HP>0 retoma; 2o zero co
   assert.equal(r3.phase, 'player-down-pending');
   const r4 = engine.tick(frameAt(5, 0), 20000, { walkerActive: true });
   assert.equal(r4.phase, 'player-down', '2º zero consecutivo confirma player-down');
+});
+
+/* ============================================================================
+ * FALSO-POSITIVO POS-REVIVE NORMAL: logo apos o ACK de um Revive normal
+ * (summon vivo), a amostra N+1 vem com ownPos/hp nulos durante a animacao.
+ * recordNormalReviveDispatched(N) suprime SO' o atalho de proximidade em N+1.
+ * ========================================================================== */
+test('normal-revive (a): apos ACK do Revive, amostra N+1 sem summon NAO dispara emergency', () => {
+  const e = emEngine();
+  e.tick(emSnap(1, [emPet(10)]), 0, { walkerActive: true });
+  e.recordNormalReviveDispatched(1);
+  /* Amostra FRESCA N+1 (seq 2): sem summon, mas NAO dispara Revive extra e
+   * libera movimento. Ticks de relogio repetidos no mesmo seq seguem await-frame
+   * (hold normal de amostra repetida), tambem sem potion. */
+  const fresh = e.tick(emSnap(2, []), 5000, { walkerActive: true });
+  assert.equal(emergencyPots(fresh), 0, 'N+1 fresco nao dispara Revive extra');
+  assert.equal(fresh.allowMovement, true, 'N+1 fresco nao segura movimento');
+  for (const at of [5200, 5400]) {
+    const r = e.tick(emSnap(2, []), at, { walkerActive: true });
+    assert.equal(emergencyPots(r), 0, 'N+1 repetido nao dispara Revive extra: ' + at);
+  }
+});
+
+test('normal-revive (b): N+2 com HP positivo encerra limpo', () => {
+  const e = emEngine();
+  e.tick(emSnap(1, [emPet(10)]), 0, { walkerActive: true });
+  e.recordNormalReviveDispatched(1);
+  e.tick(emSnap(2, []), 5000, { walkerActive: true });
+  const r = e.tick(emSnap(3, [emPet(10, 80)]), 10000, { walkerActive: true });
+  assert.equal(emergencyPots(r), 0, 'N+2 com HP>0: sem Revive');
+});
+
+test('normal-revive (c): N+2 com ausencia persistente dispara emergency uma vez', () => {
+  const e = emEngine();
+  e.tick(emSnap(1, [emPet(10)]), 0, { walkerActive: true });
+  e.recordNormalReviveDispatched(1);
+  e.tick(emSnap(2, []), 5000, { walkerActive: true });
+  const r = e.tick(emSnap(3, []), 10000, { walkerActive: true });
+  assert.equal(emergencyPots(r), 1, 'N+2 ausencia persistente: dispara 1x');
+});
+
+test('normal-revive (controle 1): N+1 com hpSummon===0 explicito dispara imediatamente', () => {
+  const e = emEngine();
+  e.tick(emSnap(1, [emPet(10)]), 0, { walkerActive: true });
+  e.recordNormalReviveDispatched(1);
+  const r = e.tick(emSnap(2, [emPet(10, 0)]), 5000, { walkerActive: true });
+  assert.equal(emergencyPots(r), 1, 'HP <= 0 explicito fura a supressao');
+});
+
+test('normal-revive (controle 2): sem recordNormalReviveDispatched dispara em N+1 por proximidade', () => {
+  const e = emEngine();
+  e.tick(emSnap(1, [emPet(10)]), 0, { walkerActive: true });
+  const r = e.tick(emSnap(2, []), 5000, { walkerActive: true });
+  assert.equal(emergencyPots(r), 1, 'sem ACK, proximidade dispara em N+1');
+});
+
+test('normal-revive (integracao EngineRuntime): ACK positivo do revive normal registra e suprime falso emergency em N+1', async t => {
+  let publish;
+  let now = 10000;
+  const calls = [];
+  const provider = { start(cb) { publish = cb; }, stop() {} };
+  const sink = {
+    releaseWalk: () => true,
+    stepAsync: async (dir) => ({ accepted: true, heldDirection: dir, startedAtMs: now, requestedAtMs: now }),
+    potion(key) { calls.push(['potion', key]); return { accepted: true, queuedAtMs: now }; },
+    talk(text) { calls.push(['talk', text]); return { accepted: true, queuedAtMs: now }; },
+  };
+  const runtime = new EngineRuntime({ automatic: false, now: () => now,
+    openAdapter: args => openChainAdapter({ ...args, provider, sink, now: () => now }) });
+  t.after(() => runtime.close());
+  const settings = {
+    telemetry: { mode: 'chain', intervalMs: 5000 },
+    walker: { waypoints: [{ action: 'walk', pos: pos(90) }] },
+    target: {
+      monsters: [{ name: '*', minCount: 1, range: 5 }],
+      combo: { enabled: true, sequenceText: 'm1', lureDelay: 0, stepDelay: 0,
+        bestTileEnabled: false, perfectingLureEnabled: false },
+      autoRevive: { enabled: true, hotkey: 'F', interval: 1000, waitForPokemon: false },
+    },
+  };
+  await runtime.setModules('target', true, 88, settings);
+  await runtime.setModules('walker', true, 88, settings);
+  const wildM = { id: 20, hp: 100, type: 1, name: 'Wild', healthPercent: 100, canAttack: true, pos: pos(11), struct_va: '0x2' };
+  const petAlive = { id: (8 << 28) | 1, hp: 66, type: 3, ownPokemon: true, name: 'Steelix', healthPercent: 66, pos: pos(10) };
+
+  // seq 1: combate + combo completo (m1) -> arma autoRevive (interval 1000).
+  publish({ seq: 1, sampledAtMs: now, player: { id: 9, name: 'D', pos: pos(10), hp: 100 },
+    creaturesAvailable: true, creatures: [petAlive, wildM] });
+  await runtime.tick();
+  now += 1000;
+  // Ainda em seq 1 apos 1000ms: dispara Revive NORMAL (`potion` 'F') com ACK positivo -> registra normalReviveAckSeq=1.
+  const reviveRes = await runtime.tick();
+  assert.equal(reviveRes.status, 'revive');
+  assert.equal(calls.filter(([n]) => n === 'potion').length, 1);
+  // Conclui revive-finished no mesmo seq 1 (now + 1ms) antes de publicar seq 2, espelhando a maratona real.
+  now += 1;
+  const finRes = await runtime.tick();
+  assert.equal(finRes.status, 'revive-finished');
+
+  // seq 2 (N+1 = 5000ms depois): summon ausente durante animacao de recolher/re-invocar -> ZERO emergency-revive!
+  now = 15000;
+  publish({ seq: 2, sampledAtMs: now, player: { id: 9, name: 'D', pos: pos(10), hp: 100 },
+    creaturesAvailable: true, creatures: [] });
+  const n1 = await runtime.tick();
+  assert.notEqual(n1.status, 'emergency-revive', 'N+1 transitorio suprimido pela integracao EngineRuntime');
+  assert.equal(calls.filter(([n]) => n === 'potion').length, 1, 'nenhum potion extra em N+1');
+
+  // seq 3 (N+2): ausencia persistente -> dispara emergency-revive 1x.
+  now = 20000;
+  publish({ seq: 3, sampledAtMs: now, player: { id: 9, name: 'D', pos: pos(10), hp: 100 },
+    creaturesAvailable: true, creatures: [] });
+  const n2 = await runtime.tick();
+  assert.equal(n2.status, 'emergency-revive', 'N+2 persistente volta a proteger o summon');
+  assert.equal(calls.filter(([n]) => n === 'potion').length, 2);
 });

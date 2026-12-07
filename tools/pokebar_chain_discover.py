@@ -177,7 +177,7 @@ def read_progress_bar(read, va):
 
 
 def read_rect(read, va):
-    """Rect (x,y,w,h) — le 4 inteiros em offsets plausiveis (0x08/0x10/0x18/0x1C)."""
+    """Rect (x,y,w,h) — le 4 inteiros em offsets plausiveis (0x08)."""
     data = read(va, 0x30)
     if not data or len(data) < 0x20:
         return None
@@ -186,6 +186,17 @@ def read_rect(read, va):
     except struct.error:
         return None
     return {'x': x, 'y': y, 'w': w, 'h': h}
+
+
+def validate_candidate(block, vt, cached_vtables):
+    """Contrato puro de validacao para --validate-only: um candidato e' valido
+    quando ha' bloco lido E (sem vtables cacheadas OU a vtable lida pertence ao
+    cache). Retorna bool. Usado no selftest offline e no caminho real."""
+    if not block:
+        return False
+    if not cached_vtables:
+        return True
+    return vt in cached_vtables
 
 
 # ---------------------------------------------------------------------------
@@ -269,6 +280,14 @@ def run_selftest() -> int:
         if forced is not None:
             failures.append('guard --fresh deveria liberar')
 
+    # 4) Contrato de --validate-only: sem candidato valido -> ok False (exit 1).
+    if validate_candidate(None, 0, {0x1234}) is not False:
+        failures.append('validate_only bloco ausente deve ser False')
+    if validate_candidate(b'\x00' * 0x400, 0x9999, {0x1234}) is not False:
+        failures.append('validate_only vtable fora do cache deve ser False')
+    if validate_candidate(b'\x00' * 0x400, 0x1234, {0x1234}) is not True:
+        failures.append('validate_only vtable no cache deve ser True')
+
     if failures:
         print(json.dumps({'selftest': 'failed', 'failures': failures}))
         return 1
@@ -321,37 +340,48 @@ def discover(pid, rva=None, validate_only=False, fresh=False, out_path=None):
             raise SystemExit('modulo pokealliance nao encontrado')
         base = module['base']
         read = lambda va, n: sc.read_mem(handle, va, n)
-        image = rtti.read_module_image(handle, base, module['size'])
-
-        resolved = {}
-        for cls in ('UIWidget', 'UILabel', 'UIMiniWindow', 'UIProgressBar', 'UIItem'):
-            resolved[cls] = rtti.resolve_class(image, base, cls)
-
         img_path = sc.process_image_path(handle)
         sha = sc.file_sha256(img_path)
         raiz = Path(__file__).resolve().parent.parent
         guard_path = raiz / 'local-data' / 'chain-scan-guard.json'
-        out_path = Path(out_path) if out_path else raiz / 'local-data' / 'pokebar-chain.json'
+        default_out = raiz / 'local-data' / 'pokebar-chain.json'
+        out_path = Path(out_path) if out_path else default_out
+        user_out = out_path is not None and out_path != default_out
 
-        report = {'pid': pid, 'base': hex(base), 'sha': sha,
-                  'classes': {k: v for k, v in resolved.items()},
+        report = {'pid': pid, 'base': hex(base), 'sha': sha, 'classes': {},
                   'staticRootCandidates': [], 'pokebar': None, 'children': [],
                   'validateOnly': bool(validate_only)}
 
-        ui_vtables = {info['vtable']: cls for cls, info in resolved.items() if info and info.get('vtable')}
-
-        # Modo --validate-only: zero varredura de secoes/.heap; valida apenas o RVA pedido/salvo.
+        # ------------------------------------------------------------------
+        # --validate-only: ZERO varredura de imagem/heap de .data/.rdata.
+        # Le apenas o bloco alvo (0x400 bytes) do RVA pedido/cacheado e valida
+        # strings/vtable contra as vtables CACHEADAS no JSON (se existirem).
+        # ------------------------------------------------------------------
         if validate_only:
-            target_rva = rva
-            if target_rva is None and out_path.is_file():
+            cache = {}
+            if out_path.is_file():
                 try:
-                    cached = json.loads(out_path.read_text(encoding='utf-8'))
-                    cands = cached.get('staticRootCandidates') or []
-                    if cands and cached.get('sha') in (None, sha):
-                        raw_rva = cands[0].get('rva')
+                    cache = json.loads(out_path.read_text(encoding='utf-8')) or {}
+                except (OSError, ValueError):
+                    cache = {}
+            cached_vtables = {}
+            for cls, info in (cache.get('classes') or {}).items():
+                if info and info.get('vtable'):
+                    try:
+                        cached_vtables[int(info['vtable'], 0) if isinstance(info['vtable'], str)
+                                       else int(info['vtable'])] = cls
+                    except (ValueError, TypeError):
+                        pass
+            target_rva = rva
+            if target_rva is None:
+                cands = cache.get('staticRootCandidates') or []
+                if cands and cache.get('sha') in (None, sha):
+                    raw_rva = cands[0].get('rva')
+                    try:
                         target_rva = int(raw_rva, 0) if isinstance(raw_rva, str) else int(raw_rva)
-                except (OSError, ValueError, TypeError):
-                    target_rva = None
+                    except (ValueError, TypeError):
+                        target_rva = None
+            any_valid = False
             if target_rva is None:
                 report['note'] = '--validate-only requer --rva ou cache valido em pokebar-chain.json'
             else:
@@ -360,18 +390,34 @@ def discover(pid, rva=None, validate_only=False, fresh=False, out_path=None):
                 blk = read(target_va, 0x400) if 0x10000 < target_va < 0x7FF000000000 else None
                 vt = struct.unpack_from('<Q', blk, 0)[0] if blk and len(blk) >= 8 else 0
                 strs = find_strings_in_block(read, blk) if blk else []
+                valid = validate_candidate(blk, vt, cached_vtables)
+                any_valid = any_valid or valid
                 report['staticRootCandidates'].append({
                     'rva': hex(target_rva),
                     'targetVa': hex(target_va) if target_va else None,
-                    'vtableClass': ui_vtables.get(vt),
+                    'vtableClass': cached_vtables.get(vt),
                     'strings': [{k: v for k, v in s.items() if k != 'offsetInt'} for s in strs[:16]],
-                    'valid': bool(blk and vt in ui_vtables),
+                    'valid': valid,
                 })
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            out_path.write_text(json.dumps(report, indent=1), encoding='utf-8')
-            print(json.dumps({'ok': True, 'validateOnly': True,
-                              'staticRootCandidates': report['staticRootCandidates'], 'out': str(out_path)}))
-            return 0
+            # NAO sobrescreve o cache default; so' grava se --out explicito.
+            if user_out:
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(json.dumps(report, indent=1), encoding='utf-8')
+            print(json.dumps({'ok': any_valid, 'validateOnly': True,
+                              'staticRootCandidates': report['staticRootCandidates'],
+                              'out': str(out_path) if user_out else None}))
+            return 0 if any_valid else 1
+
+        # ------------------------------------------------------------------
+        # Descoberta real (com varredura): le a imagem e resolve RTTI completa.
+        # ------------------------------------------------------------------
+        image = rtti.read_module_image(handle, base, module['size'])
+        resolved = {}
+        for cls in ('UIWidget', 'UILabel', 'UIMiniWindow', 'UIProgressBar', 'UIItem'):
+            resolved[cls] = rtti.resolve_class(image, base, cls)
+        report['classes'] = {k: v for k, v in resolved.items()}
+
+        ui_vtables = {info['vtable']: cls for cls, info in resolved.items() if info and info.get('vtable')}
 
         if not resolved.get('UIWidget'):
             report['note'] = 'UIWidget RTTI nao resolvida; sem varredura'

@@ -986,6 +986,13 @@ class EngineRuntime extends EventEmitter {
             && (order.name === 'potion' || order.name === 'talk')) {
           this.frameAutomation?.recordComboDispatched?.(this.now(), order.name, order.parameter);
         }
+        /* Revive NORMAL aceito com summon vivo: guarda o `seq` para proteger a
+         * amostra N+1 contra o falso `emergency-revive` (summon em animacao). */
+        if (isPositiveAck(ack) && order.name === 'potion' && decision.phase === 'revive'
+            && Number.isFinite(decision.hpSummon) && decision.hpSummon > 0
+            && Number.isInteger(telemetry.seq)) {
+          this.frameAutomation?.recordNormalReviveDispatched?.(telemetry.seq);
+        }
         if (order.extra?.healerStage && epoch === this.epoch) {
           if (isPositiveAck(ack)) this.frameAutomation.recordHealerDispatch(order.extra.healerStage, this.now());
           else this.frameAutomation.rejectHealerCommand();

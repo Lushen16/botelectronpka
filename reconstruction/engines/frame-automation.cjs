@@ -56,6 +56,12 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
    * consecutivas da MESMA identidade confirma `player-down` e reseta. Voltar HP
    * > 0 na amostra seguinte retoma normalmente. */
   let playerDownSeq = null;
+  /* FALSO-POSITIVO POS-REVIVE NORMAL: logo apos um Revive normal (ACK positivo
+   * com summon vivo), a amostra N+1 costuma vir com hp/pos null durante a
+   * animacao de recolher/re-invocar. Sem saber disso, a regra de proximidade
+   * disparava `emergency-revive` (86 casos na maratona). Guarda o `seq` do ACK
+   * do Revive normal; suprime SO' o atalho de proximidade em N+1 (uso unico). */
+  let normalReviveAckSeq = null;
   /* EMERGENCY REVIVE (summon morreu durante a hunt). Estado:
    *   - emergencyAttempts: disparos de Revive ja feitos sem o summon voltar;
    *   - emergencySentSeq: ultimo `seq` em que disparamos (no maximo 1/amostra);
@@ -199,6 +205,7 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     emergencyAttempts = 0; emergencySentSeq = null; emergencyNullStreak = 0; emergencyLastNear = false;
     summonSeenAlive = false;
     playerDownSeq = null;
+    normalReviveAckSeq = null;
   }
   /* Acompanhamento do Pokemon (luring). Usa `target.luring` (ver lure-engine):
    *   - modo `distance` (`enabled`): segura o Walker se o Pokemon/player se
@@ -431,6 +438,13 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     if (!rule || rule.enabled !== true || typeof rule.hotkey !== 'string' || !rule.hotkey.trim()) return null;
     // Nunca durante um ciclo de revive do combo.
     if (revive || postReviveSeq !== null) return null;
+    /* Amostra logo apos um Revive NORMAL (ACK). Uso unico: N+1 suprime o atalho
+     * de proximidade; consome o marcador na primeira amostra mais nova. */
+    let immediatePostNormalRevive = false;
+    if (normalReviveAckSeq !== null && (!Number.isInteger(seq) || seq > normalReviveAckSeq)) {
+      immediatePostNormalRevive = Number.isInteger(seq) && seq === normalReviveAckSeq + 1;
+      normalReviveAckSeq = null;
+    }
     const summon = frame.ownPokemon;
     const summonHp = summon && Number.isFinite(summon.healthPercent) ? summon.healthPercent : null;
     const hasHp = summonHp !== null;
@@ -442,6 +456,7 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       summonSeenAlive = true;
       emergencyAttempts = 0; emergencySentSeq = null; emergencyNullStreak = 0;
       emergencyLastNear = false;
+      normalReviveAckSeq = null;
       return null;
     }
 
@@ -472,8 +487,9 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     const moved = lastPos && realPosition(frame.position)
       ? distance(lastPos, frame.position) : 0;
     const movingFast = moved > 3;
-    // Perto em combate/parado na amostra anterior -> libera na 1a.
-    if (emergencyLastNear && !movingFast) return { fire: true };
+    // Perto em combate/parado na amostra anterior -> libera na 1a. EXCETO na
+    // amostra N+1 de um Revive normal (summon em animacao recolher/re-invocar).
+    if (emergencyLastNear && !movingFast && !immediatePostNormalRevive) return { fire: true };
     // Caso contrario exige 2 amostras consecutivas.
     if (emergencyNullStreak >= 2) return { fire: true };
     return null;
@@ -658,7 +674,7 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     const canSwitchByName = context.canSwitchPokemon !== false;
     const tickHealer = fresh => {
       if ((!fresh && safeHealer.phase === 'idle') || frame.healthPercent === 0
-          || !safeHealer.enabled(canSwitchByName, frame)) return null;
+          || (safeHealer.phase === 'idle' && !safeHealer.enabled(canSwitchByName, frame))) return null;
       const count = frame.creaturesAvailable ? target.inspect(frame, { forceClear: true }).length : null;
       const progress = safeHealer.step(frame, now, {
         seq, fresh, count, canSwitchByName,
@@ -848,6 +864,9 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
   }
   return { tick, recordComboDispatched, recordHealerDispatch: safeHealer.recordDispatch,
     rejectHealerCommand: safeHealer.reject, interrupt,
+    /* Marca o `seq` do ACK positivo do Revive NORMAL (summon vivo). Protege a
+     * amostra N+1 contra o falso `emergency-revive` da regra de proximidade. */
+    recordNormalReviveDispatched(seq) { normalReviveAckSeq = Number.isInteger(seq) ? seq : null; },
     reset() { reset(); alerts.reset(); lastNow = -Infinity; missingSeq = null; missingFrames = 0; },
     get state() { return { fighting, target: target.state, healer: { ...healer.state, phase: safeHealer.phase }, revive: revive && { ...revive },
       awaitingPostRevive: postReviveSeq !== null, awaitingBestTile: postBestTileSeq !== null,

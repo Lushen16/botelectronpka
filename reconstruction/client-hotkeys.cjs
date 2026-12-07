@@ -18,18 +18,39 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-/* Spec de teclado valido: modificadores opcionais + tecla (letra, digito, F1-F12).
- * Ignora specs de mouse (MouseX2, MouseMid, MouseRight...), vazios e afins. */
-const KEY_SPEC = /^(?:(?:(?:ctrl|alt|shift)\s*\+\s*)*(?:[a-z0-9]|f(?:[1-9]|1[0-2])))$/iu;
+/* Tecla final valida: 1 letra/digito ou F1-F12. */
+const KEY_TOKEN = /^(?:[a-z0-9]|f(?:[1-9]|1[0-2]))$/u;
+const MODIFIER_ORDER = ['ctrl', 'alt', 'shift'];
+/* Spec de teclado valido: ate' 2 modificadores (ctrl/alt/shift) + tecla, na
+ * ORDEM canonica ctrl < alt < shift. Alinhado a `walker_input.py::press_hotkey`
+ * (max 3 partes). Rejeita 3 modificadores e modificadores duplicados. */
+const KEY_SPEC = /^(?:(?:ctrl|alt|shift)\+)?(?:(?:ctrl|alt|shift)\+)?(?:[a-z0-9]|f(?:[1-9]|1[0-2]))$/iu;
+
+/** Canonicaliza a ordem dos modificadores (ctrl < alt < shift) e minusculiza.
+ *  Retorna null se invalido (3+ modificadores, duplicado, sem tecla final,
+ *  mouse, etc.). `'Alt+Ctrl+1'` -> `'ctrl+alt+1'`. */
+function canonicalizeHotkeySpec(raw) {
+  if (typeof raw !== 'string') return null;
+  const text = raw.trim();
+  if (!text) return null;
+  if (/^mouse/iu.test(text)) return null;
+  const parts = text.split('+').map(p => p.trim().toLowerCase()).filter(Boolean);
+  if (!parts.length || parts.length > 3) return null; // ate' 2 mods + tecla
+  const key = parts[parts.length - 1];
+  const mods = parts.slice(0, -1);
+  if (!KEY_TOKEN.test(key)) return null; // tecla final invalida
+  // Modificadores devem ser de MODIFIER_ORDER, sem duplicatas.
+  const seen = new Set();
+  for (const mod of mods) {
+    if (!MODIFIER_ORDER.includes(mod) || seen.has(mod)) return null;
+    seen.add(mod);
+  }
+  mods.sort((a, b) => MODIFIER_ORDER.indexOf(a) - MODIFIER_ORDER.indexOf(b));
+  return [...mods, key].join('+');
+}
 
 function normalizeKeySpec(raw) {
-  if (typeof raw !== 'string') return null;
-  const text = raw.trim().replace(/\s*\+\s*/gu, '+').replace(/\s+/gu, ' ');
-  if (!text) return null;
-  // Teclas especiais do jogo que NAO sao teclado fisico valido.
-  if (/^mouse/iu.test(text)) return null;
-  if (!KEY_SPEC.test(text)) return null;
-  return text.toLowerCase();
+  return canonicalizeHotkeySpec(raw);
 }
 
 function defaultClientDataDir(env = process.env) {
@@ -129,12 +150,15 @@ function parseOtmlPokebarHotkeys(otmlText, profileIndex = 1) {
   const flat = parseOtmlFlat(otmlText);
   const profilesRoot = 'hotkeysConfigSettings';
   const wanted = Number.isInteger(profileIndex) && profileIndex > 0 ? profileIndex : 1;
+  let effectiveIndex = wanted;
   let profileBase = `${profilesRoot}/hotkeyProfile_${wanted}`;
   if (![...flat.keys()].some(k => k.startsWith(profileBase + '/')) && wanted !== 1) {
     profileBase = `${profilesRoot}/hotkeyProfile_1`;
+    /* Fallback: o indice EFETIVO lido e' 1, nao o pedido. */
+    effectiveIndex = 1;
   }
 
-  const result = { available: true, profileIndex: wanted,
+  const result = { available: true, profileIndex: effectiveIndex,
     pokebar: {}, pokebarCycle: null, actionBar: {}, autoCombo: null, order: null, revive: null };
 
   // Pokebar: POKEBAR_1..6 e POKEBAR_CYCLE.
@@ -228,5 +252,6 @@ module.exports = {
   loadClientHotkeys,
   resolvePokebarHotkeyForPokemon,
   normalizeKeySpec,
+  canonicalizeHotkeySpec,
   KEY_SPEC,
 };

@@ -215,11 +215,14 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
     walkTimeoutMs: 3500,
     async command(name, parameter, { canDispatch, extra } = {}) {
       if (closed) return { status: 0, delivered: false, cancelled: true };
+      /* Chamada direta com snapshot velho: respeita o gate de dispatch para
+       * comandos de acao (switchPokemon/hotkey/potion). `walk` gerencia
+       * `canDispatch` internamente via `stepAsync`. */
+      if (name !== 'walk' && typeof canDispatch === 'function' && canDispatch() === false) {
+        return { status: 0, delivered: false, cancelled: true };
+      }
       if (name !== 'walk' && extra?.keepWalk !== true && !await adapter.releaseWalk()) {
         return { status: 0, delivered: false, error: 'Soltura da seta pendente' };
-      }
-      if (extra?.healerStage && canDispatch?.() === false) {
-        return { status: 0, delivered: false, cancelled: true };
       }
       if (name === 'stop') return { status: 0, delivered: true };
       if (name === 'switchPokemon') {
@@ -232,9 +235,22 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
         const activeSlot = latest?.activeSlot;
         const own = deriveOwnPokemon(latest);
         const ownName = own?.name;
-        const alreadyActive = (Number.isInteger(resolved.slot) && Number.isInteger(activeSlot) && activeSlot === resolved.slot)
-          || (ownName && String(parameter ?? '').trim().toLowerCase() === String(ownName).trim().toLowerCase()
-            && own?.healthPercent !== 0);
+        const wantedName = String(parameter ?? '').trim().toLowerCase();
+        const rosterEntry = (Array.isArray(latest?.roster) ? latest.roster : [])
+          .find(e => e && Number.isInteger(resolved.slot) && e.slot === resolved.slot)
+          || (Array.isArray(latest?.roster) ? latest.roster : [])
+            .find(e => e && String(e.name ?? '').trim().toLowerCase() === wantedName);
+        /* NUNCA considera "ja' ativo" um Pokemon DESMAIADO (healthPercent 0):
+         * recolher/trocar e' justamente o que precisa acontecer. */
+        const rosterAlive = !rosterEntry || rosterEntry.healthPercent === undefined || rosterEntry.healthPercent !== 0;
+        const ownAlive = !own || (own.healthPercent === undefined || own.healthPercent !== 0);
+        const sameNameAsOwn = Boolean(ownName) && wantedName === String(ownName).trim().toLowerCase();
+        const sameSlotAsActive = Number.isInteger(resolved.slot) && Number.isInteger(activeSlot)
+          && activeSlot === resolved.slot;
+        const alreadyActive = rosterAlive && ownAlive
+          && (sameNameAsOwn
+            || (sameSlotAsActive && !own
+              && Boolean(rosterEntry && Number.isFinite(rosterEntry.healthPercent) && rosterEntry.healthPercent > 0)));
         if (alreadyActive) {
           return { status: 0, delivered: true, noopAlreadyActive: true, slot: resolved.slot };
         }
