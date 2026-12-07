@@ -25,12 +25,23 @@ window.PkaHealerUI = {
       const automationOn = runtime.modules.includes('healer');
       const paused = editor.isAutoPaused?.() || (runtime.paused && runtime.modules.length > 0);
       const reviveKey = editor.getConfig().target?.autoRevive?.hotkey;
-      const needsKeys = ready && session.telemetry?.mode === 'chain' && healer.returnPokemonName?.trim()
-        && !(healer.healPokemonHotkey?.trim() && healer.returnPokemonHotkey?.trim() && reviveKey?.trim());
+      /* Teclas efetivas: manual OU auto-resolvida da Pokebar (clientHotkeys). */
+      const healKeyEff = model.effectiveSwapKey?.(session, healer.healPokemonName, healer.healPokemonHotkey) || '';
+      const declaredHunter = String(healer.returnPokemonName ?? '').trim();
+      const autoHunter = !declaredHunter;
+      const activeName = String(model.activeEntry(session?.telemetry)?.name ?? '').trim();
+      const hunterName = declaredHunter || activeName;
+      const twoDistinct = Boolean(hunterName) && hunterName.toLowerCase() !== String(healer.healPokemonName ?? '').trim().toLowerCase();
+      const huntKeyEff = twoDistinct
+        ? (model.effectiveSwapKey?.(session, hunterName, healer.returnPokemonHotkey) || '') : '';
+      const keysOk = Boolean(reviveKey) && Boolean(healKeyEff)
+        && (!twoDistinct || (Boolean(huntKeyEff) && healKeyEff.toLowerCase() !== huntKeyEff.toLowerCase()));
+      const needsKeys = ready && session.telemetry?.mode === 'chain'
+        && Boolean(healer.healPokemonName?.trim()) && twoDistinct && !keysOk;
       let state = ['wait', 'Aguardando o jogo', 'Entre no personagem para o Healer ligar.'];
       if (healer.healHpPercent <= 0) state = ['off', 'Desligado', 'Defina o HP para ativar a cura.'];
       else if (!healer.healPokemonName?.trim()) state = ['setup', 'Falta configurar', 'Escolha ou digite o Pokémon de cura.'];
-      else if (needsKeys) state = ['setup', 'Falta configurar', 'Preencha as duas teclas de troca e a tecla de Revive.'];
+      else if (needsKeys) state = ['setup', 'Falta configurar', 'Preencha as teclas de troca (ou use a Pokebar automática) e a tecla de Revive.'];
       else if (paused) state = ['paused', 'Pausado', 'O Healer volta junto com o bot quando você continuar.'];
       else if (automationOn) state = ['on', 'Ligado', runtime.phases?.healer || 'Aguardando a necessidade de cura.'];
 
@@ -42,15 +53,24 @@ window.PkaHealerUI = {
         ? 'Escolha na lista ou percorra os Pokémon detectados com as setas.'
         : 'Você pode digitar os nomes enquanto a lista estiver vazia.');
 
+      /* Roster por slot (para [slot] Nome e resolução da Pokebar). */
+      const roster = Array.isArray(session?.telemetry?.roster) ? session.telemetry.roster : [];
+      const slotOf = (name) => {
+        const wanted = String(name ?? '').trim().toLowerCase();
+        const matches = roster.filter(entry => entry && Number.isInteger(entry.slot)
+          && entry.slot >= 1 && entry.slot <= 6 && String(entry.name ?? '').trim().toLowerCase() === wanted);
+        return matches.length === 1 ? matches[0].slot : null;
+      };
       for (const [field, picker] of Object.entries(view.pickers)) {
         const selected = String(healer[field] ?? '').trim();
         const matching = names.find(name => name.toLowerCase() === selected.toLowerCase()) || '';
-        const signature = JSON.stringify(names);
+        const signature = JSON.stringify(names.map(name => [slotOf(name), name]));
         if (picker.signature !== signature) {
           const placeholder = n('option', '', 'Pokémon detectados');
           placeholder.value = '';
           const options = names.map(name => {
-            const option = n('option', '', name);
+            const slot = slotOf(name);
+            const option = n('option', '', slot ? `[${slot}] ${name}` : name);
             option.value = name;
             return option;
           });
@@ -60,6 +80,40 @@ window.PkaHealerUI = {
         set(picker.list, 'value', matching);
         set(picker.list, 'disabled', names.length === 0);
         for (const arrow of picker.arrows) set(arrow, 'disabled', names.length === 0);
+      }
+
+      /* Placeholders dinamicos: hunter vazio = Pokemon ativo; teclas = Pokebar. */
+      if (view.names.returnPokemonName) {
+        set(view.names.returnPokemonName, 'placeholder', 'Vazio = Pokémon ativo na hunt');
+      }
+      const phForTarget = (targetName) => {
+        const resolved = model.resolvedPokebarKey?.(session, targetName);
+        return resolved ? `Automático · Slot ${resolved.slot} (tecla ${resolved.key})` : 'Vazio = tecla da Pokebar';
+      };
+      if (view.hotkeyInputs.healPokemonHotkey) {
+        set(view.hotkeyInputs.healPokemonHotkey, 'placeholder', phForTarget(healer.healPokemonName));
+      }
+      if (view.hotkeyInputs.returnPokemonHotkey) {
+        set(view.hotkeyInputs.returnPokemonHotkey, 'placeholder',
+          phForTarget(declaredHunter ? healer.returnPokemonName : activeName));
+      }
+
+      /* Status compacto da Pokebar: mapeamento detectado. */
+      if (view.pokebar) {
+        const pokebar = session?.telemetry?.clientHotkeys?.pokebar || {};
+        const slotted = roster.filter(entry => entry && Number.isInteger(entry.slot)
+          && entry.slot >= 1 && entry.slot <= 6);
+        let text;
+        if (!session?.telemetry?.clientHotkeys?.available && !slotted.length) text = 'Aguardando dados';
+        else if (slotted.length && Object.keys(pokebar).length) {
+          text = slotted
+            .sort((a, b) => a.slot - b.slot)
+            .map(entry => `[${entry.slot} ${entry.name}]`).join(' · ')
+            + ' (teclas: ' + Object.entries(pokebar).map(([s, k]) => `${s}:${k}`).join(' ') + ')';
+        } else if (Object.keys(pokebar).length) {
+          text = 'Teclas da Pokebar: ' + Object.entries(pokebar).map(([s, k]) => `${s}:${k}`).join(' · ');
+        } else text = 'Aguardando dados';
+        set(view.pokebar, 'textContent', text);
       }
 
       const hp = session?.telemetry?.healthPercent ?? session?.healthPercent;
@@ -72,7 +126,7 @@ window.PkaHealerUI = {
     }
 
     function render(container) {
-      view = { names: {}, pickers: {} };
+      view = { names: {}, pickers: {}, hotkeyInputs: {}, pokebar: null };
       const workspace = n('div', 'bot-workspace healer-workspace');
       const panel = n('section', 'bot-editor');
       const statusPanel = n('aside', 'bot-aside healer-status');
@@ -128,6 +182,7 @@ window.PkaHealerUI = {
         const switchField = input(row(fields), 'Tecla de troca · ' + label, healer, hotkey, { change: () => { editor.changed(); refresh(); } });
         const element = switchField.matches('input') ? switchField : switchField.querySelector('input');
         if (element && healer[hotkey] == null) element.value = '';
+        if (element) view.hotkeyInputs[hotkey] = element;
         tip(switchField, 'No modo chain, use a tecla da action bar que invoca este Pokémon.');
       }
       view.hint = n('p', 'hint');
@@ -151,6 +206,9 @@ window.PkaHealerUI = {
       const pokemon = section(statusPanel, 'Pokémon em uso');
       view.active = n('p', 'healer-active');
       pokemon.append(view.active);
+      const pokebar = section(statusPanel, 'Pokebar');
+      view.pokebar = n('p', 'healer-pokebar', 'Aguardando dados');
+      pokebar.append(view.pokebar);
       refresh();
     }
 

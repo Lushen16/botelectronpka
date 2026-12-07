@@ -2,6 +2,7 @@
 const { EventEmitter } = require('node:events');
 const { createLiveProvider, PROD_MIN_INTERVAL_MS } = require('./chain-provider.cjs');
 const { createLiveSink } = require('./input-sink.cjs');
+const { loadClientHotkeys, resolvePokebarHotkeyForPokemon } = require('../client-hotkeys.cjs');
 const profile = require('../executable-profile.cjs');
 
 const CHAIN_RVA = '0x3A03598';
@@ -12,7 +13,7 @@ function chainRvaFor(wanted = {}) {
 const SUPPORTED_SHA256 = 'ed2560a00801b26796d8d666cf46d503a0c25c56075338e9102baef0d2f9c986';
 
 async function openChainAdapter({ pid, config, signal, provider: givenProvider, providerFactory = createLiveProvider,
-  sink: givenSink, now = Date.now, pidFile = null } = {}) {
+  sink: givenSink, now = Date.now, pidFile = null, clientHotkeysLoader } = {}) {
   const wanted = config?.telemetry || {};
   const intervalMs = givenProvider
     ? Math.max(2000, Number(wanted.intervalMs) || PROD_MIN_INTERVAL_MS) : PROD_MIN_INTERVAL_MS;
@@ -30,6 +31,28 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
   let providerStopped = false;
   let consecutiveHotkeyFailures = 0;
   let failedHotkeySeq = null;
+  /* HOTKEYS DO CLIENTE (Pokebar / action bar).
+   *
+   * ANTI-VAZAMENTO EM TESTES: quando o chamador injeta um `givenProvider`
+   * simulado SEM `clientHotkeysLoader` e SEM `wanted.loadClientHotkeys === true`,
+   * NAO lemos o `%APPDATA%` real da maquina — usamos um loader no-op. Em
+   * producao (`!givenProvider`), com loader explicito, ou com opt-in de config,
+   * carregamos as hotkeys do cliente. */
+  const readClientHotkeys = (() => {
+    if (typeof clientHotkeysLoader === 'function') {
+      return () => clientHotkeysLoader({ dataDir: wanted.clientDataDir, playerName: name });
+    }
+    if (givenProvider && wanted.loadClientHotkeys !== true) {
+      return () => ({ available: false, pokebar: {} });
+    }
+    return () => loadClientHotkeys({ dataDir: wanted.clientDataDir, playerName: name });
+  })();
+  let clientHotkeys = { available: false, pokebar: {} };
+  try { clientHotkeys = readClientHotkeys() || { available: false, pokebar: {} }; } catch { clientHotkeys = { available: false, pokebar: {} }; }
+  function refreshClientHotkeys() {
+    try { clientHotkeys = readClientHotkeys() || { available: false, pokebar: {} }; } catch { clientHotkeys = { available: false, pokebar: {} }; }
+    return clientHotkeys;
+  }
   const provider = givenProvider || providerFactory({
     pid,
     name,
@@ -50,10 +73,52 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
   }
   const BASE_COMMANDS = ['walk', 'attack', 'order', 'talk', 'combo', 'potion', 'hotkey', 'stop'];
   const itemsAvailable = () => latest?.itemsAvailable === true && Array.isArray(latest.items);
-  const currentCommands = () => ((wantItems || itemsAvailable()) ? [...BASE_COMMANDS, 'useWith'] : [...BASE_COMMANDS]);
+  /* `switchPokemon` aparece SO' com hotkeys de Pokebar disponiveis E roster com
+   * slots 1..6 — sem isso os testes existentes mantem o mesmo contrato. */
+  const isOwnCreature = (c) => {
+    const ctype = c?.type ?? c?.creatureType;
+    return c?.ownPokemon === true || c?.isOwnPokemon === true || (c?.id >>> 28) === 8 || ctype === 3;
+  };
+  const deriveOwnPokemon = (rawFrame, mappedCreatures = null) => {
+    const list = Array.isArray(mappedCreatures)
+      ? mappedCreatures
+      : (rawFrame?.creaturesAvailable === true && Array.isArray(rawFrame.creatures) ? rawFrame.creatures : []);
+    const ownCreature = list.find(isOwnCreature) || null;
+    const rawOwn = rawFrame?.ownPokemon && typeof rawFrame.ownPokemon === 'object' ? rawFrame.ownPokemon : null;
+    if (rawOwn) {
+      return {
+        name: rawOwn.name ?? ownCreature?.name ?? null,
+        healthPercent: Number.isFinite(rawOwn.healthPercent)
+          ? rawOwn.healthPercent
+          : (Number.isFinite(rawOwn.hp) ? rawOwn.hp : (ownCreature?.hp ?? ownCreature?.healthPercent ?? null)),
+        pos: rawOwn.pos ?? ownCreature?.pos ?? null,
+      };
+    }
+    if (ownCreature) {
+      return {
+        name: ownCreature.name ?? null,
+        healthPercent: Number.isFinite(ownCreature.healthPercent)
+          ? ownCreature.healthPercent
+          : (Number.isFinite(ownCreature.hp) ? ownCreature.hp : null),
+        pos: ownCreature.pos ?? null,
+      };
+    }
+    return null;
+  };
+  const switchPokemonAvailable = () => clientHotkeys?.available === true
+    && Object.keys(clientHotkeys.pokebar || {}).length > 0
+    && Array.isArray(latest?.roster)
+    && latest.roster.some(entry => Number.isInteger(entry?.slot) && entry.slot >= 1 && entry.slot <= 6);
+  const currentCommands = () => {
+    const commands = (wantItems || itemsAvailable()) ? [...BASE_COMMANDS, 'useWith'] : [...BASE_COMMANDS];
+    if (switchPokemonAvailable()) commands.push('switchPokemon');
+    return commands;
+  };
 
   provider.start((frame) => {
     latest = frame;
+    /* Revalida hotkeys do cliente a cada amostra (cache por mtime no loader). */
+    refreshClientHotkeys();
     events.emit('frame', frame);
   });
   if (signal) signal.addEventListener('abort', stopProvider, { once: true });
@@ -88,28 +153,7 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
       const stale = !latest?.sampledAtMs || ageMs > maxAgeMs;
       const pos = player ? player.pos : null;
       const healthPercent = player ? (player.hp ?? null) : null;
-      const ownCreature = creatures.find((c) => {
-        const ctype = c.type ?? c.creatureType;
-        return c.ownPokemon === true || c.isOwnPokemon === true || (c.id >>> 28) === 8 || ctype === 3;
-      }) || null;
-      const rawOwn = latest?.ownPokemon && typeof latest.ownPokemon === 'object' ? latest.ownPokemon : null;
-      const ownPokemon = rawOwn
-        ? {
-            name: rawOwn.name ?? ownCreature?.name ?? null,
-            healthPercent: Number.isFinite(rawOwn.healthPercent)
-              ? rawOwn.healthPercent
-              : (Number.isFinite(rawOwn.hp) ? rawOwn.hp : (ownCreature?.hp ?? ownCreature?.healthPercent ?? null)),
-            pos: rawOwn.pos ?? ownCreature?.pos ?? null,
-          }
-        : (ownCreature
-            ? {
-                name: ownCreature.name ?? null,
-                healthPercent: Number.isFinite(ownCreature.healthPercent)
-                  ? ownCreature.healthPercent
-                  : (Number.isFinite(ownCreature.hp) ? ownCreature.hp : null),
-                pos: ownCreature.pos ?? null,
-              }
-            : null);
+      const ownPokemon = deriveOwnPokemon(latest, creatures);
       const roster = Array.isArray(latest?.roster)
         ? structuredClone(latest.roster)
         : (ownPokemon ? [structuredClone(ownPokemon)] : []);
@@ -154,6 +198,17 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
           mapId: latest?.mapId,
           sampledAtMs: latest?.sampledAtMs ?? null,
           seq: latest?.seq ?? 0,
+          /* So' injeta `clientHotkeys` quando o cliente realmente disponibilizou
+           * o mapeamento — mantem a forma do snapshot INALTERADA quando ausente
+           * (compatibilidade total com os testes existentes). */
+          ...(clientHotkeys?.available === true ? {
+            clientHotkeys: {
+              available: true,
+              profileIndex: clientHotkeys.profileIndex,
+              pokebar: { ...clientHotkeys.pokebar },
+              revive: clientHotkeys.revive ?? null,
+            },
+          } : {}),
         },
       };
     },
@@ -167,6 +222,46 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
         return { status: 0, delivered: false, cancelled: true };
       }
       if (name === 'stop') return { status: 0, delivered: true };
+      if (name === 'switchPokemon') {
+        /* Troca de Pokemon pela hotkey da Pokebar, com guarda anti-recolhimento:
+         * apertar o botao do Pokemon ATIVO recolhe a ball. */
+        const resolved = resolvePokebarHotkeyForPokemon(latest?.roster, parameter, clientHotkeys?.pokebar);
+        if (resolved.ambiguous) {
+          return { status: 0, delivered: false, error: 'Nome duplicado na pokebar' };
+        }
+        const activeSlot = latest?.activeSlot;
+        const own = deriveOwnPokemon(latest);
+        const ownName = own?.name;
+        const alreadyActive = (Number.isInteger(resolved.slot) && Number.isInteger(activeSlot) && activeSlot === resolved.slot)
+          || (ownName && String(parameter ?? '').trim().toLowerCase() === String(ownName).trim().toLowerCase()
+            && own?.healthPercent !== 0);
+        if (alreadyActive) {
+          return { status: 0, delivered: true, noopAlreadyActive: true, slot: resolved.slot };
+        }
+        if (!resolved.key) {
+          return { status: 0, delivered: false, error: 'Slot/tecla da pokebar indisponivel' };
+        }
+        const seq = latest?.seq;
+        if (failedHotkeySeq !== null && (!Number.isInteger(seq) || seq <= failedHotkeySeq)) {
+          return { status: 0, delivered: false, cancelled: true };
+        }
+        const result = sink.potion(String(resolved.key));
+        if (!result.accepted) {
+          if (result.exitStatus === 1) {
+            failedHotkeySeq = Number.isInteger(seq) ? seq : null;
+            consecutiveHotkeyFailures += 1;
+            try { await adapter.releaseWalk(); } catch {}
+            if (consecutiveHotkeyFailures < 3) {
+              return { ...result, status: 0, delivered: false, transient: true, sendUncertain: true };
+            }
+          }
+          return { status: 0, delivered: false, error: result.error || 'switchPokemon rejeitado' };
+        }
+        failedHotkeySeq = null;
+        consecutiveHotkeyFailures = 0;
+        return { status: 0, delivered: true, transport: 'PostMessageW',
+          slot: resolved.slot, hotkey: resolved.key, queuedAtMs: result.queuedAtMs };
+      }
       if (name === 'walk') {
         const result = await (typeof sink.stepAsync === 'function'
           ? sink.stepAsync(Number(parameter), canDispatch, extra?.holdMs, extra?.holdUntil, extra?.repeatMs)

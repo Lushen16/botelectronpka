@@ -1,10 +1,22 @@
 'use strict';
 
 const { normalizeName, activePokemon, Cooldown, textFits } = require('./shared.cjs');
+const { resolvePokebarHotkeyForPokemon } = require('../client-hotkeys.cjs');
 
 const MEDICINE_RETRY_MS = 1500;
 const HEAL_RETRY_MS = 1000;
 const POTION_RETRY_MS = 1500;
+
+/* Tecla de troca EFETIVA para um Pokemon: manual preenchida tem prioridade;
+ * senao, resolve pela Pokebar a partir do roster + clientHotkeys do frame.
+ * (Se a Pokebar for reordenada no meio da hunt, o slot novo e' seguido aqui.) */
+function resolveSwapHotkey(frame, pokemonName, manualKey) {
+  const manual = String(manualKey ?? '').trim();
+  if (manual) return manual;
+  const resolved = resolvePokebarHotkeyForPokemon(
+    frame?.roster, pokemonName, frame?.clientHotkeys?.pokebar);
+  return resolved.key || '';
+}
 
 function itemCommand(item, hotkey, slot, keyboardOnly = false) {
   const key = typeof hotkey === 'string' ? hotkey.trim() : '';
@@ -187,12 +199,15 @@ function healerSequenceSettings(config) {
   const healerKey = String(fields.healPokemonHotkey ?? '').trim();
   const hunterKey = String(fields.returnPokemonHotkey ?? '').trim();
   const threshold = Number(fields.healHpPercent);
-  if (!(threshold > 0 && threshold <= 100) || !healerName || !hunterName
-      || normalizeName(healerName) === normalizeName(hunterName)
+  /* `hunterName === ''` = autoHunter: o caca ativo da hunt e' resolvido no frame.
+   * So' rejeita igualdade quando o hunter for declarado e igual ao healer. */
+  const autoHunter = hunterName === '';
+  if (!(threshold > 0 && threshold <= 100) || !healerName
+      || (!autoHunter && normalizeName(healerName) === normalizeName(hunterName))
       || !Number.isInteger(fields.healMoveSlot) || fields.healMoveSlot < 1 || fields.healMoveSlot > 100
       || !reviveKey) return null;
   return {
-    healerName, hunterName, healerKey, hunterKey, reviveKey, threshold,
+    healerName, hunterName, autoHunter, healerKey, hunterKey, reviveKey, threshold,
     move: 'm' + fields.healMoveSlot,
     resolveMs: Number.isInteger(fields.healResolveMs) ? Math.max(1000, Math.min(15000, fields.healResolveMs)) : 3000,
   };
@@ -208,22 +223,47 @@ function observedPokemon(frame, name, requireAlive = true) {
 function createSafeHealerCycle(config) {
   const setup = healerSequenceSettings(config);
   let phase, due, deadline, swapSeq, lastCount, finishedSeq, cooldownUntil, failed;
+  /* Nome do caca travado (latch) quando `autoHunter`: resolvido do proprio
+   * Pokemon ativo na 1a entrada na cura, mantido ate' reset/finish. */
+  let latchedHunterName = null;
 
   function reset() {
     phase = 'idle';
     due = deadline = cooldownUntil = 0;
     swapSeq = lastCount = finishedSeq = null;
     failed = false;
+    latchedHunterName = null;
   }
   reset();
 
-  function enabled(canSwitchByName) {
-    return Boolean(setup && ((setup.healerKey && setup.hunterKey) || canSwitchByName));
+  /* Nome do caca corrente: declarado ou (autoHunter) o Pokemon ativo do frame. */
+  function hunterNameFor(frame) {
+    if (!setup.autoHunter) return setup.hunterName;
+    if (latchedHunterName) return latchedHunterName;
+    const own = frame?.ownPokemon;
+    if (own && typeof own.name === 'string' && own.name.trim()
+        && (own.healthPercent === undefined || own.healthPercent !== 0)) return own.name.trim();
+    const slot = frame?.activeSlot;
+    const entry = (Array.isArray(frame?.roster) ? frame.roster : [])
+      .find(e => e && Number.isInteger(e.slot) && e.slot === slot && typeof e.name === 'string' && e.name.trim());
+    return entry ? entry.name.trim() : '';
+  }
+
+  function enabled(canSwitchByName, frame = null) {
+    if (!setup) return false;
+    if ((setup.healerKey && setup.hunterKey) || canSwitchByName) return true;
+    if (!frame) return false;
+    const hKey = resolveSwapHotkey(frame, setup.healerName, setup.healerKey);
+    const hunterName = hunterNameFor(frame);
+    if (!hunterName || normalizeName(hunterName) === normalizeName(setup.healerName)) return false;
+    const rKey = resolveSwapHotkey(frame, hunterName, setup.hunterKey);
+    return Boolean(hKey && rKey && hKey.toLowerCase() !== rKey.toLowerCase());
   }
 
   function finish(seq, now, recovery = false) {
     phase = 'idle';
     failed = false;
+    latchedHunterName = null;
     finishedSeq = Number.isInteger(seq) ? seq : null;
     cooldownUntil = now + (recovery || finishedSeq === null ? RECOVERY_COOLDOWN_MS : 0);
     return { phase: recovery ? 'healer-aborted' : 'healer-finished' };
@@ -238,6 +278,8 @@ function createSafeHealerCycle(config) {
     return { phase };
   }
 
+  /* Dispara a troca. `key` e' a tecla JA' resolvida no momento do disparo (manual
+   * tem prioridade; senao Pokebar do frame). Sem tecla, cai em `switchPokemon`. */
   function swap(name, key, next, seq, now, stage = phase) {
     phase = next;
     swapSeq = Number.isInteger(seq) ? seq : null;
@@ -245,17 +287,36 @@ function createSafeHealerCycle(config) {
     return { phase: stage, command: key ? { name: 'hotkey', parameter: key } : { name: 'switchPokemon', parameter: name } };
   }
 
+  /* Healer desmaiado no roster: NAO iniciar (curar um Pokemon morto nao ajuda e
+   * travaria o ciclo). Nunca bloqueia quando `healthPercent == null`. */
+  function healerDead(frame) {
+    const entry = rosterMatches(frame, setup.healerName);
+    return Boolean(entry && entry.healthPercent === 0);
+  }
+
   function step(frame, now, { count, seq, fresh, canSwitchByName, canStart }) {
-    if (!enabled(canSwitchByName)) return null;
+    if (!enabled(canSwitchByName, frame)) return null;
     const hp = frame.healthPercent;
     if (phase === 'idle') {
       if (!fresh || now < cooldownUntil || (finishedSeq !== null && (!Number.isInteger(seq) || seq <= finishedSeq))
           || !(Number.isFinite(hp) && hp > 0 && hp <= setup.threshold)) return null;
-      /* Sem hotkeys de troca, o adaptador precisa identificar ambos no roster. */
-      if ((!setup.healerKey && !rosterMatches(frame, setup.healerName))
-          || (!setup.hunterKey && !rosterMatches(frame, setup.hunterName))) return null;
+      if (healerDead(frame)) return null;
+      const hunterName = hunterNameFor(frame);
+      /* Precisa de um caca valido e diferente do healer para o ciclo fazer sentido. */
+      if (!hunterName || normalizeName(hunterName) === normalizeName(setup.healerName)) return null;
+      /* Teclas efetivas: manual OU resolvida pela Pokebar. Sem nenhuma, exige roster. */
+      const healerKey = resolveSwapHotkey(frame, setup.healerName, setup.healerKey);
+      const hunterKey = resolveSwapHotkey(frame, hunterName, setup.hunterKey);
+      if (healerKey && hunterKey && healerKey.toLowerCase() === hunterKey.toLowerCase()) return null;
+      if (!healerKey && !rosterMatches(frame, setup.healerName)) return null;
+      if (!hunterKey && !rosterMatches(frame, hunterName)) return null;
+      if (setup.autoHunter) latchedHunterName = hunterName;
       clear(now, count);
     }
+
+    const activeHunterName = hunterNameFor(frame);
+    const healerKey = resolveSwapHotkey(frame, setup.healerName, setup.healerKey);
+    const hunterKey = resolveSwapHotkey(frame, activeHunterName, setup.hunterKey);
 
     if (phase === 'healer-clearing') {
       if (Number.isInteger(count) && (lastCount === null || count < lastCount)) deadline = now + CLEAR_TIMEOUT_MS;
@@ -267,13 +328,13 @@ function createSafeHealerCycle(config) {
         swapSeq = null;
         deadline = now + SWAP_TIMEOUT_MS;
       } else {
-        return swap(setup.healerName, setup.healerKey, 'cast-heal', seq, now, 'swap-to-healer');
+        return swap(setup.healerName, healerKey, 'cast-heal', seq, now, 'swap-to-healer');
       }
     }
 
     const observedAfterSwap = swapSeq === null || (Number.isInteger(seq) && seq > swapSeq);
     if (phase === 'recover-hunter') {
-      if (observedAfterSwap && observedPokemon(frame, setup.hunterName)) {
+      if (observedAfterSwap && observedPokemon(frame, activeHunterName)) {
         return count > 0 ? clear(now, count) : finish(seq, now, true);
       }
       return now >= deadline ? finish(seq, now, true) : { phase };
@@ -289,10 +350,10 @@ function createSafeHealerCycle(config) {
     }
     if (failed || now >= deadline || (fresh && Number.isInteger(count) && count > 0)) {
       failed = false;
-      if (observedAfterSwap && observedPokemon(frame, setup.hunterName)) {
+      if (observedAfterSwap && observedPokemon(frame, activeHunterName)) {
         return count > 0 ? clear(now, count) : finish(seq, now, true);
       }
-      return swap(setup.hunterName, setup.hunterKey, 'recover-hunter', seq, now, 'recover-hunter');
+      return swap(activeHunterName, hunterKey, 'recover-hunter', seq, now, 'recover-hunter');
     }
     if (count !== 0 || now < due) return { phase };
 
@@ -307,8 +368,18 @@ function createSafeHealerCycle(config) {
       due = now + REVIVE_SETTLE_MS;
       return { phase: 'revive-healer', command: { name: 'hotkey', parameter: setup.reviveKey } };
     }
-    if (phase === 'swap-to-hunter') return swap(setup.hunterName, setup.hunterKey, 'revive-hunter', seq, now);
-    if (phase === 'revive-hunter' && observedAfterSwap && observedPokemon(frame, setup.hunterName)) {
+    if (phase === 'swap-to-hunter') {
+      /* ANTI-RECOLHIMENTO: se o caca JA' esta' ativo/observado, nao apertar a
+       * tecla do caca (recolheria a ball). Pula direto para `revive-hunter`. */
+      if (observedPokemon(frame, activeHunterName)) {
+        phase = 'revive-hunter';
+        swapSeq = null;
+        deadline = now + SWAP_TIMEOUT_MS;
+        return { phase: 'revive-hunter' };
+      }
+      return swap(activeHunterName, hunterKey, 'revive-hunter', seq, now);
+    }
+    if (phase === 'revive-hunter' && observedAfterSwap && observedPokemon(frame, activeHunterName)) {
       phase = 'healer-finish';
       due = now + REVIVE_SETTLE_MS;
       return { phase: 'revive-hunter', command: { name: 'hotkey', parameter: setup.reviveKey } };
@@ -332,4 +403,4 @@ function createSafeHealerCycle(config) {
 }
 
 module.exports = { createHealerEngine, createSafeHealerCycle, healerSequenceSettings,
-  itemCommand, rosterMatches, MEDICINE_RETRY_MS, HEAL_RETRY_MS, POTION_RETRY_MS };
+  resolveSwapHotkey, itemCommand, rosterMatches, MEDICINE_RETRY_MS, HEAL_RETRY_MS, POTION_RETRY_MS };

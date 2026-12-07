@@ -1,0 +1,232 @@
+'use strict';
+
+/**
+ * CLIENT HOTKEYS — leitura SEGURA das hotkeys do cliente (PokeAlliance).
+ *
+ * Fonte: `%APPDATA%/PokeAlliance/PokeAllianceV3/config.otml` (teclas da Pokebar/
+ * action bar) e `settings/profiles.json` (indice do perfil por personagem).
+ *
+ * O parser de OTML aqui e' por INDENTACAO e nao usa dependencias externas. Tudo
+ * e' so' leitura: nunca escreve no cliente, nunca abre o processo do jogo.
+ *
+ * Uso:
+ *   const hk = loadClientHotkeys({ playerName });
+ *   resolvePokebarHotkeyForPokemon(roster, 'Steelix', hk.pokebar)
+ */
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+/* Spec de teclado valido: modificadores opcionais + tecla (letra, digito, F1-F12).
+ * Ignora specs de mouse (MouseX2, MouseMid, MouseRight...), vazios e afins. */
+const KEY_SPEC = /^(?:(?:(?:ctrl|alt|shift)\s*\+\s*)*(?:[a-z0-9]|f(?:[1-9]|1[0-2])))$/iu;
+
+function normalizeKeySpec(raw) {
+  if (typeof raw !== 'string') return null;
+  const text = raw.trim().replace(/\s*\+\s*/gu, '+').replace(/\s+/gu, ' ');
+  if (!text) return null;
+  // Teclas especiais do jogo que NAO sao teclado fisico valido.
+  if (/^mouse/iu.test(text)) return null;
+  if (!KEY_SPEC.test(text)) return null;
+  return text.toLowerCase();
+}
+
+function defaultClientDataDir(env = process.env) {
+  const appdata = env.APPDATA && String(env.APPDATA).trim()
+    ? String(env.APPDATA).trim()
+    : path.join(os.homedir(), 'AppData', 'Roaming');
+  return path.join(appdata, 'PokeAlliance', 'PokeAllianceV3');
+}
+
+function parseJsonSafe(text) {
+  try { return JSON.parse(text); } catch { return null; }
+}
+
+function normalizeName(value) {
+  return String(value ?? '').trim().toLowerCase();
+}
+
+/** Le `settings/profiles.json` (`{"CharName": 1, ...}`) e devolve o indice do
+ *  perfil do personagem (case-insensitive, trimmed). Sem match -> 1. */
+function resolveProfileIndex(profilesJsonText, playerName) {
+  const data = typeof profilesJsonText === 'string' ? parseJsonSafe(profilesJsonText) : profilesJsonText;
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return 1;
+  const wanted = normalizeName(playerName);
+  if (!wanted) return 1;
+  for (const [key, value] of Object.entries(data)) {
+    if (normalizeName(key) === wanted) {
+      const index = Number(value);
+      if (Number.isInteger(index) && index > 0) return index;
+    }
+  }
+  return 1;
+}
+
+/* ---------------------------------------------------------------------------
+ * Parser OTML por indentacao.
+ *
+ * OTML e' uma arvore `chave: valor`. Vamos montar um mapa de caminho
+ * (`a/b/c`) -> valor/texto, respeitando a indentacao (espacos). Blocos terminam
+ * com `:`; valores sao o resto da linha.
+ * ------------------------------------------------------------------------- */
+function parseOtmlFlat(otmlText) {
+  const lines = String(otmlText ?? '').replace(/\r\n?/gu, '\n').split('\n');
+  const stack = []; // { indent, key }
+  const flat = new Map();
+  for (const rawLine of lines) {
+    if (!rawLine.trim() || /^\s*#/u.test(rawLine)) continue;
+    const indent = rawLine.length - rawLine.trimStart().length;
+    const content = rawLine.trim();
+    const match = content.match(/^([^:]+):(.*)$/u);
+    if (!match) continue;
+    const key = match[1].trim();
+    const value = match[2].trim();
+    while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop();
+    const fullPath = [...stack.map(entry => entry.key), key].join('/');
+    if (value === '') {
+      stack.push({ indent, key });
+    } else {
+      flat.set(fullPath, value);
+    }
+  }
+  return flat;
+}
+
+/* Le a tecla de uma acao. Suporta a estrutura REAL do OTML
+ * (`<base>/keys/<chatDisabled|chatEnabled>/<field>/key`) e a forma plana
+ * (`<base>/<field>` / `<base>/<branch>/<field>`). Tenta sempre `chatDisabled`
+ * inteiro antes de fazer fallback para `chatEnabled` quando todas as chaves
+ * de `chatDisabled` estiverem vazias. */
+function firstValidKey(flat, base) {
+  const fields = ['primaryKey', 'secondaryKey', 'tertiaryKey'];
+  const branches = ['chatDisabled', 'chatEnabled'];
+  // 1. Forma real (nested `<base>/keys/<branch>/<field>/key`).
+  for (const branch of branches) {
+    for (const field of fields) {
+      const key = normalizeKeySpec(flat.get(`${base}/keys/${branch}/${field}/key`));
+      if (key) return key;
+    }
+  }
+  // 2. Forma plana com branch (`<base>/<branch>/<field>`).
+  for (const branch of branches) {
+    for (const field of fields) {
+      const key = normalizeKeySpec(flat.get(`${base}/${branch}/${field}`));
+      if (key) return key;
+    }
+  }
+  // 3. Forma plana simples (`<base>/<field>`).
+  for (const field of fields) {
+    const key = normalizeKeySpec(flat.get(`${base}/${field}`));
+    if (key) return key;
+  }
+  // 4. Forma ultra-plana (`<base>: <tecla>` diretamente) — usada em fixtures.
+  return normalizeKeySpec(flat.get(base));
+}
+
+/** Extrai o resumo da Pokebar/action bar do `config.otml`. */
+function parseOtmlPokebarHotkeys(otmlText, profileIndex = 1) {
+  const flat = parseOtmlFlat(otmlText);
+  const profilesRoot = 'hotkeysConfigSettings';
+  const wanted = Number.isInteger(profileIndex) && profileIndex > 0 ? profileIndex : 1;
+  let profileBase = `${profilesRoot}/hotkeyProfile_${wanted}`;
+  if (![...flat.keys()].some(k => k.startsWith(profileBase + '/')) && wanted !== 1) {
+    profileBase = `${profilesRoot}/hotkeyProfile_1`;
+  }
+
+  const result = { available: true, profileIndex: wanted,
+    pokebar: {}, pokebarCycle: null, actionBar: {}, autoCombo: null, order: null, revive: null };
+
+  // Pokebar: POKEBAR_1..6 e POKEBAR_CYCLE.
+  for (let n = 1; n <= 6; n += 1) {
+    const key = firstValidKey(flat, `${profileBase}/pokebarProfile/POKEBAR_${n}`);
+    if (key) result.pokebar[n] = key;
+  }
+  result.pokebarCycle = firstValidKey(flat, `${profileBase}/pokebarProfile/POKEBAR_CYCLE`);
+
+  // Action bar: AUTOCOMBO, ORDER e ACTION_BAR_1..20.
+  const actionProfile = `${profileBase}/actionProfile`;
+  result.autoCombo = firstValidKey(flat, `${actionProfile}/ACTION_BAR_AUTOCOMBO`);
+  result.order = firstValidKey(flat, `${actionProfile}/ACTION_BAR_ORDER`);
+  for (let n = 1; n <= 20; n += 1) {
+    const key = firstValidKey(flat, `${actionProfile}/ACTION_BAR_${n}`);
+    if (key) result.actionBar[n] = key;
+  }
+
+  // Revive: slot com itemId 3156 (topo `actionBarSettings`) + tecla em actionBar.
+  // Busca o MENOR slot N com itemId === 3156 e tecla valida em actionBar[N].
+  for (let n = 1; n <= 20; n += 1) {
+    const itemId = flat.get(`actionBarSettings/ACTION_BAR_${n}/itemId`);
+    if (itemId !== undefined && String(itemId).trim() === '3156' && result.actionBar[n]) {
+      result.revive = { slot: n, key: result.actionBar[n] };
+      break;
+    }
+  }
+  return result;
+}
+
+const emptyResult = (reason) => ({ available: false, reason, profileIndex: 1,
+  pokebar: {}, pokebarCycle: null, actionBar: {}, autoCombo: null, order: null, revive: null });
+
+/* Cache por (configPath, profilesPath, configMtimeMs, profilesMtimeMs, playerName). */
+const cache = new Map();
+
+function loadClientHotkeys({ dataDir, playerName, env = process.env } = {}) {
+  try {
+    const dir = dataDir && String(dataDir).trim() ? String(dataDir).trim() : defaultClientDataDir(env);
+    const configPath = path.join(dir, 'config.otml');
+    const profilesPath = path.join(dir, 'settings', 'profiles.json');
+    let configStat;
+    let profilesStat;
+    try { configStat = fs.statSync(configPath); } catch { return emptyResult('config.otml ausente'); }
+    const configMtimeMs = configStat.mtimeMs;
+    let profilesMtimeMs = 0;
+    let profileIndex = 1;
+    try {
+      profilesStat = fs.statSync(profilesPath);
+      profilesMtimeMs = profilesStat.mtimeMs;
+      const profilesText = fs.readFileSync(profilesPath, 'utf8');
+      profileIndex = resolveProfileIndex(profilesText, playerName);
+    } catch { profilesMtimeMs = 0; profileIndex = 1; }
+
+    const cacheKey = [configPath, profilesPath, configMtimeMs, profilesMtimeMs, normalizeName(playerName)].join('|');
+    const cached = cache.get(cacheKey);
+    if (cached) return cached;
+
+    const otmlText = fs.readFileSync(configPath, 'utf8');
+    const parsed = parseOtmlPokebarHotkeys(otmlText, profileIndex);
+    // Cache com limite simples para nao crescer sem teto.
+    if (cache.size > 8) cache.clear();
+    cache.set(cacheKey, parsed);
+    return parsed;
+  } catch (error) {
+    return emptyResult(error && error.message ? error.message : 'leitura falhou');
+  }
+}
+
+/** Resolve a tecla da Pokebar para um Pokemon a partir do roster (slot unico). */
+function resolvePokebarHotkeyForPokemon(roster, pokemonName, pokebarHotkeys) {
+  const wanted = normalizeName(pokemonName);
+  if (!wanted) return { key: null, slot: null, ambiguous: false };
+  const matches = (Array.isArray(roster) ? roster : [])
+    .filter(entry => entry && Number.isInteger(entry.slot) && entry.slot >= 1 && entry.slot <= 6
+      && normalizeName(entry.name) === wanted);
+  if (matches.length === 0) return { key: null, slot: null, ambiguous: false };
+  if (matches.length > 1) return { key: null, slot: null, ambiguous: true };
+  const slot = matches[0].slot;
+  const key = pokebarHotkeys
+    ? (pokebarHotkeys[String(slot)] ?? pokebarHotkeys[slot] ?? null)
+    : null;
+  return { key: key ?? null, slot, ambiguous: false };
+}
+
+module.exports = {
+  defaultClientDataDir,
+  resolveProfileIndex,
+  parseOtmlFlat,
+  parseOtmlPokebarHotkeys,
+  loadClientHotkeys,
+  resolvePokebarHotkeyForPokemon,
+  normalizeKeySpec,
+  KEY_SPEC,
+};

@@ -658,7 +658,7 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     const canSwitchByName = context.canSwitchPokemon !== false;
     const tickHealer = fresh => {
       if ((!fresh && safeHealer.phase === 'idle') || frame.healthPercent === 0
-          || !safeHealer.enabled(canSwitchByName)) return null;
+          || !safeHealer.enabled(canSwitchByName, frame)) return null;
       const count = frame.creaturesAvailable ? target.inspect(frame, { forceClear: true }).length : null;
       const progress = safeHealer.step(frame, now, {
         seq, fresh, count, canSwitchByName,
