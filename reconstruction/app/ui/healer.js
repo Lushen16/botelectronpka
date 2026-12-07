@@ -108,7 +108,12 @@ window.PkaHealerUI = {
         else if (slotted.length && Object.keys(pokebar).length) {
           text = slotted
             .sort((a, b) => a.slot - b.slot)
-            .map(entry => `[${entry.slot} ${entry.name}]`).join(' · ')
+            .map(entry => {
+              const hp = Number.isFinite(entry.healthPercent)
+                ? (entry.healthPercent === 0 ? ' 0% KO' : ` ${entry.healthPercent}%`)
+                : '';
+              return `[${entry.slot} ${entry.name}${hp}]`;
+            }).join(' · ')
             + ' (teclas: ' + Object.entries(pokebar).map(([s, k]) => `${s}:${k}`).join(' ') + ')';
         } else if (Object.keys(pokebar).length) {
           text = 'Teclas da Pokebar: ' + Object.entries(pokebar).map(([s, k]) => `${s}:${k}`).join(' · ');

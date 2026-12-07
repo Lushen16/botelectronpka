@@ -106,6 +106,9 @@ const LAYOUTS = Object.freeze({
     itemVtableRva: '0x2007b30',
     itemPosOffset: '0x20',
     itemIdOffset: '0xD4',
+    /* Arvore UI (g_ui.m_rootWidget) em .data: verificada zero-scan no PID 29888
+     * (root -> gameRootPanel -> gameLeftPanels -> leftPanel1 -> pokeBar -> contentsPanel -> poke1..poke6). */
+    uiRootRva: '0x3a39648',
   }),
 });
 
@@ -124,4 +127,5 @@ module.exports = {
   creatureChainRvaFor: sha256 => (layoutFor(sha256) || {}).creatureChainRva || null,
   itemChainRvaFor: sha256 => (layoutFor(sha256) || {}).itemChainRva || null,
   mapTileBlocksRvaFor: sha256 => (layoutFor(sha256) || {}).mapTileBlocksRva || null,
+  uiRootRvaFor: sha256 => (layoutFor(sha256) || {}).uiRootRva || null,
 };

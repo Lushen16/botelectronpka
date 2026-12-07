@@ -614,3 +614,91 @@ test('blindagem 8: activeSlot 2 stale enquanto ownPokemon e Steelix vivo NAO ret
   assert.deepEqual(sink.calls, ['2']);
   await adapter.close();
 });
+
+test('derivacao de activeSlot por ownPokemon: shared.activePokemon, model.activeEntry, autoHunter e bloqueio fainted', async () => {
+  const shared = require('../reconstruction/engines/shared.cjs');
+  const provider = fakeProvider();
+  const sink = potionSink();
+  const fullRoster = [
+    { slot: 1, name: 'Squirtle', healthPercent: 100 },
+    { slot: 2, name: 'Dugtrio', healthPercent: 100 },
+    { slot: 3, name: 'Togepi', healthPercent: 100 },
+    { slot: 4, name: 'Shiny Magnemite', healthPercent: 100 },
+    { slot: 5, name: 'Pidgeot', healthPercent: 100 },
+    { slot: 6, name: 'Steelix', healthPercent: 100 },
+  ];
+  const pokebarMap = { 1: '1', 2: '2', 3: '3', 4: '4', 5: '5', 6: '6' };
+  const adapter = await openChainAdapter({
+    pid: 29888,
+    provider,
+    sink,
+    clientHotkeysLoader: () => ({ available: true, profileIndex: 1, pokebar: pokebarMap, revive: { slot: 1, key: 'f' } }),
+  });
+
+  provider.emit({
+    seq: 1,
+    sampledAtMs: Date.now(),
+    player: { id: 1, name: 'D', hp: 35, pos: pos(10) },
+    creaturesAvailable: true,
+    creatures: [{ id: (8 << 28) | 1, name: 'Steelix', type: 3, healthPercent: 90, pos: pos(10) }],
+    pokebarAvailable: true,
+    roster: fullRoster,
+  });
+  const snap = adapter.getSnapshot();
+  assert.equal(snap.telemetry.activeSlot, 6, 'slot 6 derivado automaticamente via ownPokemon');
+  assert.equal(snap.telemetry.pokebarAvailable, true);
+  const active = shared.activePokemon(snap.telemetry, 'Steelix');
+  assert.ok(active && active.slot === 6, 'shared.activePokemon retorna slot 6');
+  const uiActive = model.activeEntry(snap.telemetry);
+  assert.ok(uiActive && uiActive.slot === 6 && uiActive.healthPercent === 90, 'healer-model.activeEntry combina slot 6 e HP vivo');
+
+  // AutoHunter (returnPokemonName vazio) resolve Steelix (slot 6) e puxa Togepi (slot 3).
+  const cfg = healerCfg({ healer: { healPokemonName: 'Togepi', returnPokemonName: '', healPokemonHotkey: '', returnPokemonHotkey: '' } });
+  const cycle = createSafeHealerCycle(cfg);
+  const step1 = cycle.step(snap.telemetry, 0, { count: 0, seq: 1, fresh: true, canSwitchByName: false, canStart: true });
+  assert.equal(step1.phase, 'swap-to-healer');
+  assert.deepEqual(step1.command, { name: 'hotkey', parameter: '3' });
+
+  // Togepi desmaiado (healthPercent 0 na Pokebar) bloqueia inicio do ciclo.
+  const faintedRoster = fullRoster.map(e => (e.slot === 3 ? { ...e, healthPercent: 0 } : e));
+  provider.emit({
+    seq: 2,
+    sampledAtMs: Date.now(),
+    player: { id: 1, name: 'D', hp: 35, pos: pos(10) },
+    creaturesAvailable: true,
+    creatures: [{ id: (8 << 28) | 1, name: 'Steelix', type: 3, healthPercent: 90, pos: pos(10) }],
+    pokebarAvailable: true,
+    roster: faintedRoster,
+  });
+  const cycleBlocked = createSafeHealerCycle(cfg);
+  assert.equal(cycleBlocked.step(adapter.getSnapshot().telemetry, 0, { count: 0, seq: 2, fresh: true, canSwitchByName: false, canStart: true }), null);
+
+  // Nome duplicado na Pokebar NAO chuta activeSlot.
+  provider.emit({
+    seq: 3,
+    sampledAtMs: Date.now(),
+    player: { id: 1, name: 'D', hp: 100, pos: pos(10) },
+    creaturesAvailable: true,
+    creatures: [{ id: (8 << 28) | 1, name: 'Steelix', type: 3, healthPercent: 90, pos: pos(10) }],
+    pokebarAvailable: true,
+    roster: [{ slot: 1, name: 'Steelix', healthPercent: 100 }, { slot: 6, name: 'Steelix', healthPercent: 100 }],
+  });
+  assert.equal(adapter.getSnapshot().telemetry.activeSlot, null, 'nome duplicado mantem activeSlot null');
+
+  // pokebarAvailable=false com roster=[] preserva fallback [ownPokemon].
+  provider.emit({
+    seq: 4,
+    sampledAtMs: Date.now(),
+    player: { id: 1, name: 'D', hp: 100, pos: pos(10) },
+    creaturesAvailable: true,
+    creatures: [{ id: (8 << 28) | 1, name: 'Steelix', type: 3, healthPercent: 90, pos: pos(10) }],
+    pokebarAvailable: false,
+    roster: [],
+  });
+  const fallbackSnap = adapter.getSnapshot();
+  assert.equal(fallbackSnap.telemetry.pokebarAvailable, false);
+  assert.equal(fallbackSnap.telemetry.roster.length, 1);
+  assert.equal(fallbackSnap.telemetry.roster[0].name, 'Steelix');
+
+  await adapter.close();
+});

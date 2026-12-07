@@ -512,3 +512,30 @@ test('EngineRuntime em chain avanca waypoint e despacha proximo passo no mesmo t
   assert.deepEqual(sink.calls, [1]);
   await runtime.close();
 });
+
+test('executable-profile expoe uiRootRva 0x3a39648 para b2d5c5ea e createChainProvider propaga --pokebar/--ui-root-rva', () => {
+  const profile = require('../reconstruction/executable-profile.cjs');
+  assert.equal(
+    profile.uiRootRvaFor('b2d5c5eafdf1e59a39e6e4f431c51e793e35a47c4c5dda54200f9ada4cc14583'),
+    '0x3a39648'
+  );
+  assert.equal(
+    profile.uiRootRvaFor('ed2560a00801b26796d8d666cf46d503a0c25c56075338e9102baef0d2f9c986'),
+    null
+  );
+  const spawned = [];
+  const child = { stdout: { setEncoding() {}, on() {}, removeAllListeners() {} }, on() {}, removeAllListeners() {}, kill() {} };
+  const provider = createChainProvider({
+    mode: 'live',
+    pid: 29888,
+    chainRva: '0x3A37BD8',
+    uiRootRva: '0x3a39648',
+    spawnImpl: (cmd, args) => { spawned.push({ cmd, args }); return child; },
+  });
+  provider.start(() => {});
+  assert.equal(spawned.length, 1);
+  assert.ok(spawned[0].args.includes('--pokebar'));
+  const idx = spawned[0].args.indexOf('--ui-root-rva');
+  assert.ok(idx >= 0 && spawned[0].args[idx + 1] === '0x3a39648');
+  provider.stop();
+});

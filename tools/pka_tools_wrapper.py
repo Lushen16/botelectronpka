@@ -25,6 +25,7 @@ try:
     import scan_creatures as sc
     import pointer_scan_entities as pe
     from chain_sampler import _block_name, collect_creatures
+    from pokebar_reader import PokebarReader
     from tile_items import MAX_TILE_RADIUS, read_tile_items_around
 except Exception as erro:                                  # pragma: no cover
     alvo = Path(os.environ.get('TEMP', '.')) / 'pka-tools-erro.json'
@@ -114,6 +115,8 @@ def main():
     ap.add_argument('--items', action='store_true')
     ap.add_argument('--tile-blocks-rva', type=lambda v: int(v, 0), default=None)
     ap.add_argument('--tile-radius', type=int, default=2)
+    ap.add_argument('--pokebar', action='store_true')
+    ap.add_argument('--ui-root-rva', type=lambda v: int(v, 0), default=None)
     ap.add_argument('--minutes', type=float, default=10.0)
     ap.add_argument('--interval-ms', type=int, default=5000)
     ap.add_argument('--no-scan', action='store_true', help='proibe fallback de varredura de memoria')
@@ -166,6 +169,7 @@ def main():
         return 4
     base = mods[0]['base']
     read = lambda va, n: sc.read_mem(handle, va, n)
+    pokebar_reader = PokebarReader(args.ui_root_rva) if (args.pokebar and args.ui_root_rva is not None) else None
 
     try:
         while args.minutes <= 0 or (time.time() - inicio < args.minutes * 60):
@@ -177,6 +181,8 @@ def main():
             creatures_available = False
             items = []
             items_available = False
+            roster = []
+            pokebar_available = False
             title = _window_title_for_pid(args.pid)
             try:
                 raw = read(base + args.chain_rva, 8)
@@ -208,6 +214,10 @@ def main():
                     )
                     items = res['items']
                     items_available = res['available'] is True
+                if player_stream and pokebar_reader is not None:
+                    pb = pokebar_reader.sample(read, base)
+                    roster = pb['roster']
+                    pokebar_available = pb['available'] is True
             except Exception as e:
                 if len(erros) < 5:
                     erros.append(str(e)[:120])
@@ -244,6 +254,11 @@ def main():
                 if args.items:
                     frame['items'] = items
                     frame['itemsAvailable'] = items_available
+                if args.pokebar:
+                    pb_ok = bool(player_stream and pokebar_available)
+                    frame['pokebarAvailable'] = pb_ok
+                    if pb_ok and roster:
+                        frame['roster'] = roster
                 if title_lost_streak >= 2:
                     frame['abort'] = 'window-title-lost'
                 elif sem_player >= 3:
@@ -261,6 +276,8 @@ def main():
                     'itemsAvailable': items_available,
                     'itemsCount': len(items),
                     'items': items,
+                    'pokebarAvailable': bool(player_stream and pokebar_available),
+                    'rosterCount': len(roster) if player_stream else 0,
                     'title': title,
                 })
 
@@ -297,6 +314,7 @@ def main():
         saida(out_path, {
             'pid': args.pid, 'chainRva': hex(args.chain_rva),
             'tileBlocksRva': hex(args.tile_blocks_rva) if args.tile_blocks_rva is not None else None,
+            'uiRootRva': hex(args.ui_root_rva) if args.ui_root_rva is not None else None,
             'inicio': inicio, 'fim': fim,
             'duracaoMin': round((fim - inicio) / 60, 2),
             'intervaloMs': interval_ms,

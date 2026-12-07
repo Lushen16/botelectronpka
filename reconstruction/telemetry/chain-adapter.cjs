@@ -25,6 +25,9 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
   const tileBlocksRva = wanted.mapTileBlocksRva || wanted.tileBlocksRva
     || (wantItems && wanted.executableSha256 ? profile.mapTileBlocksRvaFor(wanted.executableSha256) : null);
   const tileRadius = wanted.tileRadius;
+  const wantPokebar = wanted.pokebar !== false;
+  const uiRootRva = wanted.uiRootRva
+    || (wantPokebar && wanted.executableSha256 ? profile.uiRootRvaFor(wanted.executableSha256) : null);
   const events = new EventEmitter();
   let latest = null;
   let closed = false;
@@ -60,6 +63,7 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
     creatureChainRva: creatureRva,
     mapTileBlocksRva: tileBlocksRva,
     tileRadius,
+    uiRootRva,
     intervalMs,
     maxSessionMin,
     pidFile: pidFile || wanted.pidFile || null,
@@ -109,6 +113,16 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
     && Object.keys(clientHotkeys.pokebar || {}).length > 0
     && Array.isArray(latest?.roster)
     && latest.roster.some(entry => Number.isInteger(entry?.slot) && entry.slot >= 1 && entry.slot <= 6);
+  const deriveActiveSlot = (rawFrame, resolvedRoster, own) => {
+    if (Number.isInteger(rawFrame?.activeSlot) && rawFrame.activeSlot >= 1 && rawFrame.activeSlot <= 6) {
+      return rawFrame.activeSlot;
+    }
+    const ownName = typeof own?.name === 'string' ? own.name.trim().toLowerCase() : '';
+    if (!ownName || !Array.isArray(resolvedRoster)) return null;
+    const matches = resolvedRoster.filter((entry) => entry && Number.isInteger(entry.slot)
+      && entry.slot >= 1 && entry.slot <= 6 && String(entry.name ?? '').trim().toLowerCase() === ownName);
+    return matches.length === 1 ? matches[0].slot : null;
+  };
   const currentCommands = () => {
     const commands = (wantItems || itemsAvailable()) ? [...BASE_COMMANDS, 'useWith'] : [...BASE_COMMANDS];
     if (switchPokemonAvailable()) commands.push('switchPokemon');
@@ -154,9 +168,13 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
       const pos = player ? player.pos : null;
       const healthPercent = player ? (player.hp ?? null) : null;
       const ownPokemon = deriveOwnPokemon(latest, creatures);
-      const roster = Array.isArray(latest?.roster)
-        ? structuredClone(latest.roster)
-        : (ownPokemon ? [structuredClone(ownPokemon)] : []);
+      const rawRoster = Array.isArray(latest?.roster) ? latest.roster : [];
+      const roster = rawRoster.length > 0
+        ? structuredClone(rawRoster)
+        : (latest?.roster !== undefined && latest?.pokebarAvailable !== false
+          ? []
+          : (ownPokemon ? [structuredClone(ownPokemon)] : []));
+      const activeSlot = deriveActiveSlot(latest, roster, ownPokemon);
       const pokemonName = latest?.pokemonName ?? ownPokemon?.name ?? null;
       const playerId = latest?.playerId ?? player?.id ?? null;
       const wildCount = Number.isFinite(latest?.wildCount)
@@ -185,7 +203,7 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
           pokemonName,
           ownPokemon,
           roster,
-          activeSlot: latest?.activeSlot ?? null,
+          activeSlot,
           wildCount,
           captureVersion: null,
           itemInspectorAvailable: false,
@@ -198,6 +216,7 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
           mapId: latest?.mapId,
           sampledAtMs: latest?.sampledAtMs ?? null,
           seq: latest?.seq ?? 0,
+          ...(latest?.pokebarAvailable !== undefined ? { pokebarAvailable: latest.pokebarAvailable === true } : {}),
           /* So' injeta `clientHotkeys` quando o cliente realmente disponibilizou
            * o mapeamento — mantem a forma do snapshot INALTERADA quando ausente
            * (compatibilidade total com os testes existentes). */
@@ -232,8 +251,8 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
         if (resolved.ambiguous) {
           return { status: 0, delivered: false, error: 'Nome duplicado na pokebar' };
         }
-        const activeSlot = latest?.activeSlot;
         const own = deriveOwnPokemon(latest);
+        const activeSlot = deriveActiveSlot(latest, latest?.roster, own);
         const ownName = own?.name;
         const wantedName = String(parameter ?? '').trim().toLowerCase();
         const rosterEntry = (Array.isArray(latest?.roster) ? latest.roster : [])

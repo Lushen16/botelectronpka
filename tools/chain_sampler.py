@@ -11,6 +11,7 @@ sys.path.insert(0, str(tools))
 import scan_creatures as sc
 import pointer_scan_entities as pe
 import pka_live_session as ls
+from pokebar_reader import PokebarReader
 from tile_items import MAX_TILE_RADIUS, read_tile_items_around
 
 CREATURE_POS = 0x20
@@ -187,10 +188,14 @@ def main():
                         help='inclui items[] quando --tile-blocks-rva for dado')
     parser.add_argument('--tile-blocks-rva', type=lambda v: int(v, 0), default=None)
     parser.add_argument('--tile-radius', type=int, default=2)
+    parser.add_argument('--pokebar', action='store_true',
+                        help='inclui roster[] da Pokebar quando --ui-root-rva for dado')
+    parser.add_argument('--ui-root-rva', type=lambda v: int(v, 0), default=None)
     parser.add_argument('--interval-ms', type=int, default=5000)
     parser.add_argument('--once', action='store_true')
     args = parser.parse_args()
     tile_radius = max(0, min(int(args.tile_radius), MAX_TILE_RADIUS))
+    pokebar_reader = PokebarReader(args.ui_root_rva) if (args.pokebar and args.ui_root_rva is not None) else None
 
     layout = sc.Layout(pos_offset=args.pos_offset, id_offset=args.id_offset,
                        name_offset=args.name_offset, hp_offset=args.hp_offset,
@@ -214,6 +219,8 @@ def main():
         creatures_available = False
         items = []
         items_available = False
+        roster = []
+        pokebar_available = False
         try:
             if not handle:
                 handle = sc.k32.OpenProcess(sc.PROCESS_QUERY_INFORMATION | sc.PROCESS_VM_READ, False, args.pid)
@@ -234,6 +241,10 @@ def main():
                     res = read_tile_items_around(read, base, args.tile_blocks_rva, (pos['x'], pos['y'], pos['z']), radius=tile_radius)
                     items = res['items']
                     items_available = res['available'] is True
+                if pokebar_reader is not None and player:
+                    pb = pokebar_reader.sample(read, base)
+                    roster = pb['roster']
+                    pokebar_available = pb['available'] is True
         except Exception as error:
             _emit({'seq': frame, 'error': str(error)})
             player = None
@@ -246,6 +257,10 @@ def main():
         if args.items:
             payload['items'] = items
             payload['itemsAvailable'] = items_available
+        if args.pokebar:
+            payload['pokebarAvailable'] = pokebar_available
+            if pokebar_available and roster:
+                payload['roster'] = roster
         if not handle:
             payload['abort'] = 'open-process-failed'
         if not _emit(payload):
