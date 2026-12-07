@@ -50,7 +50,7 @@ function unrecordPid(pidFile, pid) {
   } catch {}
 }
 
-function createLiveProvider({ pid, name, chainRva, creatureChainRva, mapTileBlocksRva, tileRadius, uiRootRva, intervalMs = 5000, maxSessionMin = DEFAULT_MAX_SESSION_MIN, continuousSession = true, pidFile = null, onExit = null, python, env = process.env, spawnImpl = spawn } = {}) {
+function createLiveProvider({ pid, name, chainRva, creatureChainRva, mapTileBlocksRva, tileVtableRva, itemVtableRva, tileThingsOffset, tilePosOffset, itemPosOffset, itemIdOffset, tileRadius, uiRootRva, intervalMs = 5000, maxSessionMin = DEFAULT_MAX_SESSION_MIN, continuousSession = true, pidFile = null, onExit = null, python, env = process.env, spawnImpl = spawn } = {}) {
   if (!Number.isInteger(pid) || pid <= 0) throw TypeError('pid precisa ser inteiro positivo');
   const usePackaged = !python && spawnImpl === spawn && env.PKA_CHAIN_USE_PYTHON !== '1' && existsSync(PACKAGED_BIN);
   const interval = Math.max(usePackaged ? PROD_MIN_INTERVAL_MS : MIN_INTERVAL_MS, Number(intervalMs) || MIN_INTERVAL_MS);
@@ -64,6 +64,12 @@ function createLiveProvider({ pid, name, chainRva, creatureChainRva, mapTileBloc
   if (creatureChainRva) commonArgs.push('--creatures', '--creature-chain-rva', String(creatureChainRva));
   if (mapTileBlocksRva) {
     commonArgs.push('--items', '--tile-blocks-rva', String(mapTileBlocksRva));
+    if (tileVtableRva) commonArgs.push('--tile-vtable-rva', String(tileVtableRva));
+    if (itemVtableRva) commonArgs.push('--item-vtable-rva', String(itemVtableRva));
+    if (tileThingsOffset) commonArgs.push('--tile-things-offset', String(tileThingsOffset));
+    if (tilePosOffset) commonArgs.push('--tile-pos-offset', String(tilePosOffset));
+    if (itemPosOffset) commonArgs.push('--item-pos-offset', String(itemPosOffset));
+    if (itemIdOffset) commonArgs.push('--item-id-offset', String(itemIdOffset));
     if (tileRadius !== undefined && tileRadius !== null) commonArgs.push('--tile-radius', String(tileRadius));
   }
   if (uiRootRva) commonArgs.push('--pokebar', '--ui-root-rva', String(uiRootRva));

@@ -257,6 +257,12 @@ class EngineRuntime extends EventEmitter {
         })[this.last?.healerPhase] || (st === 'healing' || st === 'healer'
           ? 'Healer: curando o treinador' : 'Healer: aguardando necessidade de cura');
       }
+      if (this.modules.includes('looting')) {
+        const snapItems = this.adapter?.getSnapshot?.()?.telemetry?.itemsAvailable;
+        phases.looting = (st === 'capture' || st === 'await-capture')
+          ? 'Captura: lançando Pokébola'
+          : (snapItems === false ? 'Captura: leitura de chão indisponível' : 'Captura: aguardando corpo');
+      }
     }
     return { modules: [...this.modules], pausedModules: this.paused ? [...this.modules] : [], pid: this.pid, paused: this.paused, phase,
       phases, status: this.last?.status || 'idle', reason: this.last?.reason || null,
@@ -337,10 +343,15 @@ class EngineRuntime extends EventEmitter {
     const changed = signature !== this.configSignature || pid !== this.pid;
     const telemetryChanged = JSON.stringify(this.config?.telemetry || null)
       !== JSON.stringify(config?.telemetry || null);
-    const itemsWanted = cfg => cfg?.telemetry?.items === true
-      || (cfg?.telemetry?.items !== false && cfg?.looting?.captureEnabled === true);
+    const desiredRadiusFor = cfg => (Number.isFinite(Number(cfg?.looting?.maxCaptureDist))
+      ? Math.max(2, Math.min(7, Math.floor(Number(cfg.looting.maxCaptureDist))))
+      : 5);
+    const itemsEnabledWanted = cfg => cfg?.telemetry?.items !== false;
+    const currentObservedRadius = this.adapter?.getSnapshot?.()?.telemetry?.itemsRadius;
     const itemsChanged = config?.telemetry?.mode === 'chain'
-      && itemsWanted(this.config) !== itemsWanted(config);
+      && (itemsEnabledWanted(this.config) !== itemsEnabledWanted(config)
+        || (itemsEnabledWanted(config) && Number.isInteger(currentObservedRadius)
+          && desiredRadiusFor(config) > currentObservedRadius));
     await this.pause();
     if (recovery && !recovery.canRestore()) throw Error('Retomada do leitor cancelada.');
     if (this.adapter && (this.adapter.closed || this.adapter.providerRunning === false
@@ -929,10 +940,23 @@ class EngineRuntime extends EventEmitter {
       if (commandName === 'capture' && !this.adapter.supportedCommands.includes('capture')
           && this.adapter.supportedCommands.includes('useWith')) {
         commandName = 'useWith';
+        const rawBall = order.parameter?.ball;
+        let key;
+        if (typeof rawBall === 'string' && rawBall.trim()) {
+          key = rawBall.trim();
+        } else if (Number.isInteger(rawBall) && rawBall > 0) {
+          const barKey = snapshot?.telemetry?.clientHotkeys?.available === true
+            ? (snapshot.telemetry.clientHotkeys.actionBar?.[rawBall]
+              ?? snapshot.telemetry.clientHotkeys.actionBar?.[String(rawBall)])
+            : null;
+          key = typeof barKey === 'string' && barKey.trim()
+            ? barKey.trim()
+            : (!snapshot?.telemetry?.clientHotkeys?.available ? String(rawBall) : undefined);
+        }
         commandParam = {
           x: order.parameter?.x,
           y: order.parameter?.y,
-          key: order.parameter?.ball !== undefined ? String(order.parameter.ball) : undefined,
+          key,
         };
       }
       if (!this.adapter.supportedCommands.includes(commandName)) {

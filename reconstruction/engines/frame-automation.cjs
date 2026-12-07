@@ -37,7 +37,7 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
   const healer = createHealerEngine({ ...config, healer: healerActive ? config.healer : {},
     hoenn: { ...config.hoenn, potionHpPercent: 0 } }, { switchBeforeHeal: true });
   const safeHealer = createSafeHealerCycle(healerActive ? config : {});
-  const capture = createFrameCapture(config);
+  const capture = createFrameCapture(config, { random: options.random });
   const alerts = createAlertsEngine(config);
   const hoenn = config.hoenn ?? {}, settings = config.target ?? {};
   const luring = normalizeLuring(config);
@@ -826,7 +826,7 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     }
     const engage = wildCount > 0 && (safeHealer.clearing || (combateAtivo && !candidates.every(creature => finished.has(creature.id))));
     if (!engage) {
-      const loot = capture.step(frame, now, !combateAtivo && wildCount > 0);
+      const loot = capture.step(frame, now, wildCount > 0);
       if (loot) {
         if (loot.order) orders.push(loot.order);
         return result(loot.phase, loot.pauseWalker, { wildCount });

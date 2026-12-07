@@ -1,5 +1,7 @@
 ﻿'use strict';
 
+const { resolveActionBarHotkeyForItem } = require('../client-hotkeys.cjs');
+
 const CAPTURE_VERSION = 1;
 const DEFAULT_MAX_DISTANCE = 3;
 
@@ -149,12 +151,112 @@ function recordCaptureDispatchResult(history, now, effectiveDelay, accepted) {
       failures: accepted ? 0 : (history.failures + 1) >>> 0 } };
 }
 
-function createFrameCapture(config) {
+function createFrameCapture(config, options = {}) {
   const cfg = normalizeConfig(config);
-  const entries = config?.looting?.captureEntries ?? [];
+  const random = typeof options?.random === 'function' ? options.random : Math.random;
+  const randomMode = config?.looting?.captureRandomMode === true;
+  const globalBallKey = typeof config?.looting?.ballKey === 'string' && config.looting.ballKey.trim()
+    ? config.looting.ballKey.trim()
+    : null;
+  const globalBallSlot = Number.isInteger(config?.looting?.ballSlot) && config.looting.ballSlot > 0
+    ? config.looting.ballSlot
+    : null;
+  const entries = Array.isArray(config?.looting?.captureEntries) ? config.looting.captureEntries : [];
   const limit = clamp(config?.looting?.maxAttemptsPerCorpse, 1, 100, 3);
   const history = new Map();
+  let lastDiagnostic = null;
   const key = item => JSON.stringify([item.instanceId ?? null, item.id, item.stack ?? 0, item.pos.x, item.pos.y, item.pos.z]);
+  const distOf = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
+
+  function resolveEntryBall(entry, frame, attempts) {
+    const primaryId = Number.isInteger(entry.ballId) && entry.ballId > 0 ? entry.ballId : 0;
+    const fallbackId = Number.isInteger(entry.fallbackBallId) && entry.fallbackBallId > 0 ? entry.fallbackBallId : 0;
+    const explicitKey = typeof entry.ballKey === 'string' && entry.ballKey.trim() ? entry.ballKey.trim() : null;
+    const explicitFallbackKey = typeof entry.fallbackBallKey === 'string' && entry.fallbackBallKey.trim()
+      ? entry.fallbackBallKey.trim()
+      : null;
+    const preferredSlot = Number.isInteger(entry.ballSlot) && entry.ballSlot > 0 ? entry.ballSlot : null;
+    const legacyFallbackSlot = Number.isInteger(entry.fallbackBallSlot) && entry.fallbackBallSlot > 0
+      ? entry.fallbackBallSlot
+      : null;
+
+    if (primaryId > 0 || fallbackId > 0) {
+      const stockKnown = Array.isArray(frame.itemCounts);
+      const countsMap = stockKnown
+        ? new Map(frame.itemCounts.filter(Boolean).map(it => [Number(it.id), Number(it.count)]))
+        : null;
+      const stockOf = id => (stockKnown && id > 0 && countsMap.has(id)) ? countsMap.get(id) : null;
+
+      let primaryExhausted = false;
+      let primaryError = null;
+      if (primaryId > 0) {
+        const primaryStock = stockOf(primaryId);
+        if (primaryStock !== null && primaryStock <= 0) {
+          primaryExhausted = true;
+          primaryError = 'primary-ball-exhausted';
+        } else {
+          if (frame.clientHotkeys?.available === true) {
+            const resolved = resolveActionBarHotkeyForItem(frame.clientHotkeys, primaryId, { preferredSlot });
+            if (resolved.ok) {
+              return { ok: true, ballId: primaryId, ballKey: resolved.key, ballSlot: resolved.slot, source: 'primary' };
+            }
+            primaryError = resolved.reason;
+          } else {
+            primaryError = 'action-bar-unavailable';
+          }
+          if (explicitKey) {
+            return { ok: true, ballId: primaryId, ballKey: explicitKey, ...(preferredSlot ? { ballSlot: preferredSlot } : {}), source: 'primary-manual-key' };
+          }
+        }
+      } else {
+        primaryError = 'no-primary-ball';
+      }
+
+      const tryFallback = primaryExhausted || Boolean(primaryError);
+      if (tryFallback && fallbackId > 0 && primaryError !== 'ambiguous-item-slots') {
+        const fbStock = stockOf(fallbackId);
+        if (fbStock === null || fbStock > 0) {
+          if (frame.clientHotkeys?.available === true) {
+            const resolvedFb = resolveActionBarHotkeyForItem(frame.clientHotkeys, fallbackId);
+            if (resolvedFb.ok) {
+              return { ok: true, ballId: fallbackId, ballKey: resolvedFb.key, ballSlot: resolvedFb.slot, source: 'fallback' };
+            }
+            primaryError = primaryError || resolvedFb.reason;
+          }
+          if (explicitFallbackKey) {
+            return { ok: true, ballId: fallbackId, ballKey: explicitFallbackKey, source: 'fallback-manual-key' };
+          }
+        }
+      } else if (tryFallback && explicitFallbackKey) {
+        return { ok: true, ballId: primaryId || undefined, ballKey: explicitFallbackKey, source: 'fallback-manual-key' };
+      }
+
+      if (!primaryExhausted && primaryError !== 'ambiguous-item-slots' && globalBallKey) {
+        return { ok: true, ballId: primaryId || fallbackId || undefined, ballKey: globalBallKey, source: 'global-key' };
+      }
+
+      return { ok: false, reason: primaryError || 'ball-hotkey-missing', ballId: primaryId || fallbackId };
+    }
+
+    const useFallback = attempts > 0 && Boolean(explicitFallbackKey || legacyFallbackSlot);
+    let ballKey = useFallback ? explicitFallbackKey : (explicitKey ?? (!preferredSlot ? globalBallKey : null));
+    const ballSlot = useFallback ? legacyFallbackSlot : (preferredSlot ?? (!explicitKey && !globalBallKey ? globalBallSlot : null));
+    if (!ballKey && ballSlot && frame.clientHotkeys?.available === true) {
+      const mapped = frame.clientHotkeys.actionBar?.[ballSlot] ?? frame.clientHotkeys.actionBar?.[String(ballSlot)];
+      if (typeof mapped === 'string' && mapped.trim()) ballKey = mapped.trim();
+    }
+    if (!ballKey && !ballSlot) {
+      return { ok: false, reason: 'ball-not-configured', ballId: 0 };
+    }
+    return {
+      ok: true,
+      ballId: 0,
+      ballKey: ballKey || null,
+      ballSlot: ballSlot || null,
+      source: useFallback ? 'fallback' : 'primary',
+    };
+  }
+
   function step(frame, now, inCombat) {
     if (!cfg.enabled || frame.itemsAvailable !== true || !Array.isArray(frame.items) || !isPos(frame.position)) return null;
     const visible = frame.items.filter(item => item && isPos(item.pos) && item.pos.z === frame.position.z);
@@ -162,25 +264,49 @@ function createFrameCapture(config) {
     for (const id of history.keys()) if (!keys.has(id)) history.delete(id);
     if (cfg.afterCombat && (inCombat || frame.creaturesAvailable !== true)) return null;
     let waiting = false;
+    const ready = [];
+    let firstReject = null;
     for (const item of visible) {
       const entry = entries.find(row => row && (row.corpseId === item.id || row.corpseIds?.includes(item.id) ||
         (item.kind === 'corpse' && row.name && row.name.toLowerCase() === item.name?.toLowerCase())));
-      if (!entry || Math.max(Math.abs(item.pos.x - frame.position.x), Math.abs(item.pos.y - frame.position.y)) > cfg.maxDistance) continue;
+      if (!entry) continue;
+      const distance = distOf(item.pos, frame.position);
+      if (distance > cfg.maxDistance) continue;
       const id = key(item), previous = history.get(id), attempts = previous?.attempts ?? 0;
       if (attempts >= limit) continue;
-      const useFallback = attempts > 0 && (entry.fallbackBallKey || entry.fallbackBallSlot);
-      const ballKey = useFallback ? entry.fallbackBallKey : entry.ballKey;
-      const ballSlot = useFallback ? entry.fallbackBallSlot : entry.ballSlot;
-      if (!(typeof ballKey === 'string' && ballKey.trim()) && !(Number.isInteger(ballSlot) && ballSlot > 0)) continue;
+      const resolvedBall = resolveEntryBall(entry, frame, attempts);
+      if (!resolvedBall.ok) {
+        if (!firstReject) firstReject = { reason: resolvedBall.reason, corpseId: item.id, ballId: resolvedBall.ballId || 0 };
+        continue;
+      }
       if (previous && now < previous.nextAt) { waiting = true; continue; }
-      history.set(id, { attempts: attempts + 1, nextAt: nextCaptureAt(now, cfg.delayMs) });
-      return { phase: 'capture', pauseWalker: true, order: { name: 'capture', parameter: {
-        pos: { ...item.pos }, corpseId: item.id, ...(ballKey ? { ballKey } : { ballSlot }), attempt: attempts + 1,
-      } } };
+      ready.push({ item, id, attempts, distance, resolvedBall });
     }
-    return waiting ? { phase: 'capture-cooldown', pauseWalker: true } : null;
+    if (!ready.length) {
+      lastDiagnostic = firstReject;
+      return waiting ? { phase: 'capture-cooldown', pauseWalker: true } : null;
+    }
+    ready.sort((a, b) => (a.distance - b.distance) || ((b.item.stack ?? 0) - (a.item.stack ?? 0)));
+    const picked = (randomMode && ready.length > 1)
+      ? ready[Math.min(ready.length - 1, Math.floor(random() * ready.length))]
+      : ready[0];
+    const { item, id, attempts, resolvedBall } = picked;
+    lastDiagnostic = { reason: null, corpseId: item.id, ballId: resolvedBall.ballId || 0, ballKey: resolvedBall.ballKey || null };
+    history.set(id, { attempts: attempts + 1, nextAt: nextCaptureAt(now, cfg.delayMs) });
+    return { phase: 'capture', pauseWalker: true, order: { name: 'capture', parameter: {
+      pos: { ...item.pos },
+      corpseId: item.id,
+      ...(resolvedBall.ballKey ? { ballKey: resolvedBall.ballKey } : {}),
+      ...(resolvedBall.ballSlot ? { ballSlot: resolvedBall.ballSlot } : {}),
+      ...(resolvedBall.ballId ? { ballId: resolvedBall.ballId } : {}),
+      attempt: attempts + 1,
+    } } };
   }
-  return { step, reset() { history.clear(); } };
+  return {
+    step,
+    reset() { history.clear(); lastDiagnostic = null; },
+    get lastDiagnostic() { return lastDiagnostic; },
+  };
 }
 
 module.exports = { createFrameCapture, CAPTURE_VERSION, DEFAULT_MAX_DISTANCE, normalizeConfig, selectCaptureCandidate, chooseBall, nextCaptureAt,

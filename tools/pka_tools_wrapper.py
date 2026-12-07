@@ -114,6 +114,12 @@ def main():
     ap.add_argument('--creature-list-kind', choices=('vector', 'array'), default='vector')
     ap.add_argument('--items', action='store_true')
     ap.add_argument('--tile-blocks-rva', type=lambda v: int(v, 0), default=None)
+    ap.add_argument('--tile-vtable-rva', type=lambda v: int(v, 0), default=None)
+    ap.add_argument('--item-vtable-rva', type=lambda v: int(v, 0), default=None)
+    ap.add_argument('--tile-things-offset', type=lambda v: int(v, 0), default=None)
+    ap.add_argument('--tile-pos-offset', type=lambda v: int(v, 0), default=None)
+    ap.add_argument('--item-pos-offset', type=lambda v: int(v, 0), default=None)
+    ap.add_argument('--item-id-offset', type=lambda v: int(v, 0), default=None)
     ap.add_argument('--tile-radius', type=int, default=2)
     ap.add_argument('--pokebar', action='store_true')
     ap.add_argument('--ui-root-rva', type=lambda v: int(v, 0), default=None)
@@ -210,7 +216,14 @@ def main():
                 if player_stream and args.items and args.tile_blocks_rva is not None:
                     p = player_stream['pos']
                     res = read_tile_items_around(
-                        read, base, args.tile_blocks_rva, (p['x'], p['y'], p['z']), radius=tile_radius
+                        read, base, args.tile_blocks_rva, (p['x'], p['y'], p['z']),
+                        radius=tile_radius,
+                        tile_vtable_rva=args.tile_vtable_rva,
+                        item_vtable_rva=args.item_vtable_rva,
+                        tile_things_offset=args.tile_things_offset,
+                        tile_pos_offset=args.tile_pos_offset,
+                        item_pos_offset=args.item_pos_offset,
+                        item_id_offset=args.item_id_offset,
                     )
                     items = res['items']
                     items_available = res['available'] is True
@@ -254,6 +267,7 @@ def main():
                 if args.items:
                     frame['items'] = items
                     frame['itemsAvailable'] = items_available
+                    frame['itemsRadius'] = tile_radius
                 if args.pokebar:
                     pb_ok = bool(player_stream and pokebar_available)
                     frame['pokebarAvailable'] = pb_ok

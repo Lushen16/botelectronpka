@@ -158,8 +158,18 @@ function parseOtmlPokebarHotkeys(otmlText, profileIndex = 1) {
     effectiveIndex = 1;
   }
 
-  const result = { available: true, profileIndex: effectiveIndex,
-    pokebar: {}, pokebarCycle: null, actionBar: {}, autoCombo: null, order: null, revive: null };
+  const result = {
+    available: true,
+    profileIndex: effectiveIndex,
+    pokebar: {},
+    pokebarCycle: null,
+    actionBar: {},
+    actionBarItems: [],
+    actionBarByItemId: {},
+    autoCombo: null,
+    order: null,
+    revive: null,
+  };
 
   // Pokebar: POKEBAR_1..6 e POKEBAR_CYCLE.
   for (let n = 1; n <= 6; n += 1) {
@@ -177,20 +187,53 @@ function parseOtmlPokebarHotkeys(otmlText, profileIndex = 1) {
     if (key) result.actionBar[n] = key;
   }
 
-  // Revive: slot com itemId 3156 (topo `actionBarSettings`) + tecla em actionBar.
-  // Busca o MENOR slot N com itemId === 3156 e tecla valida em actionBar[N].
+  // Cruzamento completo da Action Bar: ACTION_BAR_1..20 (itemId, action, type <-> slot <-> tecla).
+  const toOptInt = (raw) => {
+    if (raw === undefined || raw === null) return null;
+    const text = String(raw).trim();
+    if (!/^-?\d+$/u.test(text)) return null;
+    const num = Number(text);
+    return Number.isSafeInteger(num) ? num : null;
+  };
   for (let n = 1; n <= 20; n += 1) {
-    const itemId = flat.get(`actionBarSettings/ACTION_BAR_${n}/itemId`);
-    if (itemId !== undefined && String(itemId).trim() === '3156' && result.actionBar[n]) {
+    const base = `actionBarSettings/ACTION_BAR_${n}`;
+    const itemId = toOptInt(flat.get(`${base}/itemId`));
+    if (itemId !== null && itemId > 0) {
+      const key = result.actionBar[n] || null;
+      const action = toOptInt(flat.get(`${base}/action`));
+      const type = toOptInt(flat.get(`${base}/type`));
+      result.actionBarItems.push({
+        slot: n,
+        itemId,
+        key,
+        hasKey: Boolean(key),
+        action,
+        type,
+      });
+      const idKey = String(itemId);
+      if (!result.actionBarByItemId[idKey]) result.actionBarByItemId[idKey] = [];
+      result.actionBarByItemId[idKey].push(n);
+    }
+    if (itemId === 3156 && result.actionBar[n] && !result.revive) {
       result.revive = { slot: n, key: result.actionBar[n] };
-      break;
     }
   }
   return result;
 }
 
-const emptyResult = (reason) => ({ available: false, reason, profileIndex: 1,
-  pokebar: {}, pokebarCycle: null, actionBar: {}, autoCombo: null, order: null, revive: null });
+const emptyResult = (reason) => ({
+  available: false,
+  reason,
+  profileIndex: 1,
+  pokebar: {},
+  pokebarCycle: null,
+  actionBar: {},
+  actionBarItems: [],
+  actionBarByItemId: {},
+  autoCombo: null,
+  order: null,
+  revive: null,
+});
 
 /* Cache por (configPath, profilesPath, configMtimeMs, profilesMtimeMs, playerName). */
 const cache = new Map();
@@ -244,6 +287,92 @@ function resolvePokebarHotkeyForPokemon(roster, pokemonName, pokebarHotkeys) {
   return { key: key ?? null, slot, ambiguous: false };
 }
 
+/** Resolve a hotkey fisica da Action Bar para um itemId (ex.: Pokebola).
+ *  Rejeita slots sem tecla e itemIds espalhados em multiplos slots com teclas distintas. */
+function resolveActionBarHotkeyForItem(hotkeys, itemId, options = {}) {
+  const parsedId = Number(itemId);
+  const id = Number.isInteger(parsedId) && parsedId > 0 ? parsedId : null;
+  if (!id) {
+    return { ok: false, reason: 'invalid-item', itemId: null, key: null, slot: null, slots: [], keys: [] };
+  }
+  if (!hotkeys || hotkeys.available !== true || !Array.isArray(hotkeys.actionBarItems)) {
+    return { ok: false, reason: 'unavailable', itemId: id, key: null, slot: null, slots: [], keys: [] };
+  }
+  const matches = hotkeys.actionBarItems.filter(row => row && Number(row.itemId) === id);
+  if (!matches.length) {
+    return { ok: false, reason: 'item-not-on-bar', itemId: id, key: null, slot: null, slots: [], keys: [] };
+  }
+  const rowKey = (row) => {
+    if (typeof row.key === 'string' && row.key.trim()) return row.key.trim();
+    const mapped = hotkeys.actionBar?.[row.slot] ?? hotkeys.actionBar?.[String(row.slot)];
+    return normalizeKeySpec(mapped) || null;
+  };
+  const allSlots = matches.map(m => m.slot);
+  if (Number.isInteger(options.preferredSlot)) {
+    const preferred = matches.find(m => m.slot === options.preferredSlot);
+    if (preferred) {
+      const pKey = rowKey(preferred);
+      if (pKey) {
+        return {
+          ok: true,
+          itemId: id,
+          key: pKey,
+          slot: preferred.slot,
+          action: preferred.action ?? null,
+          type: preferred.type ?? null,
+          slots: allSlots,
+          keys: [pKey],
+        };
+      }
+      return {
+        ok: false,
+        reason: 'slot-without-key',
+        itemId: id,
+        key: null,
+        slot: preferred.slot,
+        slots: allSlots,
+        keys: [],
+      };
+    }
+  }
+  const keyed = matches
+    .map(m => ({ ...m, _resolvedKey: rowKey(m) }))
+    .filter(m => m._resolvedKey !== null);
+  if (!keyed.length) {
+    return {
+      ok: false,
+      reason: 'slot-without-key',
+      itemId: id,
+      key: null,
+      slot: matches[0].slot,
+      slots: allSlots,
+      keys: [],
+    };
+  }
+  const distinctKeys = [...new Set(keyed.map(m => m._resolvedKey))];
+  if (distinctKeys.length > 1) {
+    return {
+      ok: false,
+      reason: 'ambiguous-item-slots',
+      itemId: id,
+      key: null,
+      slot: null,
+      slots: keyed.map(m => m.slot),
+      keys: distinctKeys,
+    };
+  }
+  return {
+    ok: true,
+    itemId: id,
+    key: distinctKeys[0],
+    slot: keyed[0].slot,
+    action: keyed[0].action ?? null,
+    type: keyed[0].type ?? null,
+    slots: allSlots,
+    keys: distinctKeys,
+  };
+}
+
 module.exports = {
   defaultClientDataDir,
   resolveProfileIndex,
@@ -251,6 +380,7 @@ module.exports = {
   parseOtmlPokebarHotkeys,
   loadClientHotkeys,
   resolvePokebarHotkeyForPokemon,
+  resolveActionBarHotkeyForItem,
   normalizeKeySpec,
   canonicalizeHotkeySpec,
   KEY_SPEC,

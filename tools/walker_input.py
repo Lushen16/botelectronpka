@@ -660,6 +660,32 @@ def dispatch(args, windows=None):
             result['startedAtMs'] = time.time_ns() // 1000000
             result['potion'] = args.potion
             press_hotkey(user, hwnd, args.potion, result, validate=validate)
+        elif getattr(args, 'use_with_tile', None) is not None:
+            key_raw, dx_raw, dy_raw = args.use_with_tile
+            key = str(key_raw).strip()
+            dx, dy = int(dx_raw), int(dy_raw)
+            if not key:
+                raise ValueError('useWithTile exige hotkey valida.')
+            if state_fields.get('minimized'):
+                raise ValueError('Janela minimizada; nao e possivel usar item em tile.')
+            vp_file = getattr(args, 'viewport_file', None)
+            tx, ty = resolve_tile_point(
+                hwnd, dx, dy,
+                viewport_file=vp_file,
+                user=user, width=width, height=height,
+            )
+            if not is_tile_point_in_map(tx, ty, width, height, viewport_file=vp_file):
+                result['outOfViewport'] = True
+                raise ValueError('Tile fora da area visivel do mapa.')
+            def validate():
+                if window_details(user, hwnd, args.pid) != (title, width, height):
+                    raise ValueError('Janela mudou antes do envio.')
+            result['startedAtMs'] = time.time_ns() // 1000000
+            result['potion'] = key
+            result['click'] = {'x': tx, 'y': ty, 'dx': dx, 'dy': dy}
+            press_hotkey(user, hwnd, key, result, validate=validate)
+            time.sleep(0.035)
+            click_client(user, hwnd, tx, ty, result, validate=validate)
         result['success'] = True
     except Exception as error:
         result.update(success=False, error=str(error), uncertain=result['eventsSent'] > 0 or result['pointerEventsSent'] > 0)
@@ -932,6 +958,27 @@ def serve(pid):
                     reasserted = arrow.reassert()
                     result['heldDirection'] = arrow.held[1] if arrow.held else None
                     result['reasserted'] = reasserted
+                elif request.get('useWithTile') is not None:
+                    payload = request['useWithTile']
+                    if not isinstance(payload, dict):
+                        raise ValueError('useWithTile invalido.')
+                    key = payload.get('key')
+                    dx = payload.get('dx')
+                    dy = payload.get('dy')
+                    if not isinstance(key, str) or not key.strip() or type(dx) is not int or type(dy) is not int:
+                        raise ValueError('Parametros de useWithTile invalidos.')
+                    vp_file = request.get('viewportFile')
+                    if vp_file is not None and not isinstance(vp_file, str):
+                        raise ValueError('viewportFile invalido.')
+                    result = dispatch(SimpleNamespace(
+                        pid=pid, direction=None, release_direction=None, probe=False, focus=False,
+                        click=None, click_tile=None, attack_tile=None, order_tile=None,
+                        use_with_tile=[key.strip(), dx, dy],
+                        viewport_file=vp_file, talk=None, potion=None, daemon=False,
+                    ), windows)
+                    reasserted = arrow.reassert()
+                    result['heldDirection'] = arrow.held[1] if arrow.held else None
+                    result['reasserted'] = reasserted
                 else:
                     direction = request['direction']
                     hold_ms = request.get('holdMs', 0)
@@ -965,6 +1012,7 @@ def main():
     operation.add_argument('--click-tile', nargs=2, type=int, metavar=('DX', 'DY'))
     operation.add_argument('--attack-tile', nargs=2, type=int, metavar=('DX', 'DY'))
     operation.add_argument('--order-tile', nargs=2, type=int, metavar=('DX', 'DY'))
+    operation.add_argument('--use-with-tile', nargs=3, metavar=('KEY', 'DX', 'DY'))
     parser.add_argument('--viewport-file')
     operation.add_argument('--talk')
     operation.add_argument('--potion')

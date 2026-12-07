@@ -384,6 +384,15 @@ function createLiveSink({ pid, python, env = process.env, spawnSyncImpl = spawnS
       }
       return run(['--potion', hotkey]);
     },
+    useWithTile(hotkey, dx, dy) {
+      const queuedAtMs = Date.now();
+      if (typeof hotkey !== 'string' || !hotkey.trim() || !Number.isInteger(dx) || !Number.isInteger(dy)) {
+        return { accepted: false, queuedAtMs, error: 'useWithTile exige hotkey e delta de tile inteiros' };
+      }
+      const args = ['--use-with-tile', hotkey.trim(), String(dx), String(dy)];
+      if (resolvedViewportFile) args.push('--viewport-file', resolvedViewportFile);
+      return run(args);
+    },
   };
 }
 
@@ -428,6 +437,12 @@ function createInputSink({ mode = 'replay', outcomes = [], now = Date.now, ...li
       const accepted = typeof hotkey === 'string' && hotkey.length > 0 && decide();
       const result = { accepted, queuedAtMs: now() };
       calls.push({ type: 'potion', hotkey, ...result }); return result;
+    },
+    useWithTile(hotkey, dx, dy) {
+      const accepted = typeof hotkey === 'string' && hotkey.length > 0
+        && Number.isInteger(dx) && Number.isInteger(dy) && decide();
+      const result = { accepted, queuedAtMs: now() };
+      calls.push({ type: 'useWithTile', hotkey, dx, dy, ...result }); return result;
     },
   };
 }

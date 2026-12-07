@@ -36,8 +36,12 @@ DEFAULT_PLAYER_RVA = 0x3A03598    # build ed2560a0
 CREATURE_FAMILIES = (0x1, 0x4, 0x8)
 
 
-def _discover_tile_items(read, base, tile_blocks_rva, player_pos, radius=2):
-    res = read_tile_items_around(read, base, tile_blocks_rva, player_pos, radius=radius)
+def _discover_tile_items(read, base, tile_blocks_rva, player_pos, radius=2,
+                         tile_vtable_rva=None, item_vtable_rva=None):
+    res = read_tile_items_around(
+        read, base, tile_blocks_rva, player_pos, radius=radius,
+        tile_vtable_rva=tile_vtable_rva, item_vtable_rva=item_vtable_rva,
+    )
     if not res or not res.get('available'):
         return None
     px, py, _ = player_pos
@@ -163,6 +167,8 @@ def main():
                     help='Ignora cache/guarda e faz nova varredura de .data/.rdata.')
     ap.add_argument('--player-rva', type=lambda v: int(v, 0), default=DEFAULT_PLAYER_RVA)
     ap.add_argument('--tile-blocks-rva', type=lambda v: int(v, 0), default=DEFAULT_TILE_BLOCKS_RVA)
+    ap.add_argument('--tile-vtable-rva', type=lambda v: int(v, 0), default=None)
+    ap.add_argument('--item-vtable-rva', type=lambda v: int(v, 0), default=None)
     ap.add_argument('--radius', type=int, default=2)
     ap.add_argument('--max-dist', type=int, default=15)
     ap.add_argument('--rvas', default=None, help='Lista de RVAs hex separados por virgula.')
@@ -342,7 +348,10 @@ def main():
                       % (e['idHex'], e['c4'], e['d4'], e['pos'], e['dist'], e['type'], e['name']))
         escolhido = estaveis[0] if estaveis else None
 
-    tile_blocks = _discover_tile_items(read, base, args.tile_blocks_rva, player_pos, radius=args.radius)
+    tile_blocks = _discover_tile_items(
+        read, base, args.tile_blocks_rva, player_pos, radius=args.radius,
+        tile_vtable_rva=args.tile_vtable_rva, item_vtable_rva=args.item_vtable_rva,
+    )
     if tile_blocks:
         print('\n=== g_map.m_tileBlocks[%d] rva=%#x (raio=%d): %d itens ==='
               % (player_pos[2], args.tile_blocks_rva, args.radius, tile_blocks['itemsCount']))

@@ -105,7 +105,9 @@ const LAYOUTS = Object.freeze({
     tilePosOffset: '0x70',
     itemVtableRva: '0x2007b30',
     itemPosOffset: '0x20',
-    itemIdOffset: '0xD4',
+    /* Verificado ao vivo no PID 3312 (m_tileBlocks[10], raio 5: 307 itens / 121 piso + 186 nao-piso);
+     * itemId mudou de 0xD4 para 0xDE neste build (0xD4 lia 0 em todos os Item structs). */
+    itemIdOffset: '0xDE',
     /* Arvore UI (g_ui.m_rootWidget) em .data: verificada zero-scan no PID 29888
      * (root -> gameRootPanel -> gameLeftPanels -> leftPanel1 -> pokeBar -> contentsPanel -> poke1..poke6). */
     uiRootRva: '0x3a39648',
@@ -127,5 +129,11 @@ module.exports = {
   creatureChainRvaFor: sha256 => (layoutFor(sha256) || {}).creatureChainRva || null,
   itemChainRvaFor: sha256 => (layoutFor(sha256) || {}).itemChainRva || null,
   mapTileBlocksRvaFor: sha256 => (layoutFor(sha256) || {}).mapTileBlocksRva || null,
+  tileVtableRvaFor: sha256 => (layoutFor(sha256) || {}).tileVtableRva || null,
+  itemVtableRvaFor: sha256 => (layoutFor(sha256) || {}).itemVtableRva || null,
+  tileThingsOffsetFor: sha256 => (layoutFor(sha256) || {}).tileThingsOffset || null,
+  tilePosOffsetFor: sha256 => (layoutFor(sha256) || {}).tilePosOffset || null,
+  itemPosOffsetFor: sha256 => (layoutFor(sha256) || {}).itemPosOffset || null,
+  itemIdOffsetFor: sha256 => (layoutFor(sha256) || {}).itemIdOffset || null,
   uiRootRvaFor: sha256 => (layoutFor(sha256) || {}).uiRootRva || null,
 };

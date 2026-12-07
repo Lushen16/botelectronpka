@@ -21,10 +21,28 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
     ? Number(wanted.maxSessionMin) : 20;
   const name = wanted.playerName || config?.playerName || null;
   const creatureRva = wanted.creatureChainRva || profile.creatureChainRvaFor(wanted.executableSha256);
-  const wantItems = wanted.items === true || (wanted.items !== false && config?.looting?.captureEnabled === true);
+  const wantItemsRead = wanted.items !== false;
+  const explicitCaptureItems = wanted.items === true || (wanted.items !== false && config?.looting?.captureEnabled === true);
   const tileBlocksRva = wanted.mapTileBlocksRva || wanted.tileBlocksRva
-    || (wantItems && wanted.executableSha256 ? profile.mapTileBlocksRvaFor(wanted.executableSha256) : null);
-  const tileRadius = wanted.tileRadius;
+    || (wantItemsRead && wanted.executableSha256 ? profile.mapTileBlocksRvaFor(wanted.executableSha256) : null);
+  const tileVtableRva = wanted.tileVtableRva
+    || (tileBlocksRva && wanted.executableSha256 ? profile.tileVtableRvaFor(wanted.executableSha256) : null);
+  const itemVtableRva = wanted.itemVtableRva
+    || (tileBlocksRva && wanted.executableSha256 ? profile.itemVtableRvaFor(wanted.executableSha256) : null);
+  const tileThingsOffset = wanted.tileThingsOffset
+    || (tileBlocksRva && wanted.executableSha256 ? profile.tileThingsOffsetFor(wanted.executableSha256) : null);
+  const tilePosOffset = wanted.tilePosOffset
+    || (tileBlocksRva && wanted.executableSha256 ? profile.tilePosOffsetFor(wanted.executableSha256) : null);
+  const itemPosOffset = wanted.itemPosOffset
+    || (tileBlocksRva && wanted.executableSha256 ? profile.itemPosOffsetFor(wanted.executableSha256) : null);
+  const itemIdOffset = wanted.itemIdOffset
+    || (tileBlocksRva && wanted.executableSha256 ? profile.itemIdOffsetFor(wanted.executableSha256) : null);
+  const desiredRadius = Number.isFinite(Number(config?.looting?.maxCaptureDist))
+    ? Math.max(2, Math.min(7, Math.floor(Number(config.looting.maxCaptureDist))))
+    : 5;
+  const tileRadius = wanted.tileRadius !== undefined && wanted.tileRadius !== null
+    ? wanted.tileRadius
+    : (tileBlocksRva ? desiredRadius : undefined);
   const wantPokebar = wanted.pokebar !== false;
   const uiRootRva = wanted.uiRootRva
     || (wantPokebar && wanted.executableSha256 ? profile.uiRootRvaFor(wanted.executableSha256) : null);
@@ -62,6 +80,12 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
     chainRva: wanted.chainRva || chainRvaFor(wanted) || CHAIN_RVA,
     creatureChainRva: creatureRva,
     mapTileBlocksRva: tileBlocksRva,
+    tileVtableRva,
+    itemVtableRva,
+    tileThingsOffset,
+    tilePosOffset,
+    itemPosOffset,
+    itemIdOffset,
     tileRadius,
     uiRootRva,
     intervalMs,
@@ -124,7 +148,7 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
     return matches.length === 1 ? matches[0].slot : null;
   };
   const currentCommands = () => {
-    const commands = (wantItems || itemsAvailable()) ? [...BASE_COMMANDS, 'useWith'] : [...BASE_COMMANDS];
+    const commands = (explicitCaptureItems || itemsAvailable()) ? [...BASE_COMMANDS, 'useWith'] : [...BASE_COMMANDS];
     if (switchPokemonAvailable()) commands.push('switchPokemon');
     return commands;
   };
@@ -212,6 +236,7 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
           creatures,
           itemsAvailable: hasItems,
           items,
+          itemsRadius: Number.isInteger(latest?.itemsRadius) ? latest.itemsRadius : (Number.isInteger(tileRadius) ? tileRadius : null),
           source: 'chain',
           mapId: latest?.mapId,
           sampledAtMs: latest?.sampledAtMs ?? null,
@@ -225,6 +250,9 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
               available: true,
               profileIndex: clientHotkeys.profileIndex,
               pokebar: { ...clientHotkeys.pokebar },
+              actionBar: clientHotkeys.actionBar ? { ...clientHotkeys.actionBar } : {},
+              actionBarItems: Array.isArray(clientHotkeys.actionBarItems) ? structuredClone(clientHotkeys.actionBarItems) : [],
+              actionBarByItemId: clientHotkeys.actionBarByItemId ? structuredClone(clientHotkeys.actionBarByItemId) : {},
               revive: clientHotkeys.revive ?? null,
             },
           } : {}),
@@ -472,6 +500,16 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
         if (typeof sink.useWith === 'function') {
           const result = sink.useWith(parameter);
           if (!result?.accepted) {
+            if (result?.minimized === true || result?.outOfViewport === true) {
+              return {
+                status: 0,
+                delivered: false,
+                transient: true,
+                minimized: result.minimized === true,
+                outOfViewport: result.outOfViewport === true,
+                error: result.error || 'useWith bloqueado temporariamente',
+              };
+            }
             if (events.listenerCount('fault')) events.emit('fault', Error(result?.error || 'useWith rejeitado'));
             return { status: 0, delivered: false, error: result?.error || 'useWith rejeitado' };
           }
@@ -485,17 +523,45 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
         if (!key || !Number.isFinite(wx) || !Number.isFinite(wy)) {
           return { status: 0, delivered: false, error: 'useWith exige key e {x,y}' };
         }
+        const dx = wx - player.pos.x;
+        const dy = wy - player.pos.y;
+        if (typeof sink.useWithTile === 'function') {
+          const tileResult = sink.useWithTile(String(key), dx, dy);
+          if (!tileResult?.accepted) {
+            if (tileResult?.minimized === true || tileResult?.outOfViewport === true) {
+              return {
+                status: 0,
+                delivered: false,
+                transient: true,
+                minimized: tileResult.minimized === true,
+                outOfViewport: tileResult.outOfViewport === true,
+                error: tileResult.error || 'useWith bloqueado temporariamente',
+              };
+            }
+            if (events.listenerCount('fault')) events.emit('fault', Error(tileResult?.error || 'useWith rejeitado'));
+            return { status: 0, delivered: false, error: tileResult?.error || 'useWith rejeitado' };
+          }
+          return { status: 0, delivered: true, transport: tileResult.transport || 'PostMessageW', queuedAtMs: tileResult.queuedAtMs };
+        }
         const keyResult = sink.potion(String(key));
         if (!keyResult.accepted) {
           if (events.listenerCount('fault')) events.emit('fault', Error(keyResult.error || 'useWith hotkey rejeitada'));
           return { status: 0, delivered: false, error: keyResult.error || 'useWith hotkey rejeitada' };
         }
-        const dx = wx - player.pos.x;
-        const dy = wy - player.pos.y;
         const clickResult = typeof sink.clickTile === 'function'
           ? sink.clickTile(dx, dy)
           : sink.clickClient(960 + dx * 32, 504 + dy * 32);
         if (!clickResult.accepted) {
+          if (clickResult.minimized === true || clickResult.outOfViewport === true) {
+            return {
+              status: 0,
+              delivered: false,
+              transient: true,
+              minimized: clickResult.minimized === true,
+              outOfViewport: clickResult.outOfViewport === true,
+              error: clickResult.error || 'useWith click bloqueado temporariamente',
+            };
+          }
           if (events.listenerCount('fault')) events.emit('fault', Error(clickResult.error || 'useWith click rejeitado'));
           return { status: 0, delivered: false, error: clickResult.error || 'useWith click rejeitado' };
         }

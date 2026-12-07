@@ -187,6 +187,12 @@ def main():
     parser.add_argument('--items', action='store_true',
                         help='inclui items[] quando --tile-blocks-rva for dado')
     parser.add_argument('--tile-blocks-rva', type=lambda v: int(v, 0), default=None)
+    parser.add_argument('--tile-vtable-rva', type=lambda v: int(v, 0), default=None)
+    parser.add_argument('--item-vtable-rva', type=lambda v: int(v, 0), default=None)
+    parser.add_argument('--tile-things-offset', type=lambda v: int(v, 0), default=None)
+    parser.add_argument('--tile-pos-offset', type=lambda v: int(v, 0), default=None)
+    parser.add_argument('--item-pos-offset', type=lambda v: int(v, 0), default=None)
+    parser.add_argument('--item-id-offset', type=lambda v: int(v, 0), default=None)
     parser.add_argument('--tile-radius', type=int, default=2)
     parser.add_argument('--pokebar', action='store_true',
                         help='inclui roster[] da Pokebar quando --ui-root-rva for dado')
@@ -238,7 +244,16 @@ def main():
                     creatures, creatures_available = collect_creatures(read, base, args.creature_chain_rva, args.creature_list_kind)
                 if args.items and args.tile_blocks_rva is not None and player and player.get('pos'):
                     pos = player['pos']
-                    res = read_tile_items_around(read, base, args.tile_blocks_rva, (pos['x'], pos['y'], pos['z']), radius=tile_radius)
+                    res = read_tile_items_around(
+                        read, base, args.tile_blocks_rva, (pos['x'], pos['y'], pos['z']),
+                        radius=tile_radius,
+                        tile_vtable_rva=args.tile_vtable_rva,
+                        item_vtable_rva=args.item_vtable_rva,
+                        tile_things_offset=args.tile_things_offset,
+                        tile_pos_offset=args.tile_pos_offset,
+                        item_pos_offset=args.item_pos_offset,
+                        item_id_offset=args.item_id_offset,
+                    )
                     items = res['items']
                     items_available = res['available'] is True
                 if pokebar_reader is not None and player:
@@ -257,6 +272,7 @@ def main():
         if args.items:
             payload['items'] = items
             payload['itemsAvailable'] = items_available
+            payload['itemsRadius'] = tile_radius
         if args.pokebar:
             payload['pokebarAvailable'] = pokebar_available
             if pokebar_available and roster:
