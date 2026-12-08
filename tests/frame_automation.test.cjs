@@ -47,6 +47,23 @@ for (const count of [7, 8]) {
   });
 }
 
+test('Perfect prioriza o primeiro golpe sobre force-box, poção e skill de cura no limite de HP', () => {
+  const engine = createFrameAutomation({
+    walker: { waypoints: [{ action: 'box', pos: pos(20) }] },
+    hoenn: { forceBox: true, minWildsToEngage: 1, potionHpPercent: 50, potionHotkey: 'h' },
+    target: { ...options, healSkill: { enabled: true, move: 'm8', hpPercent: 50 },
+      combo: { enabled: true, sequenceText: 'm1,m2', stepDelay: 300, lureDelay: 5000,
+        perfectingLureEnabled: true, perfectingLureHpPercent: 30 } },
+  });
+  const frame = (seq, hp) => snapshot(seq, { creatures: [enemy(1), { ...pet, hp }] });
+  assert.equal(engine.tick(frame(1, 80), 0).phase, 'force-box');
+  const urgent = engine.tick(frame(2, 30), 50);
+  assert.equal(urgent.phase, 'combo');
+  assert.deepEqual(talks(urgent), ['m1']);
+  assert.deepEqual(keyPresses(urgent), []);
+  assert.deepEqual(keyPresses(engine.tick(frame(3, 29), 100)), ['h']);
+});
+
 test('Perfect interrompe a espera do PokeStop quando o Diglett atinge o limite', () => {
   const engine = createFrameAutomation({
     target: { ...options, combo: {
@@ -120,13 +137,14 @@ test('pause, provider loss, map change and entity change cancel pending skills',
   }
 });
 
-test('emergency potion respects cooldown; blind never interprets residual targets', () => {
+test('pokemon potion respects cooldown, ignores trainer HP, and blind never interprets residual targets', () => {
   const engine = createFrameAutomation({ hoenn: { potionHpPercent: 30, potionHotkey: 'P', potionCooldownMs: 1000 } });
-  const step = (seq, now) => engine.tick(snapshot(seq,{ healthPercent: 20, creaturesAvailable:false }),now);
-  assert.equal(step(1,0).orders[0].parameter,'P');
-  assert.equal(step(2,500).wildCount,null);
-  assert.deepEqual(step(3,999).orders,[]);
-  assert.equal(step(4,1000).phase,'emergency-potion');
+  assert.deepEqual(engine.tick(snapshot(0, { healthPercent: 10, ownPokemon: { id: 3, name: 'Pet', hp: 100, ownPokemon: true }, creaturesAvailable: false }), 0).orders, []);
+  const step = (seq, now) => engine.tick(snapshot(seq, { healthPercent: 100, ownPokemon: { id: 3, name: 'Pet', hp: 20, ownPokemon: true }, creaturesAvailable: false }), now);
+  assert.equal(step(1, 0).orders[0].parameter, 'P');
+  assert.equal(step(2, 500).wildCount, null);
+  assert.deepEqual(step(3, 999).orders, []);
+  assert.equal(step(4, 1000).phase, 'pokemon-potion');
 });
 
 test('corpse id, fallback, per-body retry limit and walker hold', () => {
@@ -145,6 +163,18 @@ test('observed empty waits for combat end; blacked-out frames cannot trigger aft
   assert.equal(engine.tick(snapshot(2,{ creatures:[] }),100).phase,'await-combat-end');
   assert.equal(engine.tick(snapshot(3,{ creatures:[] }),600).phase,'walker');
   assert.equal(engine.tick(snapshot(4,{ creaturesAvailable:false }),650).phase,'blind');
+});
+
+test('returns the Pokémon to defensive mode once after the last lure target is gone', () => {
+  const engine = createFrameAutomation({ target: { ...options, endCombatDelayMs: 500,
+    combatStanceAuto: { enabled: true } } });
+  const defensiveOrders = (seq, now, creatures) =>
+    talks(engine.tick(snapshot(seq, { creatures }), now)).filter(text => text === '#s defensive');
+  assert.deepEqual(defensiveOrders(1, 0, [enemy(1), enemy(2), pet]), []);
+  assert.deepEqual(defensiveOrders(2, 300, [enemy(2), pet]), []);
+  assert.deepEqual(defensiveOrders(3, 600, [pet]), []);
+  assert.deepEqual(defensiveOrders(4, 1100, [pet]), ['#s defensive']);
+  assert.deepEqual(defensiveOrders(5, 1600, [pet]), []);
 });
 
 test('force box issues a waypoint decision without estimating player movement', () => {
@@ -487,7 +517,7 @@ test('pos-revive com waitForPokemon=false nao entra em loop na mesma janela e ag
 
   // seq=1 (t=1000): dispara hotkey 'c' do AutoCombo UMA vez e arma revive para t=2500
   const r1 = engine.tick(frameWith(1, [11, 12, 13], 80), 1000);
-  assert.deepEqual(r1.orders, [{ name: 'potion', parameter: 'c' }]);
+  assert.deepEqual(r1.orders, [{ name: 'talk', parameter: '!autocombo' }, { name: 'potion', parameter: 'c' }]);
 
   // seq=1 (t=1500): ainda em revive-delay
   const rDelay = engine.tick(frameWith(1, [11, 12, 13], 80), 1500);
@@ -578,7 +608,10 @@ test('BestTile integrado no frame-automation emite uma ordem para tile 8/8, agua
   assert.equal(pending.phase, 'best-tile-wait');
   assert.deepEqual(pending.orders, [], 'uma amostra nova nao reenvia a mesma ordem pendente');
 
-  const o2 = engine.tick(makeSnap(3, 12, 13), 5000);
+  const stalled = engine.tick(makeSnap(3, 10, 14), 1450);
+  assert.equal(stalled.phase, 'waiting-perfect-lure');
+  assert.deepEqual(stalled.orders, []);
+  const o2 = engine.tick(makeSnap(4, 12, 13), 5000);
   assert.equal(o2.phase, 'combo');
   assert.deepEqual(o2.orders.some(o => o.name === 'potion' && o.parameter === 'c'), true);
 });
@@ -1200,6 +1233,26 @@ test('trava do Dig no combo NATIVO: sem skills na lista, Revive no intervalo nor
  * combo usa a TECLA (nativeHotkey). 1x padrao; 2x opcional (~500 ms). No modo
  * texto (sem nativeHotkey) o proprio combo ja manda !autocombo — sem duplicar.
  * ========================================================================== */
+test('Perfect usa a cota da espécie presente e arma o AutoCombo após PokeStop no mesmo frame', () => {
+  const engine = createFrameAutomation({ target: {
+    monsters: [{ name: 'Ausente', range: 15, minCount: 20 }, { name: 'Wild', range: 15, minCount: 8 }],
+    combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c', usePokeStop: true,
+      perfectingLureEnabled: true, perfectingLureRange: 2, lureDelay: 0 },
+  } });
+  const wilds = Array.from({ length: 8 }, (_, i) => ({ ...enemy(101 + i),
+    pos: pos(9 + i % 3, 9 + Math.floor(i / 3)) }));
+  const frame = count => snapshot(count, { creatures: [pet, ...wilds.slice(0, count)] });
+  assert.equal(engine.tick(frame(7), 0).phase, 'luring');
+  const full = frame(8);
+  const stop = engine.tick(full, 50);
+  assert.equal(stop.phase, 'pokestop');
+  assert.equal(stop.pauseWalker, true);
+  const combo = engine.tick(full, 500);
+  assert.equal(combo.phase, 'combo');
+  assert.equal(bootstrapTalks(combo), 1);
+  assert.ok(keyPresses(combo).includes('c'));
+});
+
 function bootstrapTalks(result) {
   return result.orders.filter(o => o.name === 'talk' && o.parameter === '!autocombo').length;
 }
@@ -1455,7 +1508,7 @@ test('Frente 2 (d): HP baixo do Perfect libera o combo mesmo em modo cluster (pa
 });
 
 test('Frente 2 (d): trava do Dig (skillLockUntil) bloqueia a REANCORAGEM do Best Tile durante a janela', () => {
-  const map = { tile: () => ({ walkable: true }) };
+  const map = { tile: p => ({ walkable: !(p.x === 9 && Math.abs(p.y - 10) <= 1) }) };
   const engine = createFrameAutomation({
     target: {
       monsters: [{ name: '*', range: 15, minCount: 1 }], maxDistance: 15,
@@ -1788,6 +1841,7 @@ test('normal-revive (integracao EngineRuntime): ACK positivo do revive normal re
     telemetry: { mode: 'chain', intervalMs: 5000 },
     walker: { waypoints: [{ action: 'walk', pos: pos(90) }] },
     target: {
+      combatStanceAuto: { enabled: true },
       monsters: [{ name: '*', minCount: 1, range: 5 }],
       combo: { enabled: true, sequenceText: 'm1', lureDelay: 0, stepDelay: 0,
         bestTileEnabled: false, perfectingLureEnabled: false },
@@ -1806,6 +1860,8 @@ test('normal-revive (integracao EngineRuntime): ACK positivo do revive normal re
   now += 1000;
   // Ainda em seq 1 apos 1000ms: dispara Revive NORMAL (`potion` 'F') com ACK positivo -> registra normalReviveAckSeq=1.
   const reviveRes = await runtime.tick();
+  assert.deepEqual(calls[0], ['talk', '#s defensive']);
+  assert.equal(calls.filter(([, value]) => value === '#s defensive').length, 1);
   assert.equal(reviveRes.status, 'revive');
   assert.equal(calls.filter(([n]) => n === 'potion').length, 1);
   // Conclui revive-finished no mesmo seq 1 (now + 1ms) antes de publicar seq 2, espelhando a maratona real.
@@ -1828,4 +1884,342 @@ test('normal-revive (integracao EngineRuntime): ACK positivo do revive normal re
   const n2 = await runtime.tick();
   assert.equal(n2.status, 'emergency-revive', 'N+2 persistente volta a proteger o summon');
   assert.equal(calls.filter(([n]) => n === 'potion').length, 2);
+});
+
+/* ============================================================================
+ * MAGNETON AUDIT HARDENING — 5 correcoes de Lure Dinamico e Perfect Lure
+ * ========================================================================== */
+test('Dynamic Lure (Magneton): durante luring abaixo de minCount nao ancora em cluster atras, segue corredor', () => {
+  const engine = createFrameAutomation({
+    target: {
+      monsters: [{ name: '*', range: 15, minCount: 8 }],
+      maxDistance: 15,
+      combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c', perfectingLureEnabled: true,
+        perfectingLureRange: 3, clusterLureEnabled: true },
+      luring: { frontEnabled: true, frontRegroupMargin: 4, frontRegroupSteps: 3, leashMaxSqm: 6, leashResumeSqm: 4 },
+    },
+    hoenn: { minWildsToEngage: 1 },
+  }, undefined, { mapProvider: () => ({ tile: () => ({ walkable: true }) }) });
+
+  /* 4 Magnetons atras em x=6..7 (dist 3..4 do player em x=10); pet em x=10; corredor vai para +x (11..13). */
+  const mobsBehind = [[6,10],[7,10],[6,11],[7,11]].map(([x, y], i) =>
+    ({ id: 400 + i, name: 'Magneton', type: 1, hp: 100, healthPercent: 100, canAttack: true, pos: { x, y, z: 7 } }));
+  const r = engine.tick({
+    online: true,
+    telemetry: {
+      seq: 1, player: { id: 1, name: 'D', pos: pos(10) }, healthPercent: 100, creaturesAvailable: true,
+      creatures: [...mobsBehind, { id: 8, hp: 90, type: 3, ownPokemon: true, name: 'Steelix', pos: pos(10) }],
+    },
+  }, 0, {
+    walkerActive: true,
+    projectedPos: pos(10),
+    corridorAhead: [pos(11), pos(12), pos(13)],
+  });
+  assert.equal(r.phase, 'luring');
+  const order = r.orders.find(o => o.name === 'order');
+  assert.ok(order, 'deve emitir follow order');
+  assert.equal(order.extra.source, 'dynamic-lure-follow', 'nao puxa summon para tras via cluster-anchor');
+  assert.ok(order.parameter.pos.x > 10, 'empurra o summon para frente no corredor: ' + JSON.stringify(order.parameter.pos));
+});
+
+test('Coleira: progresso aproximando renova HOLD_TIMEOUT_MS (nao abandona por release); imobilidade solta em 8s', () => {
+  const cfg = {
+    target: {
+      monsters: [],
+      luring: { frontEnabled: true, frontRegroupMargin: 4, frontRegroupSteps: 3, leashMaxSqm: 6, leashResumeSqm: 4 },
+    },
+  };
+  const snapLeash = (seq, petX) => ({
+    online: true,
+    telemetry: {
+      seq, player: { id: 1, name: 'D', pos: pos(16) }, healthPercent: 100, creaturesAvailable: true,
+      creatures: [{ id: 8, hp: 90, type: 3, ownPokemon: true, name: 'Steelix', pos: pos(petX) }],
+    },
+  });
+  const ctx = { walkerActive: true, corridorAhead: [pos(17), pos(18), pos(19)] };
+
+  // Caso A: pet aproxima de dist 10 -> dist 6 aos 5000ms: renova prazo e NAO solta em t=8000.
+  const prog = createFrameAutomation(cfg, undefined, { mapProvider: () => ({ tile: () => ({ walkable: true }) }) });
+  const a0 = prog.tick(snapLeash(1, 6), 0, ctx); // dist 10 > 6 -> leash
+  assert.equal(a0.pokemonFollow.status, 'leash');
+  assert.equal(a0.orders.filter(o => o.name === 'order').length, 1);
+  // Mesmo seq 1 em t=2500: envia reforco regroup (max 2 por seq).
+  const aRetry = prog.tick(snapLeash(1, 6), 2500, ctx);
+  assert.equal(aRetry.orders.filter(o => o.name === 'order').length, 1, 'envia 2o regroup em 2500ms');
+  const aRetry3 = prog.tick(snapLeash(1, 6), 5000, ctx);
+  assert.equal(aRetry3.orders.filter(o => o.name === 'order').length, 0, 'respeita limite de 2 regroup no mesmo seq');
+  // Nova amostra seq 2: pet aproximou para dist 6 (still > leashResumeSqm 4, < 10) -> renova deadline em 5001ms.
+  const aMid = prog.tick(snapLeash(2, 10), 5001, ctx);
+  assert.equal(aMid.pokemonFollow.status, 'leash');
+  // Em t=8000 (antes de 5001+8000): NAO abandonou!
+  const aAt8s = prog.tick(snapLeash(2, 10), 8000, ctx);
+  assert.equal(aAt8s.pokemonFollow.status, 'leash', 'progresso real nao pode acionar release em 8s');
+  assert.equal(aAt8s.pokemonFollow.holdWalker, true);
+
+  // Caso B: pet completamente travado em dist 10 -> ainda solta via release aos 8000ms.
+  const stuck = createFrameAutomation(cfg, undefined, { mapProvider: () => ({ tile: () => ({ walkable: true }) }) });
+  stuck.tick(snapLeash(1, 6), 0, ctx);
+  stuck.tick(snapLeash(2, 6), 5000, ctx);
+  const sAt8s = stuck.tick(snapLeash(2, 6), 8000, ctx);
+  assert.equal(sAt8s.pokemonFollow.status, 'release', 'pet realmente travado solta apos 8s');
+  assert.equal(sAt8s.pokemonFollow.holdWalker, false);
+});
+
+test('Perfect Lure (Magneton): após timeout de Best Tile no mesmo seq usa destino projetado; em novo seq parado espera posição observada', () => {
+  const wall = new Set(['7,10,7', '7,9,7', '7,11,7', '8,9,7']);
+  const map = { tile: p => (p?.z === 7 ? { walkable: !wall.has(`${p.x},${p.y},${p.z}`) } : null) };
+  const makeEngine = () => createFrameAutomation({
+    target: {
+      monsters: [{ name: '*', range: 15, minCount: 8 }], maxDistance: 15,
+      combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c', bestTileEnabled: true,
+        perfectingLureEnabled: true, perfectingLureRange: 2, perfectingLureHpPercent: 0,
+        clusterLureEnabled: true, lureDelay: 0, usePokeStop: false },
+    },
+    hoenn: { minWildsToEngage: 1, bestTileMaxWaitMs: 2500, bestTileRetryMs: 700, perfectLureTimeoutMs: 10000 },
+  }, undefined, { mapProvider: () => map });
+
+  /* Caso 1: mesma janela (seq=1) vencendo bestTileMaxWaitMs em t=2500 -> libera via cobertura projetada sem esperar 5s. */
+  const engine = makeEngine();
+  const mobs = [[11,9],[11,11],[12,10],[11,10],[12,9],[12,11],[10,10],[10,11]]
+    .map(([x, y], i) => ({ id: 500 + i, hp: 100, type: 1, name: 'Magneton', canAttack: true, healthPercent: 100, pos: { x, y, z: 7 } }));
+  const snap = {
+    online: true,
+    telemetry: {
+      seq: 1, player: { id: 1, name: 'D', pos: pos(8) }, healthPercent: 100, creaturesAvailable: true,
+      creatures: [...mobs, { id: 8, hp: 90, type: 3, ownPokemon: true, name: 'Steelix', pos: pos(8) }],
+    },
+  };
+  const r0 = engine.tick(snap, 0, { walkerActive: true });
+  assert.equal(r0.phase, 'best-tile-order');
+  let comboAt = null;
+  for (let at = 500; at <= 3000; at += 500) {
+    const r = engine.tick(snap, at, { walkerActive: true });
+    if (r.orders.some(o => o.parameter === 'c')) { comboAt = at; break; }
+  }
+  assert.equal(comboAt, 2500, 'timeout de Best Tile no mesmo seq usa destino projetado');
+
+  /* Caso 2: nova amostra (seq avanca) em 50 ms ainda em (8,10) -> postBestTileProjected NAO dispara antecipado; aguarda Steelix chegar em pos(11). */
+  const engineObs = makeEngine();
+  const snapObs = {
+    online: true,
+    telemetry: {
+      seq: 1, intervalMs: 50, player: { id: 1, name: 'D', pos: pos(8) }, healthPercent: 100, creaturesAvailable: true,
+      creatures: [...mobs, { id: 8, hp: 90, type: 3, ownPokemon: true, name: 'Steelix', pos: pos(8) }],
+    },
+  };
+  assert.equal(engineObs.tick(snapObs, 0, { walkerActive: true }).phase, 'best-tile-order');
+  let earlyCombo = null;
+  for (let step = 1; step <= 4; step++) {
+    snapObs.telemetry.seq++;
+    const r = engineObs.tick(snapObs, step * 500, { walkerActive: true });
+    if (r.orders.some(o => o.parameter === 'c')) { earlyCombo = step * 500; break; }
+  }
+  assert.equal(earlyCombo, null, 'com seq avancando e summon ainda parado em (8,10), aguarda chegada observada ou convergencia');
+  snapObs.telemetry.seq++;
+  snapObs.telemetry.creatures.at(-1).pos = pos(11);
+  assert.ok(keyPresses(engineObs.tick(snapObs, 2600, { walkerActive: true })).includes('c'));
+});
+
+/* ============================================================================
+ * FRENTE 2/3 — GUARDAS TEMPORAIS PARA JANELAS CURTAS (< 2000 ms).
+ * A 250 ms, "2 amostras" = 0,5 s (mais rapido que a troca de Pokemon de
+ * ~550 ms) e "3 amostras" = 0,75 s (dispara desconexao falsa em mini-soluco).
+ * Com `intervalMs: 250` os disjuntores passam a exigir uma janela MINIMA DE
+ * RELOGIO alem da contagem de amostras. Com `intervalMs >= 2000` ou ausente o
+ * comportamento antigo se mantem (coberto pelos testes acima que nao declaram
+ * `intervalMs`).
+ * ========================================================================== */
+const shortPet = (x, hp = 80) => ({ id: 8, hp, type: 3, ownPokemon: true, name: 'Diglett', healthPercent: hp, pos: pos(x) });
+const shortSnap = (seq, creatures, over = {}) => ({ online: true, telemetry: {
+  seq, intervalMs: 250, player: { id: 9, name: 'D', pos: pos(10) },
+  healthPercent: 100, creaturesAvailable: true, creatures, ...over } });
+function shortEngine() {
+  return createFrameAutomation({ target: { monsters: [], maxDistance: 15,
+    autoRevive: { enabled: true, hotkey: 'F', interval: 1500, waitForPokemon: false } },
+    walker: { waypoints: [{ action: 'walk', pos: pos(90) }] } });
+}
+
+test('shortInterval emergency: summon ausente 600 ms (3 frames @250) NAO reviva', () => {
+  const e = shortEngine();
+  /* Arma o summon como visto vivo e "perto". */
+  e.tick(shortSnap(1, [shortPet(10)]), 0, { walkerActive: true });
+  /* 600 ms de ausencia (frames em 250, 500, 600): abaixo dos 2000 ms exigidos. */
+  const results = [250, 500, 600].map((at, i) =>
+    e.tick(shortSnap(2 + i, []), at, { walkerActive: true }));
+  assert.equal(results.reduce((n, r) => n + emergencyPots(r), 0), 0,
+    '600 ms de ausencia NAO pode disparar emergency Revive em janela curta');
+});
+
+test('shortInterval emergency: summon ausente >= 2000 ms DISPARA', () => {
+  const e = shortEngine();
+  e.tick(shortSnap(1, [shortPet(10)]), 0, { walkerActive: true });
+  /* Ausencia comeca na 1a amostra sem summon (t=250). Frames ate' 1750 ms de
+   * relogio = 1500 ms de ausencia: ainda nao pode reviver. */
+  const early = [250, 500, 750, 1000, 1250, 1500, 1750].map((at, i) =>
+    e.tick(shortSnap(2 + i, []), at, { walkerActive: true }));
+  assert.equal(early.reduce((n, r) => n + emergencyPots(r), 0), 0,
+    'antes de 2000 ms de ausencia nao pode reviver (janela de troca de Pokemon)');
+  /* t=2250 -> 2000 ms desde a 1a ausencia: dispara. */
+  const fired = e.tick(shortSnap(20, []), 2250, { walkerActive: true });
+  assert.equal(fired.phase, 'emergency-revive', 'ausencia sustentada >= 2000 ms dispara');
+  assert.equal(emergencyPots(fired), 1);
+});
+
+test('shortInterval emergency: HP==0 explicito ainda dispara no primeiro frame', () => {
+  const e = shortEngine();
+  const r = e.tick(shortSnap(1, [shortPet(10, 0)]), 0, { walkerActive: true });
+  assert.equal(r.phase, 'emergency-revive', 'HP <= 0 nao entra na guarda temporal');
+  assert.equal(emergencyPots(r), 1);
+});
+
+test('shortInterval disconnect: player ausente 1000 ms (4 frames @250) NAO desconecta', () => {
+  const config = { alerts: { rules: [{ name: 'off', type: 'disconnected', enabled: true }] } };
+  const e = createFrameAutomation(config);
+  e.tick(snapshot(1), 0);
+  const lost = (seq, at) => e.tick({ online: false, telemetry: { seq, intervalMs: 250, player: null } }, at);
+  const results = [250, 500, 750, 1000].map((at, i) => lost(2 + i, at));
+  assert.equal(results.reduce((n, r) => n + r.monitor.actions.length, 0), 0,
+    '1000 ms de ausencia NAO pode declarar desconexao em janela curta');
+});
+
+test('shortInterval disconnect: player ausente >= 6000 ms DISPARA uma vez', () => {
+  const config = { alerts: { rules: [{ name: 'off', type: 'disconnected', enabled: true }] } };
+  const e = createFrameAutomation(config);
+  e.tick(snapshot(1), 0);
+  const lost = (seq, at) => e.tick({ online: false, telemetry: { seq, intervalMs: 250, player: null } }, at);
+  /* Ausencia comeca em t=250. Ate' t=6000 (5750 ms) ainda nao; t=6250 (6000 ms) sim. */
+  const seqs = [250, 500, 750, 1000, 2000, 3000, 4000, 5000, 6000];
+  const results = seqs.map((at, i) => lost(2 + i, at));
+  assert.equal(results.reduce((n, r) => n + r.monitor.actions.length, 0), 0,
+    'antes de 6000 ms sem amostra nenhuma desconexao');
+  const fired = lost(20, 6250);
+  assert.equal(fired.monitor.actions.length, 1, 'aos 6000 ms de ausencia dispara a desconexao');
+});
+
+test('shortInterval player-down: HP 0 por 500 ms (2 frames @250) NAO confirma', () => {
+  const engine = createFrameAutomation({
+    target: { monsters: [{ name: '*', range: 15, minCount: 1 }], maxDistance: 15,
+      combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c', lureDelay: 0 } },
+  });
+  const frameAt = (seq, hp, at) => ({ online: true, telemetry: {
+    seq, intervalMs: 250, player: { id: 9, name: 'D', pos: pos(10) }, healthPercent: hp,
+    creaturesAvailable: true,
+    ownPokemon: { id: 50, hp: 100, pos: pos(10), healthPercent: 90 }, creatures: [enemy(1), pet] } });
+  engine.tick(frameAt(1, 100, 0), 0, { walkerActive: true });
+  const r1 = engine.tick(frameAt(2, 0, 250), 250, { walkerActive: true });
+  assert.equal(r1.phase, 'player-down-pending', '1o zero: so pausa');
+  const r2 = engine.tick(frameAt(3, 0, 500), 500, { walkerActive: true });
+  assert.notEqual(r2.phase, 'player-down', '500 ms nao confirma player-down em janela curta');
+});
+
+test('shortInterval player-down: HP 0 sustentado >= 2000 ms CONFIRMA', () => {
+  const engine = createFrameAutomation({
+    target: { monsters: [{ name: '*', range: 15, minCount: 1 }], maxDistance: 15,
+      combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c', lureDelay: 0 } },
+  });
+  const frameAt = (seq, hp) => ({ online: true, telemetry: {
+    seq, intervalMs: 250, player: { id: 9, name: 'D', pos: pos(10) }, healthPercent: hp,
+    creaturesAvailable: true,
+    ownPokemon: { id: 50, hp: 100, pos: pos(10), healthPercent: 90 }, creatures: [enemy(1), pet] } });
+  engine.tick(frameAt(1, 100), 0, { walkerActive: true });
+  engine.tick(frameAt(2, 0), 250, { walkerActive: true });
+  const mid = engine.tick(frameAt(3, 0), 1000, { walkerActive: true });
+  assert.notEqual(mid.phase, 'player-down', 'ainda abaixo de 2000 ms');
+  for (const [seq, at] of [[4, 1500], [5, 1750], [6, 2000]]) engine.tick(frameAt(seq, 0), at, { walkerActive: true });
+  const confirmed = engine.tick(frameAt(7, 0), 2250, { walkerActive: true });
+  assert.equal(confirmed.phase, 'player-down', 'sustentado >= 2000 ms confirma');
+});
+
+test('Perfect em emergencia libera pocao no mesmo frame quando o alvo esta fora da regra', () => {
+  const engine = createFrameAutomation({
+    hoenn: { potionHpPercent: 50, potionHotkey: 'h' },
+    target: { ...options, monsters: [{ name: '*', range: 1 }], maxDistance: 15,
+      combo: { ...options.combo, perfectingLureEnabled: true, perfectingLureHpPercent: 30 } },
+  });
+  const result = engine.tick(snapshot(1, { creatures: [{ ...enemy(1), pos: pos(16) }, { ...pet, hp: 30 }] }), 0);
+  assert.equal(result.phase, 'pokemon-potion');
+  assert.deepEqual(keyPresses(result), ['h']);
+});
+
+test('HP zero seguido de respawn confirma player-down antes da troca de sessao', () => {
+  for (const [id, position] of [[17, pos(10)], [9, pos(70)], [9, { ...pos(10), z: 8 }]]) {
+    const engine = createFrameAutomation({ target: options });
+    assert.equal(engine.tick(snapshot(19, { healthPercent: 0 }), 0).phase, 'player-down-pending');
+    const result = engine.tick(snapshot(20, { player: { id, pos: position, name: 'Demo' } }), 5000);
+    assert.equal(result.phase, 'player-down');
+    assert.equal(result.respawnDetected, true);
+    assert.deepEqual(result.orders, []);
+  }
+});
+
+test('limiar com sobrevivente adia defensive ate o retorno do pet e envia uma vez', () => {
+  const engine = createFrameAutomation({ target: { ...options, combatStanceAuto: { enabled: true },
+    combo: { ...options.combo, finishRemainingCount: 2 } } });
+  engine.tick(snapshot(1, { creatures: [enemy(1), enemy(2), enemy(3), pet] }), 0);
+  const check = (seq, creatures) => talks(engine.tick(snapshot(seq, { creatures }), seq * 500))
+    .filter(text => text === '#s defensive');
+  assert.deepEqual(check(2, [enemy(1)]), []);
+  assert.deepEqual(check(3, [enemy(1), pet]), ['#s defensive']);
+  assert.deepEqual(check(4, [enemy(1), pet]), []);
+});
+
+test('Perfect repeats a completed combo when survivors stay in the box', () => {
+  const engine = createFrameAutomation({ target: { monsters: [{ name: '*', range: 15 }], maxDistance: 15,
+    combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c', perfectingLureEnabled: true,
+      perfectingLureRange: 3, finishRemainingCount: 0 },
+    autoRevive: { enabled: true, hotkey: 'f', interval: 1500, waitForPokemon: false } } });
+  const frame = (seq, farX) => snapshot(seq, { creatures: [pet, enemy(1), { ...enemy(2), pos: pos(farX) }] });
+  assert.equal(engine.tick(frame(1, 12), 0).phase, 'combo');
+  assert.equal(engine.tick(frame(1, 12), 1500).phase, 'revive');
+  assert.equal(engine.tick(frame(1, 12), 1550).phase, 'revive-finished');
+  assert.deepEqual(keyPresses(engine.tick(frame(2, 16), 5000)), ['c']);
+});
+
+test('cluster uses the satisfied Boss quota when the wildcard has equal priority', () => {
+  const engine = createFrameAutomation({ target: { maxDistance: 15, monsters: [
+    { name: 'Boss', priority: 1, range: 15, minCount: 2 },
+    { name: '*', priority: 1, range: 15, minCount: 8 },
+  ], combo: { enabled: true, sequenceText: 'm1', perfectingLureEnabled: true, perfectingLureRange: 3 } } });
+  const result = engine.tick(snapshot(1, { creatures: [pet, enemy(1),
+    { ...enemy(2), name: 'Boss' }, { ...enemy(3), name: 'Boss' }] }), 0);
+  assert.equal(result.phase, 'combo');
+  assert.equal(result.perfect.minCount, 2);
+});
+
+test('perfil Default (combo.perfectingLureEnabled:true, minCount:8, range:3): ignora desgarrado e mantem timeout de 10s', () => {
+  const cfg = {
+    hoenn: { perfectLure: false, minWildsToEngage: 1, perfectLureTimeoutMs: 10000 },
+    target: {
+      monsters: [{ name: '*', range: 15, minCount: 8 }],
+      maxDistance: 15,
+      combo: {
+        enabled: true, useNativeSequence: true, nativeHotkey: 'c',
+        perfectingLureEnabled: true, perfectingLureRange: 3, perfectingLureHpPercent: 30,
+        bestTileEnabled: false, lureDelay: 0,
+      },
+    },
+  };
+  /* Caso A: 8 mobs no raio <=3 do summon (10,10) + 1 desgarrado em x=21 (dist 11) -> libera combo na hora! */
+  const boxed8 = [[9,10],[11,10],[10,9],[10,11],[12,10],[8,10],[10,12],[13,10]]
+    .map(([x, y], i) => ({ ...enemy(10 + i), pos: { x, y, z: 7 } }));
+  const straggler = { ...enemy(99), pos: pos(21) };
+  const engineStraggler = createFrameAutomation(cfg);
+  const resA = engineStraggler.tick(snapshot(1, { creatures: [pet, ...boxed8, straggler] }), 0);
+  assert.equal(resA.phase, 'combo', 'desgarrado a 11 SQM nao pode congelar 8 mobs ja dentro da range 3');
+  assert.deepEqual(talks(resA), ['!autocombo']);
+  assert.deepEqual(keyPresses(resA), ['c']);
+
+  /* Caso B: 8 mobs presos fora da range 3 (dist 5) -> espera em t=0 e libera por timeout aos 10000 ms. */
+  const outside8 = Array.from({ length: 8 }, (_, i) => ({
+    ...enemy(20 + i),
+    pos: { x: 15, y: 8 + Math.floor(i / 2), z: 7 },
+  }));
+  const engineTimeout = createFrameAutomation(cfg);
+  const waitRes = engineTimeout.tick(snapshot(1, { creatures: [pet, ...outside8] }), 0);
+  assert.equal(waitRes.phase, 'waiting-perfect-lure');
+  assert.deepEqual(waitRes.orders, []);
+  const timeoutRes = engineTimeout.tick(snapshot(2, { creatures: [pet, ...outside8] }), 10000);
+  assert.equal(timeoutRes.phase, 'combo');
+  assert.equal(timeoutRes.perfect?.reason, 'timeout');
+  assert.deepEqual(keyPresses(timeoutRes), ['c']);
 });

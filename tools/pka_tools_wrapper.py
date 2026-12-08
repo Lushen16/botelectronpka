@@ -8,7 +8,7 @@ Suporta dois modos:
      sem IO em disco por amostra).
   2. Coleta offline com resumo/JSONL gravados uma unica vez ao encerrar (--out / --jsonl).
 """
-import argparse, ctypes, json, os, socket, struct, sys, time
+import argparse, ctypes, json, math, os, socket, struct, sys, time
 from pathlib import Path
 from ctypes import wintypes
 
@@ -99,6 +99,36 @@ def _resolve_name(read, bloco):
     return _block_name(read, bloco, NAME) or ''
 
 
+STILL_ACTIVE = 259
+
+
+def streak_limits(interval_ms):
+    """Limites de aborto em FUNCAO do intervalo real de amostragem.
+
+    Preserva a janela absoluta: 15 s de nulls e 10 s de titulo perdido. A 5000 ms
+    continua 3/2; a 250 ms vira 60/40; a 100 ms vira 150/100. Sem isso 0,75 s de
+    teleport/loading a 250 ms matava o PKA Tools.exe inteiro.
+    """
+    passo = max(1, int(interval_ms))
+    null_streak_limit = max(3, math.ceil(15000 / passo))
+    title_lost_limit = max(2, math.ceil(10000 / passo))
+    return null_streak_limit, title_lost_limit
+
+
+def _process_exited(handle):
+    """True so quando o processo do jogo realmente encerrou (exit != STILL_ACTIVE)."""
+    try:
+        codigo = wintypes.DWORD(0)
+        fn = sc.k32.GetExitCodeProcess
+        fn.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        fn.restype = wintypes.BOOL
+        if not fn(ctypes.c_void_p(handle), ctypes.byref(codigo)):
+            return False
+        return codigo.value != STILL_ACTIVE
+    except Exception:
+        return False
+
+
 def saida(caminho, dados):
     Path(caminho).parent.mkdir(parents=True, exist_ok=True)
     Path(caminho).write_text(json.dumps(dados, indent=1, ensure_ascii=False), encoding='utf-8')
@@ -112,6 +142,7 @@ def main():
     ap.add_argument('--creatures', action='store_true')
     ap.add_argument('--creature-chain-rva', type=lambda v: int(v, 0), default=None)
     ap.add_argument('--creature-list-kind', choices=('vector', 'array'), default='vector')
+    ap.add_argument('--type-offset', type=lambda v: int(v, 0), default=TYPE)
     ap.add_argument('--items', action='store_true')
     ap.add_argument('--tile-blocks-rva', type=lambda v: int(v, 0), default=None)
     ap.add_argument('--tile-vtable-rva', type=lambda v: int(v, 0), default=None)
@@ -123,15 +154,17 @@ def main():
     ap.add_argument('--tile-radius', type=int, default=2)
     ap.add_argument('--pokebar', action='store_true')
     ap.add_argument('--ui-root-rva', type=lambda v: int(v, 0), default=None)
+    ap.add_argument('--ui-label-text-offset', type=lambda v: int(v, 0), default=None)
+    ap.add_argument('--ui-label-draw-text-offset', type=lambda v: int(v, 0), default=None)
     ap.add_argument('--minutes', type=float, default=10.0)
-    ap.add_argument('--interval-ms', type=int, default=5000)
+    ap.add_argument('--interval-ms', type=int, default=50)
     ap.add_argument('--no-scan', action='store_true', help='proibe fallback de varredura de memoria')
     ap.add_argument('--stream-port', type=int, default=None)
     ap.add_argument('--out', default=None)
     ap.add_argument('--jsonl', default=None)
     args, _ = ap.parse_known_args()
 
-    interval_ms = max(5000, int(args.interval_ms))
+    interval_ms = max(50, int(args.interval_ms))
     tile_radius = max(0, min(int(args.tile_radius), MAX_TILE_RADIUS))
     keep_records = bool(args.jsonl)
     out = args.out
@@ -175,7 +208,16 @@ def main():
         return 4
     base = mods[0]['base']
     read = lambda va, n: sc.read_mem(handle, va, n)
-    pokebar_reader = PokebarReader(args.ui_root_rva) if (args.pokebar and args.ui_root_rva is not None) else None
+    pokebar_reader = (
+        PokebarReader(
+            args.ui_root_rva,
+            label_text_offset=args.ui_label_text_offset,
+            label_draw_text_offset=args.ui_label_draw_text_offset,
+        )
+        if (args.pokebar and args.ui_root_rva is not None)
+        else None
+    )
+    null_streak_limit, title_lost_limit = streak_limits(interval_ms)
 
     try:
         while args.minutes <= 0 or (time.time() - inicio < args.minutes * 60):
@@ -183,6 +225,7 @@ def main():
             amostras += 1
             player = None
             player_stream = None
+            process_exited = False
             creatures = []
             creatures_available = False
             items = []
@@ -211,7 +254,7 @@ def main():
                             }
                 if args.creatures and args.creature_chain_rva is not None:
                     creatures, creatures_available = collect_creatures(
-                        read, base, args.creature_chain_rva, args.creature_list_kind
+                        read, base, args.creature_chain_rva, args.creature_list_kind, type_offset=args.type_offset
                     )
                 if player_stream and args.items and args.tile_blocks_rva is not None:
                     p = player_stream['pos']
@@ -246,6 +289,9 @@ def main():
                 player_stream = None
                 sem_player += 1
 
+            if player is None and not process_exited:
+                process_exited = _process_exited(handle)
+
             char_name = args.name or (player['name'] if player else '')
             expected_tag = (' - ' + char_name).lower() if char_name else ' - '
             if title and expected_tag in title.lower():
@@ -273,9 +319,11 @@ def main():
                     frame['pokebarAvailable'] = pb_ok
                     if pb_ok and roster:
                         frame['roster'] = roster
-                if title_lost_streak >= 2:
+                if process_exited:
+                    frame['abort'] = 'process-exited'
+                elif title_lost_streak >= title_lost_limit:
                     frame['abort'] = 'window-title-lost'
-                elif sem_player >= 3:
+                elif sem_player >= null_streak_limit:
                     frame['abort'] = 'null-streak'
                 try:
                     stream_sock.sendall((json.dumps(frame, ensure_ascii=False) + '\n').encode('utf-8'))
@@ -295,13 +343,17 @@ def main():
                     'title': title,
                 })
 
-            if sem_player >= 3:
-                abort_reason = 'null-streak'
-                erros.append('3 amostras null seguidas; abortando')
+            if process_exited:
+                abort_reason = 'process-exited'
+                erros.append('processo do jogo encerrou')
                 break
-            if title_lost_streak >= 2:
+            if sem_player >= null_streak_limit:
+                abort_reason = 'null-streak'
+                erros.append(f'{null_streak_limit} amostras null seguidas; abortando')
+                break
+            if title_lost_streak >= title_lost_limit:
                 abort_reason = 'window-title-lost'
-                erros.append('titulo sem - <Char> em 2 leituras; abortando')
+                erros.append(f'titulo sem - <Char> em {title_lost_limit} leituras; abortando')
                 break
 
             espera = (interval_ms / 1000.0) - (time.time() - t)

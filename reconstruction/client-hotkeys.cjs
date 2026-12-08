@@ -119,30 +119,30 @@ function parseOtmlFlat(otmlText) {
  * (`<base>/<field>` / `<base>/<branch>/<field>`). Tenta sempre `chatDisabled`
  * inteiro antes de fazer fallback para `chatEnabled` quando todas as chaves
  * de `chatDisabled` estiverem vazias. */
-function firstValidKey(flat, base) {
+function firstValidKey(flat, base, normalize = normalizeKeySpec) {
   const fields = ['primaryKey', 'secondaryKey', 'tertiaryKey'];
   const branches = ['chatDisabled', 'chatEnabled'];
   // 1. Forma real (nested `<base>/keys/<branch>/<field>/key`).
   for (const branch of branches) {
     for (const field of fields) {
-      const key = normalizeKeySpec(flat.get(`${base}/keys/${branch}/${field}/key`));
+      const key = normalize(flat.get(`${base}/keys/${branch}/${field}/key`));
       if (key) return key;
     }
   }
   // 2. Forma plana com branch (`<base>/<branch>/<field>`).
   for (const branch of branches) {
     for (const field of fields) {
-      const key = normalizeKeySpec(flat.get(`${base}/${branch}/${field}`));
+      const key = normalize(flat.get(`${base}/${branch}/${field}`));
       if (key) return key;
     }
   }
   // 3. Forma plana simples (`<base>/<field>`).
   for (const field of fields) {
-    const key = normalizeKeySpec(flat.get(`${base}/${field}`));
+    const key = normalize(flat.get(`${base}/${field}`));
     if (key) return key;
   }
   // 4. Forma ultra-plana (`<base>: <tecla>` diretamente) — usada em fixtures.
-  return normalizeKeySpec(flat.get(base));
+  return normalize(flat.get(base));
 }
 
 /** Extrai o resumo da Pokebar/action bar do `config.otml`. */
@@ -163,12 +163,17 @@ function parseOtmlPokebarHotkeys(otmlText, profileIndex = 1) {
     profileIndex: effectiveIndex,
     pokebar: {},
     pokebarCycle: null,
+    moveHotkeys: {},
     actionBar: {},
     actionBarItems: [],
     actionBarByItemId: {},
     autoCombo: null,
     order: null,
     revive: null,
+    defensiveMode: firstValidKey(flat, `${profileBase}/pokemonProfile/DEFENSIVE_MODE`, raw => {
+      const key = raw?.trim().toLowerCase();
+      return /^mousex[12]$/u.test(key) ? key : normalizeKeySpec(raw);
+    }),
   };
 
   // Pokebar: POKEBAR_1..6 e POKEBAR_CYCLE.
@@ -177,6 +182,11 @@ function parseOtmlPokebarHotkeys(otmlText, profileIndex = 1) {
     if (key) result.pokebar[n] = key;
   }
   result.pokebarCycle = firstValidKey(flat, `${profileBase}/pokebarProfile/POKEBAR_CYCLE`);
+
+  for (let n = 1; n <= 12; n += 1) {
+    const key = firstValidKey(flat, `${profileBase}/pokemonProfile/ACTION_${n}`);
+    if (key) result.moveHotkeys[n] = key;
+  }
 
   // Action bar: AUTOCOMBO, ORDER e ACTION_BAR_1..20.
   const actionProfile = `${profileBase}/actionProfile`;
@@ -227,6 +237,7 @@ const emptyResult = (reason) => ({
   profileIndex: 1,
   pokebar: {},
   pokebarCycle: null,
+  moveHotkeys: {},
   actionBar: {},
   actionBarItems: [],
   actionBarByItemId: {},

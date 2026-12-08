@@ -38,6 +38,9 @@ const SUPPORTED_EXECUTABLE_SHA256 = Object.freeze([
   // build 2026-12-01 (exe 34.114.608 bytes). LocalPlayer e m_tileBlocks em .data verificados no PID 13768
   // (Peganapicaa em 2963,2296,7; offsets +0x20/+0x4C/+0x70/+0xB0/+0x176).
   'b2d5c5eafdf1e59a39e6e4f431c51e793e35a47c4c5dda54200f9ada4cc14583',
+  // build 2026-12-08 (exe 35.682.864 bytes). Cadeias e UI verificadas ao vivo no PID 4964
+  // (Negapro Down em 1052,1354,6; Steelix type=3 em +0x15E; UILabel 0x4D0/0x4F0).
+  'e485b0cf3b2fee5cd63b7a79ca9eaea6d0a43de4ee0b2427805faa0f389e50c2',
 ]);
 
 const SUPPORTED = new Set(SUPPORTED_EXECUTABLE_SHA256);
@@ -112,6 +115,27 @@ const LAYOUTS = Object.freeze({
      * (root -> gameRootPanel -> gameLeftPanels -> leftPanel1 -> pokeBar -> contentsPanel -> poke1..poke6). */
     uiRootRva: '0x3a39648',
   }),
+  'e485b0cf3b2fee5cd63b7a79ca9eaea6d0a43de4ee0b2427805faa0f389e50c2': Object.freeze({
+    typeOffset: '0x15E', label: 'build-2026-12-08', chainRva: '0x3A97EA8',
+    /* Lista de criaturas em .data (std::vector<std::shared_ptr<Creature>>): verificada no
+     * PID 4964 com Steelix ownPokemon (type=3 em +0x15E, shift -0x18) em (1054,1356,6)
+     * ao lado de Negapro Down em (1052,1354,6). */
+    creatureChainRva: '0x3a8fa10',
+    creatureListKind: 'vector',
+    mapTileBlocksRva: '0x3a99350',
+    tileVtableRva: '0x20508c8',
+    tileThingsOffset: '0x58',
+    tilePosOffset: '0x70',
+    itemVtableRva: '0x2054780',
+    itemPosOffset: '0x20',
+    itemIdOffset: '0xDE',
+    /* Arvore UI (g_ui.m_rootWidget) em .data: verificada zero-scan no PID 4964
+     * (poke1..poke5: Dugtrio, Togepi, Pidgeot, Steelix, Gengar); UILabel text/drawText
+     * deslocaram -0x18 para 0x4D0/0x4F0 neste build. */
+    uiRootRva: '0x3a99918',
+    uiLabelTextOffset: '0x4D0',
+    uiLabelDrawTextOffset: '0x4F0',
+  }),
 });
 
 function layoutFor(sha256) {
@@ -136,4 +160,7 @@ module.exports = {
   itemPosOffsetFor: sha256 => (layoutFor(sha256) || {}).itemPosOffset || null,
   itemIdOffsetFor: sha256 => (layoutFor(sha256) || {}).itemIdOffset || null,
   uiRootRvaFor: sha256 => (layoutFor(sha256) || {}).uiRootRva || null,
+  typeOffsetFor: sha256 => (layoutFor(sha256) || {}).typeOffset || null,
+  uiLabelTextOffsetFor: sha256 => (layoutFor(sha256) || {}).uiLabelTextOffset || null,
+  uiLabelDrawTextOffsetFor: sha256 => (layoutFor(sha256) || {}).uiLabelDrawTextOffset || null,
 };

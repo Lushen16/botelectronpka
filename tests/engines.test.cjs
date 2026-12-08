@@ -1668,3 +1668,106 @@ test('Power Plant (e): perfect vem PREENCHIDO (nao null) no retorno do combo', (
   assert.ok(typeof (r.perfect).reason === 'string' && r.perfect.reason.length > 0, 'perfect.reason presente');
 });
 
+test('Power Plant (f): alreadyInBox pula Best Tile mesmo com parede (alreadyOptimal:false) e comba em t=0', () => {
+  const wall = new Set(['99,99,7']);
+  const map = { tile: p => (p?.z === 7 ? { walkable: !wall.has(`${p.x},${p.y},${p.z}`) } : null) };
+  const engine = createTargetEngine(config({
+    target: {
+      monsters: [{ name: 'Magneton', range: 15, minCount: 8 }], maxDistance: 15,
+      combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c', bestTileEnabled: true,
+        perfectingLureEnabled: true, perfectingLureRange: 2, perfectingLureHpPercent: 50, lureDelay: 3000 },
+    },
+    hoenn: { perfectLure: false, minWildsToEngage: 1, perfectLureTimeoutMs: 10000, bestTileMaxWaitMs: 2500 },
+  }), { mapProvider: () => map });
+  const mobs = [[99,100],[101,100],[100,99],[100,101],[101,101],[99,101],[101,99],[102,100]]
+    .map(([x, y], i) => ppCreature(i + 1, x, y));
+  const rec = createRecorder();
+  const r = engine.step(ppTel(1, mobs, 100), rec, 0);
+  assert.equal(r.action, 'combo', 'ja tem >=6 no AoE: pula bestTile e comba em t=0');
+  assert.equal(rec.events.some(e => e.name === 'order'), false, 'nao manda order quando alreadyInBox');
+});
+
+test('Power Plant (g): ownPokemon null transitorio faz fallback na posicao do player na espera do cluster', () => {
+  const engine = createTargetEngine(config({
+    target: {
+      monsters: [{ name: 'Magneton', range: 15, minCount: 8 }], maxDistance: 15,
+      combo: { enabled: true, useNativeSequence: true, nativeHotkey: 'c', bestTileEnabled: false,
+        perfectingLureEnabled: true, perfectingLureRange: 2, perfectingLureHpPercent: 50 },
+    },
+    hoenn: { perfectLure: false, minWildsToEngage: 1, perfectLureTimeoutMs: 10000 },
+  }));
+  const mobs = [[99,100],[101,100],[100,99],[100,101],[99,99],[101,101],[100,102],[102,100]]
+    .map(([x, y], i) => ppCreature(i + 1, x, y));
+  const r = engine.step({
+    tick: 1, position: { x: 100, y: 100, z: 7 }, playerName: 'Ash',
+    ownPokemon: null, healthPercent: 100, creatures: mobs,
+  }, createRecorder(), 0);
+  assert.equal(r.action, 'combo', 'usa player.pos no fallback e nao trava com inAoE=0');
+  assert.ok(r.perfect.inAoE >= 6);
+});
+
+
+test('interrupcao momentanea NAO descarta pendingStairs; o passo de escada continua pendente', () => {
+  /* Uma interrupcao de 1 tick (combate/amostra atrasada) zerava `pendingStairs`
+   * e o Walker re-despachava o passo de escada, resetando STAIRS_TIMEOUT_MS.
+   * Aqui: entra na escada, sofre `notifySkipped()` (interrupcao), e a mesma
+   * posicao deve continuar em `stairs` (hold), sem re-despachar o passo. */
+  const engine = createWalkerEngine(config({ walker: { loop: false, stepIntervalMs: 0, waypoints: [
+    { action: 'stairs', param: 'east', pos: { x: 100, y: 100, z: 7 } },
+    { action: 'walk', pos: { x: 200, y: 200, z: 7 } },
+  ] } }));
+  const recorder = createRecorder();
+  const enter = engine.step({ tick: 1, position: { x: 100, y: 100, z: 7 } }, recorder, 0);
+  assert.equal(enter.reason, 'stairs-stepping');
+  assert.ok(engine.state.pendingStairs, 'pendingStairs armado');
+  assert.equal(recorder.events.length, 1, 'um passo de escada despachado');
+
+  engine.notifySkipped();
+  const held = engine.step({ tick: 2, position: { x: 100, y: 100, z: 7 } }, recorder, 500);
+  assert.equal(held.reason, 'stairs', 'interrupcao mantem em stairs: ' + JSON.stringify(held));
+  assert.ok(engine.state.pendingStairs, 'pendingStairs sobrevive a interrupcao');
+  assert.equal(recorder.events.length, 1, 'NAO re-despacha o passo de escada');
+});
+
+test('pendingStairs obsoleto (pausa levou o corpo para longe da escada) e descartado', () => {
+  const engine = createWalkerEngine(config({ walker: { loop: false, stepIntervalMs: 0, waypoints: [
+    { action: 'stairs', param: 'east', pos: { x: 100, y: 100, z: 7 } },
+    { action: 'walk', pos: { x: 200, y: 200, z: 7 } },
+  ] } }));
+  const recorder = createRecorder();
+  engine.step({ tick: 1, position: { x: 100, y: 100, z: 7 } }, recorder, 0);
+  assert.ok(engine.state.pendingStairs);
+  /* Corpo reapparece longe (andou manualmente durante pausa). */
+  const next = engine.step({ tick: 2, position: { x: 150, y: 150, z: 7 } }, recorder, 500);
+  assert.equal(engine.state.pendingStairs, null, 'pendente descartado fora do tile da escada');
+  assert.notEqual(next.reason, 'stairs-timeout');
+});
+
+test('restartRoute reinicia uma rota finita concluida preservando a calibracao', () => {
+  const engine = createWalkerEngine(config({ walker: { loop: false, stepIntervalMs: 0,
+    waypoints: [{ action: 'walk', pos: { x: 100, y: 100, z: 7 } }] } }));
+  const recorder = createRecorder();
+  engine.step({ tick: 1, position: { x: 100, y: 100, z: 7 } }, recorder, 0);
+  assert.equal(engine.state.finished, true, 'rota finita de 1 ponto concluida');
+  const timingAntes = engine.chainDiagnostics.timing;
+  assert.equal(engine.restartRoute(), true);
+  assert.equal(engine.state.finished, false, 'restartRoute limpa finished');
+  assert.equal(engine.state.index, 0, 'cursor volta ao inicio');
+  assert.deepEqual(engine.chainDiagnostics.timing, timingAntes, 'timing preservado');
+  const again = engine.step({ tick: 2, position: { x: 95, y: 100, z: 7 } }, recorder, 100);
+  assert.notEqual(again.action, 'idle', 'volta a andar apos restart');
+});
+
+test('routeProgress preserva timing e obstaculos validos quando recria com a mesma rota', () => {
+  const engine = createWalkerEngine(config({ walker: { loop: true, stepIntervalMs: 0,
+    waypoints: [{ action: 'walk', pos: { x: 130, y: 100, z: 7 } }] } }));
+  const recorder = createRecorder();
+  engine.step({ tick: 1, position: { x: 100, y: 100, z: 7 } }, recorder, 1000);
+  const snap = engine.progressSnapshot(2000);
+  assert.ok(snap && Number.isFinite(snap.timing.cardinalStepMs), 'snapshot traz timing');
+  assert.ok(Array.isArray(snap.timingHistory.cardinalStepMs), 'snapshot traz timingHistory');
+  const clone = createWalkerEngine(config({ walker: { loop: true, stepIntervalMs: 0,
+    waypoints: [{ action: 'walk', pos: { x: 130, y: 100, z: 7 } }] } }), { routeProgress: snap });
+  assert.equal(clone.chainDiagnostics.timing.cardinalStepMs, snap.timing.cardinalStepMs,
+    'timing restaurado do progressSnapshot');
+});

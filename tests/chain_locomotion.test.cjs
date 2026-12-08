@@ -654,7 +654,7 @@ for (const interruption of ['combat', 'lure', 'capture', 'healing', 'null', 'pau
         combat: { creatures: [{ id: 2, name: 'Wild', type: 1, hp: 100, pos: pos(104) }] },
         lure: { creatures: [103, 104].map(x => ({ id: x, name: 'Wild', type: 1, hp: 100, pos: pos(x) })) },
         capture: { itemsAvailable: true, items: [{ id: 17, pos: pos(103) }] },
-        healing: { player: { id: 1, hp: 10, pos: observed } },
+        healing: { player: { id: 1, hp: 100, pos: observed }, creatures: [{ id: 3, name: 'Pet', type: 3, ownPokemon: true, hp: 10, pos: observed }] },
         null: { player: null },
         error: { error: 'leitura interrompida' },
       }[interruption];
@@ -833,6 +833,7 @@ async function walkContinuo(testContext, options) {
   };
   const stepDur = options.stepDur ?? 650;
   const diagDur = options.diagDur ?? 1100;
+  const intervalMs = options.intervalMs ?? 5000;
   const runtime = new EngineRuntime({
     now: () => now, automatic: false,
     mapProvider: () => ({ tile: options.tile ?? (() => ({ ...free, speed: 10 })) }),
@@ -840,7 +841,7 @@ async function walkContinuo(testContext, options) {
   });
   const waypoints = options.route.map(([x, y]) => ({ action: 'walk', param: '', pos: { x, y, z: 7 } }));
   await runtime.setModules('walker', true, 77, {
-    telemetry: { mode: 'chain', intervalMs: 5000 },
+    telemetry: { mode: 'chain', intervalMs },
     walker: { loop: options.loop === true, stepIntervalMs: 400, waypoints },
   });
   testContext.after(() => runtime.close());
@@ -849,12 +850,14 @@ async function walkContinuo(testContext, options) {
   let venceEm = -Infinity;     // quando a tecla sobe (hold expira)
   let proximoPassoEm = now;    // próximo SQM do cliente
   const movimentos = [];
+  let maxObstacles = 0;
 
   receive({ seq: 1, sampledAtMs: 10000, player: { id: 1, pos: { ...world }, hp: 100 },
     creaturesAvailable: true, creatures: [] });
   for (let ms = 10000; ms < 10000 + options.tail; ms += 50) {
     now = ms;
     await runtime.tick();
+    maxObstacles = Math.max(maxObstacles, runtime.state.walker?.obstacles?.length || 0);
     const ultimo = comandos.at(-1);
     if (ultimo && ultimo.t === ms - 10000) {
       // `press` solta só a tecla que não continua e afunda a nova.
@@ -869,8 +872,8 @@ async function walkContinuo(testContext, options) {
       proximoPassoEm = ms + (tecla < 4 ? stepDur : diagDur);
     }
     if (tecla === null) proximoPassoEm = ms;
-    if (ms % 5000 === 0 && ms > 10000) {
-      receive({ seq: ms / 5000 + 1, sampledAtMs: ms, player: { id: 1, pos: { ...world }, hp: 100 },
+    if ((ms - 10000) % intervalMs === 0 && ms > 10000) {
+      receive({ seq: (ms - 10000) / intervalMs + 1, sampledAtMs: ms, player: { id: 1, pos: { ...world }, hp: 100 },
         creaturesAvailable: true, creatures: [] });
     }
     if (runtime.automation.walker.state.finished) break;
@@ -881,7 +884,79 @@ async function walkContinuo(testContext, options) {
     const gap = comandos[i + 1].t - (comandos[i].t + comandos[i].holdMs);
     if (gap > 0) { buracos += gap; maiorBuraco = Math.max(maiorBuraco, gap); }
   }
-  return { comandos, movimentos, world, runtime, buracos, maiorBuraco };
+  return { comandos, movimentos, world, runtime, buracos, maiorBuraco, maxObstacles };
+}
+
+for (const intervalMs of [50, 250, 500]) {
+  for (const [name, route, stepDur] of [
+    ['reta', [[100, 100], [112, 100]], 326],
+    ['curva', [[100, 100], [106, 100], [106, 106]], 400],
+    ['diagonal', [[100, 100], [108, 108]], 400],
+  ]) {
+    test(`janelas de ${intervalMs} ms: ${name} contínua`, async t => {
+      const result = await walkContinuo(t, { intervalMs, route, stepDur, diagDur: 650, tail: 20000 });
+      assert.ok(result.runtime.automation.walker.state.finished, JSON.stringify({ world: result.world, comandos: result.comandos }));
+      assert.equal(result.maiorBuraco, 0);
+      assert.ok(result.comandos.every(c => c.holdMs > 0));
+      assert.equal(result.maxObstacles, 0);
+    });
+  }
+}
+
+for (const intervalMs of [50, 250]) {
+  test(`janelas de ${intervalMs} ms: detecta obstáculo não mapeado e contorna em múltiplos ticks curtos`, async t => {
+    let now = 10000;
+    let receive;
+    const comandos = [];
+    const provider = { start(fn) { receive = fn; }, stop() {} };
+    const sink = {
+      stepAsync(direction, _guard, holdMs, holdUntil) {
+        comandos.push({ t: now - 10000, direction, holdMs: holdMs || 0, holdUntil });
+        return { accepted: true };
+      },
+      releaseWalk() { return true; },
+    };
+    const runtime = new EngineRuntime({
+      now: () => now, automatic: false,
+      mapProvider: () => ({ tile: () => ({ ...free, speed: 10 }) }),
+      openAdapter: params => openChainAdapter({ ...params, provider, sink, now: () => now }),
+    });
+    await runtime.setModules('walker', true, 77, {
+      telemetry: { mode: 'chain', intervalMs },
+      walker: { loop: false, stepIntervalMs: 400, waypoints: [pos(100, 100), pos(106, 100)].map(p => ({ action: 'walk', param: '', pos: p })) },
+    });
+    t.after(() => runtime.close());
+    let world = pos(100, 100);
+    let tecla = null;
+    let venceEm = -Infinity;
+    let proximoPassoEm = now;
+    let maxObstacles = 0;
+    receive({ seq: 1, sampledAtMs: 10000, player: { id: 1, pos: { ...world }, hp: 100 }, creaturesAvailable: true, creatures: [] });
+    for (let ms = 10000; ms < 25000; ms += 50) {
+      now = ms;
+      await runtime.tick();
+      maxObstacles = Math.max(maxObstacles, runtime.state.walker?.obstacles?.length || 0);
+      const ultimo = comandos.at(-1);
+      if (ultimo && ultimo.t === ms - 10000) {
+        if (ultimo.holdMs > 0) { tecla = ultimo.direction; venceEm = ms + ultimo.holdMs; }
+        else { tecla = null; venceEm = -Infinity; }
+      }
+      if (tecla !== null && ms >= venceEm) tecla = null;
+      if (tecla !== null && ms >= proximoPassoEm) {
+        const [dx, dy] = deltas[tecla];
+        const next = pos(world.x + dx, world.y + dy);
+        if (!(next.x === 102 && next.y === 100)) world = next;
+        proximoPassoEm = ms + (tecla < 4 ? 326 : 650);
+      }
+      if (tecla === null) proximoPassoEm = ms;
+      if ((ms - 10000) % intervalMs === 0 && ms > 10000) {
+        receive({ seq: (ms - 10000) / intervalMs + 1, sampledAtMs: ms, player: { id: 1, pos: { ...world }, hp: 100 }, creaturesAvailable: true, creatures: [] });
+      }
+      if (runtime.automation.walker.state.finished) break;
+    }
+    assert.ok(maxObstacles >= 1, `esperava detectar obstáculo em (102,100) em janelas de ${intervalMs} ms`);
+    assert.ok(runtime.automation.walker.state.finished, JSON.stringify({ world, maxObstacles }));
+  });
 }
 
 test('caminhada contínua: nenhum buraco entre comandos enquanto a rota segue', async t => {
@@ -2226,7 +2301,7 @@ test('desvio tentativo em gargalo de 1 tile faz fallback sem map-unconfirmed e s
     'apos fallback em gargalo, projecao deve cruzar (116,100): ' + JSON.stringify(s.runtime.state.walker.projectedPosition));
 });
 
-test('EngineRuntime togglePause limpa pendingStairs ao re-selecionar em outro ponto com startNearestWaypoint', async t => {
+test('EngineRuntime retoma a escada pendente mesmo perto de outro waypoint', async t => {
   const waypoints = [
     { action: 'stairs', param: 'east', pos: pos(100, 100) },
     { action: 'walk', param: '', pos: pos(200, 200) },
@@ -2247,10 +2322,44 @@ test('EngineRuntime togglePause limpa pendingStairs ao re-selecionar em outro po
   const retomada = await s.at(20000);
   assert.equal(retomada.walk.action, 'move', 'nao deve travar em stairs-timeout ao retomar longe da escada: ' + JSON.stringify(retomada.walk));
   assert.notEqual(retomada.walk.reason, 'stairs-timeout');
+  assert.equal(s.runtime.state.walker.confirmedIndex, 0);
+});
+
+test('cruzamento mantém o waypoint em curso ao alterar a configuração de outro módulo', async t => {
+  const cfg = { telemetry: { mode: 'chain', intervalMs: 5000 }, walker: {
+    loop: true, startNearestWaypoint: true, waypoints: [point(100), point(130), point(101), point(150)],
+  } };
+  const s = await setup(t, { config: cfg });
+  s.publish(1, 10000, pos(100));
+  await s.drive(10000, 10500);
+  assert.equal(s.runtime.state.walker.confirmedIndex, 1);
+  await s.runtime.setModules('walker', true, 77, { ...cfg, alerts: { enabled: false } });
+  s.publish(2, 15000, pos(101));
+  await s.at(15000);
   assert.equal(s.runtime.state.walker.confirmedIndex, 1);
 });
 
-test('EngineRuntime togglePause e setModules re-selecionam waypoint apenas com startNearestWaypoint ligado', async t => {
+test('alterar config de outro módulo preserva a calibração do Walker (timing)', async t => {
+  /* Editar Target/Alerts nao pode zerar o `timing` aprendido do Walker. Calibra
+   * o cardinal com varias janelas e entao reaplica a config com uma mudanca
+   * irrelevante: o timing precisa sobreviver. */
+  const base = { telemetry: { mode: 'chain', intervalMs: 5000 }, walker: {
+    loop: true, startNearestWaypoint: true, stepIntervalMs: 400, chainMinStepMs: 280,
+    continuousInput: true, waypoints: [point(500)] } };
+  const s = await setup(t, { config: base });
+  for (let seq = 1; seq <= 20; seq++) {
+    const now = 10000 + (seq - 1) * 5000;
+    s.publish(seq, now, pos(100 + s.steps.length));
+    await s.drive(now, now + 5000);
+  }
+  const timingAntes = s.runtime.state.walker.timing.cardinalStepMs;
+  const histAntes = s.runtime.state.walker.trace.length;
+  assert.equal(timingAntes, 280, 'calibrou o cardinal para o piso de 280');
+  await s.runtime.setModules('walker', true, 77, { ...base, alerts: { enabled: false } });
+  assert.equal(s.runtime.state.walker.timing.cardinalStepMs, timingAntes,
+    'editar outro modulo nao zera a calibracao do Walker');
+});
+test('EngineRuntime mantém o cursor na pausa e escolhe o mais próximo em um novo início', async t => {
   for (const enabled of [true, false]) {
     const waypoints = [point(100), point(120), point(140)];
     const s = await setup(t, {
@@ -2262,18 +2371,13 @@ test('EngineRuntime togglePause e setModules re-selecionam waypoint apenas com s
     });
     s.publish(1, 10000, pos(100));
     await s.drive(10000, 10500);
+    const cursor = s.runtime.state.walker.confirmedIndex;
     await s.runtime.togglePause();
     assert.equal(s.runtime.state.paused, true);
     await s.runtime.togglePause();
     s.publish(2, 15000, pos(139));
     await s.at(15000);
-    if (enabled) {
-      assert.equal(s.runtime.state.walker.confirmedIndex, 2,
-        'togglePause com startNearestWaypoint deve re-selecionar wp[2] mais proximo');
-    } else {
-      assert.ok(s.runtime.state.walker.confirmedIndex < 2,
-        'togglePause com startNearestWaypoint desligado preserva o cursor antigo');
-    }
+    assert.equal(s.runtime.state.walker.confirmedIndex, cursor);
   }
 
   const cfg = { walker: { loop: false, startNearestWaypoint: true, stepIntervalMs: 400, continuousInput: true,
@@ -2292,6 +2396,32 @@ test('EngineRuntime togglePause e setModules re-selecionam waypoint apenas com s
     'reativar modulo walker via setModules com startNearestWaypoint re-seleciona wp[2]');
 });
 
+test('reativar o walker com a mesma config reinicia uma rota finita ja concluida', async t => {
+  /* `loop:false`, `startNearestWaypoint:false`: ao concluir, `finished:true`.
+   * Desligar e religar o modulo com a MESMA config precisa reiniciar o cursor
+   * (senao fica travado em finished). Preserva timing e obstaculos. */
+  const cfg = { telemetry: { mode: 'chain', intervalMs: 5000 }, walker: {
+    loop: false, startNearestWaypoint: false, stepIntervalMs: 400, continuousInput: true, waypoints: [point(103)] } };
+  const s = await setup(t, { config: cfg, sink: {
+    stepAsync(dir) { return { accepted: true, heldDirection: dir }; },
+    releaseWalk() { return true; },
+  } });
+  s.publish(1, 10000, pos(100));
+  for (let now = 10000; now < 13000; now += 50) await s.at(now);
+  s.publish(2, 15000, pos(103));
+  await s.at(15000);
+  assert.equal(s.runtime.automation.walker.state.finished, true, 'rota finita concluida');
+  /* Reusa a config EXATA do runtime: assinatura identica => `changed:false`,
+   * entao a unica coisa que pode reiniciar o cursor e' `restartRoute()`. */
+  const same = s.runtime.config;
+  await s.runtime.setModules('walker', false, 77, same);
+  await s.runtime.setModules('walker', true, 77, same);
+  assert.equal(s.runtime.automation.walker.state.finished, false, 'restartRoute limpa finished ao reativar');
+  assert.equal(s.runtime.automation.walker.state.index, 0, 'cursor volta ao inicio');
+  s.publish(3, 20000, pos(100));
+  const retoma = await s.at(20000);
+  assert.equal(retoma.walk.action, 'move', 'volta a andar apos reativacao: ' + JSON.stringify(retoma.walk));
+});
 test('EngineRuntime: phases, pokemonFollow e change refletem o estado de combate/acompanhamento', async t => {
   const emits = [];
   const s = await setup(t, {

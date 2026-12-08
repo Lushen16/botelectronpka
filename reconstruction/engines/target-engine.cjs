@@ -188,13 +188,7 @@ function matchingRules(monsters, fallbackRange) {
   }).filter(Boolean);
 }
 
-function checkMinCountMet(pool, rules, minWilds = 0) {
-  if (!pool.length) return false;
-  if (!Array.isArray(rules) || !rules.length) return true;
-
-  const hasExplicitMinCount = rules.some(r => Number.isInteger(r?.minCount) && r.minCount > 1);
-  if (!hasExplicitMinCount) return minWilds <= 0;
-
+function satisfiedQuota(pool, rules) {
   const countByRule = new Map();
   for (const creature of pool) {
     const rule = findMatchingRule(creature.name, rules);
@@ -206,10 +200,10 @@ function checkMinCountMet(pool, rules, minWilds = 0) {
 
   for (const [rule, count] of countByRule.entries()) {
     const required = Number.isInteger(rule.minCount) && rule.minCount > 0 ? rule.minCount : 1;
-    if (count >= required) return true;
+    if (count >= required) return required;
   }
 
-  return false;
+  return null;
 }
 
 function tileWalkable(map, pos) {
@@ -543,13 +537,19 @@ function createTargetEngine(config, options = {}) {
     medicineAt: new Cooldown(), medicinePrepared: false, finishing: null,
     pokeStopTries: 0, pokeStopAt: new Cooldown(), comboPokemonName: null, lastSkillCommand: null, rotationKeys: new Set(),
     bestTileSince: null, bestTileDone: false, bestTileTries: 0, bestTileAt: new Cooldown(),
-    bestTileTarget: null, bestTileOrderedSeq: null, perfectLureSince: null, survivorRepeat: false,
+    bestTileStationarySeq: null, bestTileOrigin: null, bestTileTarget: null, bestTileOrderedSeq: null, bestTileTimedOutSeq: null, perfectLureSince: null, survivorRepeat: false,
     healAt: new Cooldown(), lureAt: new Cooldown(), blocked: new Set(),
     /* Fim da janela de resolucao de skill de dois tempos (Dig). 0 = nenhuma. */
     skillLockUntil: 0,
   };
   let tickNow = 0;
   let engine = new TargetEngine({}, { now: () => tickNow });
+
+  function perfectHpEmergency(telemetry) {
+    const hp = telemetry.ownPokemon?.healthPercent;
+    return comboEnabled && perfectingLureEnabled && safetyHp > 0
+      && Number.isFinite(hp) && hp > 0 && hp <= safetyHp;
+  }
 
   function engineConfig() {
     const gcd = target.globalCooldownMs;
@@ -603,13 +603,10 @@ function createTargetEngine(config, options = {}) {
       state.finishing = new Set(remaining.map(creature => creature.id));
       return true;
     }
+    const completed = state.comboCompletedAt !== null;
     restartCombo({ preserveBestTile: combo.targetCreaturesEnabled !== false && state.bestTileDone === true });
-    /* Perfect lure com SOBREVIVENTE dentro da box: repete o combo para ele sem
-     * exigir o Min Count inteiro de novo (o Perfect ja' fechou uma vez). So'
-     * vale com `perfectLure` (o Perfect real); `perfectingLureEnabled` sem
-     * `perfectLure` NAO arma — preserva o fluxo pos-revive. Definido APOS o
-     * restart (que nao zera o flag, mas padroniza o ciclo). */
-    if (perfectLure) {
+    const clusterEnabled = combo.clusterLureEnabled !== false && hoenn.clusterLureEnabled !== false;
+    if (perfectLure || (perfectingLureEnabled && clusterEnabled && completed)) {
       const center = telemetry?.ownPokemon?.pos || telemetry?.position;
       const range = Number.isInteger(combo.perfectingLureRange) && combo.perfectingLureRange >= 1
         ? combo.perfectingLureRange : 1;
@@ -665,11 +662,13 @@ function createTargetEngine(config, options = {}) {
       state.bestTileAt.reset();
       state.bestTileTarget = null;
       state.bestTileOrderedSeq = null;
+      state.bestTileTimedOutSeq = null;
     }
     state.perfectLureSince = null;
   }
 
   function clearTarget() {
+    state.survivorRepeat = false;
     engine.clearTarget();
     state.targetId = null;
     state.attackDispatched = false;
@@ -863,21 +862,23 @@ function createTargetEngine(config, options = {}) {
       return { action: 'idle', emitted: [], reason: 'no-creature' };
     }
 
+    if (!perfectLure && state.survivorRepeat && !pool.some(c => c.pos && telemetry.ownPokemon?.pos
+        && chebyshev(c.pos, telemetry.ownPokemon.pos) <= (combo.perfectingLureRange || 1))) state.survivorRepeat = false;
+
     const emergencyHpGate = Number(target.lowHpComboPercent ?? combo.lowHpComboPercent);
     const isHpEmergency = Number.isInteger(emergencyHpGate) && emergencyHpGate > 0 && Number.isFinite(telemetry.healthPercent) && telemetry.healthPercent <= emergencyHpGate;
-    const petHp = telemetry.ownPokemon?.healthPercent;
-    const isPerfectHpEmergency = comboEnabled && perfectingLureEnabled && safetyHp > 0
-      && Number.isFinite(petHp) && petHp > 0 && petHp <= safetyHp;
+    const isPerfectHpEmergency = perfectHpEmergency(telemetry);
     const shinyFound = pool.some(isShiny);
     const isShinyPriority = target.shinyPriorityEnabled === true && shinyFound;
-    const minCountSatisfied = checkMinCountMet(pool, rules, minWilds);
     const hasExplicitMinCount = rules.some(r => Number.isInteger(r?.minCount) && r.minCount > 1);
+    const metQuota = hasExplicitMinCount ? satisfiedQuota(pool, rules) : null;
+    const minCountSatisfied = pool.length > 0 && (hasExplicitMinCount ? metQuota !== null : !rules.length || minWilds <= 0);
     const lureReady = (perfectLure || !hasExplicitMinCount) && minWilds > 0 && detected >= minWilds;
     const inCombat = forceClear || context.inCombat === true;
     /* `minCount` EFETIVO a partir da regra aplicavel (target.monsters[]), com
      * combo.minCount/hoenn.minWildsToEngage apenas como fallback. */
     const effectiveMinCount = hasExplicitMinCount
-      ? Math.max(...rules.filter(r => Number.isInteger(r?.minCount) && r.minCount > 1).map(r => r.minCount))
+      ? metQuota ?? pool.reduce((largest, c) => Math.max(largest, findMatchingRule(c.name, rules)?.minCount ?? 1), 1)
       : (minWilds > 0 ? minWilds : 1);
     const priorityIdsGate = highestPriorityIds(pool, rules);
     const realPriorityPresent = priorityIdsGate.size > 0;
@@ -890,7 +891,7 @@ function createTargetEngine(config, options = {}) {
      * emergencia e sem prioridade real, o Target segue em `luring`. */
     const clusterOn = comboEnabled && perfectingLureEnabled && !forceClear
       && (combo.clusterLureEnabled !== false && hoenn.clusterLureEnabled !== false);
-    const clusterGateOpen = pool.length >= effectiveMinCount
+    const clusterGateOpen = (hasExplicitMinCount ? minCountSatisfied : pool.length >= effectiveMinCount)
       || isPerfectHpEmergency || isHpEmergency || realPriorityPresent
       /* Sobrevivente de um Perfect ja' fechado: repete o combo sem exigir a cota
        * inteira de novo (contrato do finishCombo/survivorRepeat). */
@@ -962,7 +963,8 @@ function createTargetEngine(config, options = {}) {
       state.attackDispatched = false;
     }
 
-    if (context.externalHealing !== true) {
+    const emergencyComboStart = isPerfectHpEmergency && state.comboIndex === 0;
+    if (context.externalHealing !== true && !emergencyComboStart) {
       const healing = healingAction(telemetry, now);
       if (healing) {
         send(healing.name, healing.parameter);
@@ -973,12 +975,13 @@ function createTargetEngine(config, options = {}) {
 
     const lowHpOnly = comboEnabled && Number.isInteger(emergencyHpGate) && emergencyHpGate > 0
       && !isHpEmergency && !isPerfectHpEmergency;
-    const emergencyComboStart = isPerfectHpEmergency && state.comboIndex === 0;
 
     /* PULO IMEDIATO QUANDO JA' ESTA' NA BOX: se a cobertura REAL no summon
      * observado ja' satisfaz a regra do Cluster/Perfect, nao ha' por que rodar
      * Best Tile nem esperar `lureDelay` de convergencia — marca resolvido e cai
      * direto para pokestop -> combo. O centroide serve so' para ancorar. */
+    const encounterMin = hasExplicitMinCount
+      ? metQuota ?? findMatchingRule(creature.name, rules)?.minCount ?? 1 : Math.max(1, minWilds);
     const summonNow = telemetry?.ownPokemon?.pos || null;
     const aoeRadiusNow = Number.isInteger(combo.perfectingLureRange) && combo.perfectingLureRange >= 1
       ? combo.perfectingLureRange : 2;
@@ -988,17 +991,17 @@ function createTargetEngine(config, options = {}) {
      * summon observado (`center`), entao o pulo de `lureDelay`/convergencia e'
      * um atalho do Cluster. Mantem o fluxo legado intacto. */
     if (clusterOnNow && perfectingLureEnabled && state.comboIndex === 0 && summonNow && !context.boxMode) {
-      const baseMinNow = hasExplicitMinCount
-        ? Math.max(...rules.filter(r => Number.isInteger(r?.minCount) && r.minCount > 1).map(r => r.minCount))
-        : (minWilds > 0 ? minWilds : 1);
       const realCount = aoeCountAt(summonNow, pool, aoeRadiusNow);
-      const needInBox = clusterTargetFor(baseMinNow);
-      alreadyInBox = realCount >= needInBox && needInBox > 0;
+      const needInBox = clusterTargetFor(encounterMin);
+      /* So' pula Best Tile se o terreno ja' estiver livre OU se houver >= 2
+       * alvos (cota multi-mob real); com minCount <= 1 o Best Tile ainda busca
+       * 8/8 livre primeiro antes de entrar em `waiting-perfect-lure`. */
+      alreadyInBox = needInBox >= 2 && realCount >= needInBox;
     }
 
     if (comboEnabled && !lowHpOnly && bestTileEnabled && !state.bestTileDone && state.comboIndex === 0
         && !context.hotkeysBlocked) {
-      if (isPerfectHpEmergency) {
+      if (isPerfectHpEmergency || alreadyInBox) {
         state.bestTileDone = true;
       } else {
         const bestTileRange = Number.isInteger(hoenn.bestTileRange) && hoenn.bestTileRange >= 1
@@ -1019,14 +1022,24 @@ function createTargetEngine(config, options = {}) {
             const evaluation = findBestTile(map, ownPos, position, pool, bestTileRange,
               { previous: state.bestTileTarget, occupants: telemetry.creatures });
             if (!evaluation || evaluation.alreadyOptimal
+                || (evaluation.currentFree > 3 && evaluation.free < evaluation.currentFree + 2)
                 || (state.bestTileTarget && ownPos.x === state.bestTileTarget.x
                   && ownPos.y === state.bestTileTarget.y && ownPos.z === state.bestTileTarget.z)) {
               state.bestTileDone = true;
             } else {
               if (state.bestTileSince === null) state.bestTileSince = now;
               const waited = now - state.bestTileSince;
-              if (waited >= bestTileMaxWait) {
+              const stationary = state.bestTileTarget && state.bestTileOrigin
+                && telemetry.tick > state.bestTileOrderedSeq && chebyshev(ownPos, state.bestTileOrigin) === 0;
+              const stillStationary = stationary && state.bestTileStationarySeq !== null
+                && telemetry.tick > state.bestTileStationarySeq;
+              if (stationary) state.bestTileStationarySeq ??= telemetry.tick;
+              else state.bestTileStationarySeq = null;
+              if (waited >= bestTileMaxWait || (waited >= 900 && stillStationary)) {
                 state.bestTileDone = true;
+                if (state.bestTileTarget && state.bestTileOrderedSeq === (telemetry.tick ?? null)) {
+                  state.bestTileTimedOutSeq = telemetry.tick ?? null;
+                }
                 if (context.frameCommands !== true) {
                   return { action: 'combat', emitted, targetId: creature.id,
                     reason: 'best-tile-timeout', waited, bestTile: evaluation.pos, freeSlots: evaluation.free };
@@ -1038,8 +1051,11 @@ function createTargetEngine(config, options = {}) {
                     && (state.bestTileTarget?.z !== evaluation.pos.z || chebyshev(state.bestTileTarget, evaluation.pos) !== 0)
                     && state.bestTileOrderedSeq !== (telemetry.tick ?? null)
                     && state.bestTileAt.ready(now, bestTileRetry)) {
+                  state.bestTileStationarySeq = null;
+                  state.bestTileOrigin = { ...ownPos };
                   state.bestTileTarget = evaluation.pos;
                   state.bestTileOrderedSeq = telemetry.tick ?? null;
+                  state.bestTileTimedOutSeq = null;
                   state.bestTileTries += 1;
                   state.bestTileAt.use(now);
                   send('order', evaluation.pos);
@@ -1107,9 +1123,7 @@ function createTargetEngine(config, options = {}) {
       const isTimeout = context.boxMode !== true && context.allowPerfectLureTimeout !== false
         && (now - state.perfectLureSince >= timeoutMs);
 
-      const explicitRuleMin = hasExplicitMinCount
-        ? Math.max(...rules.filter(r => Number.isInteger(r?.minCount) && r.minCount > 1).map(r => r.minCount))
-        : 0;
+      const explicitRuleMin = hasExplicitMinCount ? encounterMin : 0;
       const targetCount = explicitRuleMin > 1
         ? Math.min(effectivePool.length, explicitRuleMin, maxCapacity)
         : Math.min(effectivePool.length, maxCapacity);
@@ -1136,18 +1150,31 @@ function createTargetEngine(config, options = {}) {
         const priorityIds = highestPriorityIds(effectivePool, rules);
         const cluster = selectCluster(effectivePool, aoeRadius, { priorityIds });
         if (cluster) {
-          const baseMin = explicitRuleMin > 1 ? explicitRuleMin : (minWilds > 0 ? minWilds : 1);
+          const baseMin = encounterMin;
           const clusterTarget = clusterTargetFor(baseMin);
-          /* CONTAGEM REAL no summon OBSERVADO (nao no centroide). O centroide
-           * serve so' para planejar/ancorar; liberar pelo centroide permitia
-           * combar com mobs a 5-6 SQM do summon (bug inverso). */
-          const observedSummon = telemetry?.ownPokemon?.pos || null;
-          const inAoE = aoeCountAt(observedSummon, effectivePool, aoeRadius);
+          /* CONTAGEM REAL no summon OBSERVADO (fallback na posicao do treinador
+           * quando `ownPokemon` vem nulo na transicao pos-revive). Quando o
+           * Best Tile ordenou movimento NESTE mesmo `seq` e venceu o prazo de
+           * 2500 ms (modo chain a cada 5 s), considera também `bestTileTarget`
+           * e o tempo ja' decorrido desde `bestTileSince` para evitar espera
+           * dupla de 5,1 s antes do combo. */
+          const observedSummon = telemetry?.ownPokemon?.pos || telemetry?.position || null;
+          const postBestTileProjected = Boolean(state.bestTileTarget)
+            && state.bestTileTimedOutSeq !== null
+            && state.bestTileTimedOutSeq === (telemetry.tick ?? null);
+          const rawInAoE = aoeCountAt(observedSummon, effectivePool, aoeRadius);
+          const targetInAoE = postBestTileProjected ? aoeCountAt(state.bestTileTarget, effectivePool, aoeRadius) : 0;
+          const inAoE = Math.max(rawInAoE, targetInAoE);
           const priorityInAoE = priorityIds
-            ? effectivePool.filter(m => priorityIds.has(m.id)
-              && observedSummon && chebyshev(observedSummon, m.pos) <= aoeRadius).length : 0;
+            ? effectivePool.filter(m => priorityIds.has(m.id) && (
+              (observedSummon && chebyshev(observedSummon, m.pos) <= aoeRadius)
+              || (postBestTileProjected && chebyshev(state.bestTileTarget, m.pos) <= aoeRadius)
+            )).length : 0;
           const convWaitMs = clusterConvergenceWaitMs(cluster.maxDist, aoeRadius);
-          const waited = now - state.perfectLureSince;
+          const waitStart = postBestTileProjected && state.bestTileSince !== null
+            ? Math.min(state.perfectLureSince, state.bestTileSince)
+            : state.perfectLureSince;
+          const waited = now - waitStart;
           const partialOk = Math.max(2, Math.floor(clusterTarget * 0.6));
           const priorityOk = priorityInAoE >= 1;
           const converged = inAoE >= clusterTarget;
@@ -1166,7 +1193,7 @@ function createTargetEngine(config, options = {}) {
             convergenceWaitMs: convWaitMs, convWaitElapsed: waitElapsed,
             hpEmergency: isPerfectHpEmergency, priorityInAoE,
             reason: release
-              ? (isPerfectHpEmergency ? 'hp-emergency' : isTimeout ? 'timeout'
+              ? (isPerfectHpEmergency ? 'hp-emergency' : survivorRelease ? 'survivors' : isTimeout ? 'timeout'
                 : alreadyInBox ? 'in-box' : converged ? 'converged' : 'partial-wait-elapsed')
               : 'cluster-wait',
           };
@@ -1414,6 +1441,7 @@ function createTargetEngine(config, options = {}) {
 
   return {
     step,
+    pendingPerfectEmergency: telemetry => state.comboIndex === 0 && perfectHpEmergency(telemetry),
     healingAction,
     finishCombo,
     recordHealing(timestamp) { state.healAt.use(timestamp); },
@@ -1451,7 +1479,7 @@ function createTargetEngine(config, options = {}) {
       engine = new TargetEngine({}, { now: () => tickNow });
       clearTarget();
       Object.assign(state, { targetId: null, attackDispatched: false, comboIndex: 0, comboAt: new Cooldown(),
-        bestTileTarget: null, bestTileOrderedSeq: null, perfectLureSince: null, survivorRepeat: false,
+        bestTileStationarySeq: null, bestTileOrigin: null, bestTileTarget: null, bestTileOrderedSeq: null, bestTileTimedOutSeq: null, perfectLureSince: null, survivorRepeat: false,
         healAt: new Cooldown(), lureAt: new Cooldown(), attackAt: new Cooldown(), medicineAt: new Cooldown(),
         finishing: null, blocked: new Set(), skillLockUntil: 0 });
     },

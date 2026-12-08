@@ -300,9 +300,65 @@ test('(c) NAO auto-restaura com pausa manual, player-down ou emergency-revive-ex
 });
 
 /* ============================================================================
- * (d) Transicoes de ciclo de vida gravam motivo explicito mesmo com modulos
- * vazios.
+ * (e) Resiliencia do leitor em funcao do intervalo: janela ABSOLUTA de 15 s de
+ * nulls e 10 s de titulo perdido, com aborto imediato quando o processo do jogo
+ * realmente encerrou (sem esperar o streak inteiro).
  * ========================================================================== */
+const { spawnSync } = require('node:child_process');
+const fsNode = require('node:fs');
+const pathNode = require('node:path');
+
+function pyStreak() {
+  const script = [
+    'import sys',
+    "sys.path.insert(0, 'tools')",
+    'from pka_tools_wrapper import streak_limits',
+    'print(streak_limits(5000), streak_limits(250), streak_limits(100), streak_limits(50))',
+  ].join('\n');
+  const run = spawnSync(process.env.PKA_PYTHON || 'python', ['-B', '-c', script], {
+    cwd: pathNode.resolve(__dirname, '..'), encoding: 'utf8', timeout: 15000,
+  });
+  assert.equal(run.status, 0, run.stderr || run.stdout);
+  return run.stdout.trim();
+}
+
+test('(e) streak_limits preserva 15 s de nulls e 10 s de titulo em 5000/250/100/50 ms', () => {
+  const out = pyStreak();
+  assert.match(out, /\(3, 2\) \(60, 40\) \(150, 100\) \(300, 200\)/u, out);
+});
+
+test('(e) pka_tools_wrapper usa streak_limits e aborta por processo encerrado', () => {
+  const src = fsNode.readFileSync(pathNode.join(__dirname, '../tools/pka_tools_wrapper.py'), 'utf8');
+  assert.match(src, /def streak_limits\(interval_ms\)/, 'funcao pura presente');
+  assert.match(src, /null_streak_limit, title_lost_limit = streak_limits\(interval_ms\)/,
+    'loop usa os limites calculados');
+  assert.match(src, /process-exited/, 'aborto por processo encerrado presente');
+  assert.match(src, /GetExitCodeProcess/, 'checa o codigo de saida do jogo');
+  assert.match(src, /STILL_ACTIVE = 259/, 'constante 259 definida');
+  assert.match(src, /f'\{null_streak_limit\} amostras null seguidas; abortando'/,
+    'mensagem de null streak usa o limite dinamico');
+  assert.match(src, /f'titulo sem - <Char> em \{title_lost_limit\} leituras; abortando'/,
+    'mensagem de titulo usa o limite dinamico');
+});
+
+test('(e) provider empacotado respeita 50..249 ms e default 50', () => {
+  const { createLiveProvider, MIN_INTERVAL_MS, PROD_MIN_INTERVAL_MS } =
+    require('../reconstruction/telemetry/chain-provider.cjs');
+  assert.equal(MIN_INTERVAL_MS, 50);
+  assert.equal(PROD_MIN_INTERVAL_MS, 50);
+  const def = createLiveProvider({ pid: 5 });
+  assert.equal(def.intervalMs, 50, 'sem intervalo explicito -> 50 (--no-scan obrigatorio)');
+  const low = createLiveProvider({ pid: 5, intervalMs: 50 });
+  assert.equal(low.intervalMs, 50, 'empacotado aceita 50 ms');
+  const mid = createLiveProvider({ pid: 5, intervalMs: 180 });
+  assert.equal(mid.intervalMs, 180, 'empacotado aceita 180 ms');
+  const floor = createLiveProvider({ pid: 5, intervalMs: 20 });
+  assert.equal(floor.intervalMs, 50, 'nunca abaixo do piso de 50 ms');
+  const viaCreate = require('../reconstruction/telemetry/chain-provider.cjs')
+    .createChainProvider({ mode: 'live', pid: 5, intervalMs: 50 });
+  assert.equal(viaCreate.intervalMs, 50, 'createChainProvider repassa 50 ms');
+});
+
 test('(d) stop/fault/reader-exit/stale/reconnect gravam motivo mesmo com modulos vazios', () => {
   const logs = [];
   const clock = makeClock(0);

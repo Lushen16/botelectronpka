@@ -45,6 +45,12 @@ const OTML = [
   '      POKEBAR_3:',
   '        primaryKey: MouseX2',
   '      POKEBAR_CYCLE: MouseMid',
+  '    pokemonProfile:',
+  '      DEFENSIVE_MODE:',
+  '        keys:',
+  '          chatDisabled:',
+  '            primaryKey:',
+  '              key: MouseX1',
   '    actionProfile:',
   '      ACTION_BAR_AUTOCOMBO: c',
   '      ACTION_BAR_ORDER: r',
@@ -80,6 +86,7 @@ test('client-hotkeys: parsing do config.otml (pokebar, filtro de mouse, revive i
   const r = clientHotkeys.parseOtmlPokebarHotkeys(OTML, 1);
   assert.equal(r.available, true);
   assert.deepEqual(r.pokebar, { 1: '1', 2: '2' }, 'POKEBAR_3 = MouseX2 filtrado');
+  assert.equal(r.defensiveMode, 'mousex1');
   assert.equal(r.pokebarCycle, null, 'MouseMid (cycle) nao e tecla de teclado');
   assert.equal(r.autoCombo, 'c');
   assert.equal(r.order, 'r');

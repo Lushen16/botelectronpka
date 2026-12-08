@@ -19,7 +19,7 @@ function gateReason(snapshot) {
   if (session.stale) return 'stale';
   if (session.error) return 'error';
   if (session.authExpired) return 'auth-expired';
-  const chainIntervalMs = Math.max(2000, Number(session.telemetry?.intervalMs || 5000));
+  const chainIntervalMs = Math.max(50, Number(session.telemetry?.intervalMs || 50));
   const maxAgeMs = session.telemetry?.source === 'chain'
     ? chainIntervalMs + Math.min(1500, Math.max(500, Math.round(chainIntervalMs * 0.2)))
     : 1000;
@@ -82,7 +82,8 @@ function createAutomation(config, options = {}) {
     hoenn: { ...config.hoenn, perfectLure: false, minWildsToEngage: 0 },
   } : config;
   const clock = typeof options.now === 'function' ? options.now : () => Date.now();
-  const walker = createWalkerEngine(config, { stepPlanner: options.stepPlanner, random: options.random });
+  const walker = createWalkerEngine(config, { stepPlanner: options.stepPlanner, random: options.random,
+    routeProgress: options.routeProgress });
   const target = createTargetEngine(engineSettings);
   const healer = createHealerEngine(hunt ? { ...config,
     hoenn: { ...config.hoenn, potionHpPercent: Number(config.hoenn?.potionHpPercent) > 0 ? resumeAbove : 0 },

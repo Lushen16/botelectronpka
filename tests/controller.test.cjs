@@ -128,6 +128,90 @@ test('import/export and clipboard use injected ports, cancellation changes nothi
   assert.deepEqual(await controller.invoke('pka:export', { value: 1 }, 1), { value: 1 });
   assert.equal(await controller.invoke('pka:copyText', 'text'), 'text');
 });
+function pauseFixture({ modules = [], sessions = [] } = {}) {
+  const calls = [];
+  const state = { modules: [...modules], paused: modules.length === 0, pid: 42 };
+  const runtime = {
+    calls,
+    get sessions() { return sessions; },
+    get state() {
+      return { modules: [...state.modules], paused: state.paused, pid: state.pid, phase: 'Pausado', phases: {} };
+    },
+    async togglePause() {
+      calls.push(['togglePause']);
+      state.paused = !state.paused;
+      return this.state;
+    },
+    cancelReaderRestore() { calls.push(['cancelReaderRestore']); },
+    async setModules(module, enabled, pid, config) {
+      calls.push(['setModules', module, enabled, pid, config]);
+      if (module === 'hunt' && enabled) {
+        state.modules = ['target', 'walker'];
+        state.paused = false;
+      }
+      return this.state;
+    },
+  };
+  const profile = { config: { walker: {}, target: {} } };
+  const store = {
+    snapshot: () => structuredClone({ activeProfile: 'Default', profiles: [{ name: 'Default', config: profile.config }] }),
+    async save() {},
+    async select() {},
+    async remove() {},
+  };
+  return { controller: new Controller(store, { runtime }), runtime, calls, state };
+}
+
+test('pause hotkey cold-starts Cavebot+Combate when every module is off', async () => {
+  const online = { pid: 42, online: true, stale: false, authExpired: false, error: null };
+  const { controller, calls, state } = pauseFixture({ sessions: [online] });
+  const result = await controller.invoke('pka:pause');
+
+  // Must start through the joint hunt group, not `all` (which also enables the healer).
+  const start = calls.find(call => call[0] === 'setModules');
+  assert.ok(start, 'cold start must request modules');
+  assert.equal(start[1], 'hunt', 'must request the hunt group, never all');
+  assert.equal(start[2], true);
+  assert.equal(start[3], 42, 'must start on the connected session PID');
+  assert.equal(calls.filter(call => call[0] === 'setModules').length, 1, 'single joint start, no per-module calls');
+  assert.deepEqual(state.modules, ['target', 'walker']);
+  assert.equal(state.modules.includes('healer'), false, 'cold start must not enable the healer');
+  assert.equal(result.runtime.paused, false);
+});
+
+test('pause hotkey toggles an already running runtime instead of cold-starting', async () => {
+  const online = { pid: 42, online: true, stale: false, authExpired: false, error: null };
+  const { controller, calls } = pauseFixture({ modules: ['target', 'walker'], sessions: [online] });
+  await controller.invoke('pka:pause');
+  assert.deepEqual(calls, [['togglePause']]);
+});
+
+test('pause hotkey refuses cold start without a live session or an active profile', async () => {
+  const empty = pauseFixture({ sessions: [] });
+  await assert.rejects(empty.controller.invoke('pka:pause'), /Entre no jogo com uma sessão conectada/);
+  assert.equal(empty.calls.filter(call => call[0] === 'setModules').length, 0);
+
+  const online = { pid: 42, online: true, stale: false, authExpired: false, error: null };
+  const store = {
+    snapshot: () => ({ activeProfile: 'Missing', profiles: [] }),
+    async save() {}, async select() {}, async remove() {},
+  };
+  const runtime = pauseFixture({ sessions: [online] }).runtime;
+  const controller = new Controller(store, { runtime });
+  await assert.rejects(controller.invoke('pka:pause'), /Selecione um perfil/);
+  assert.equal(runtime.calls.filter(call => call[0] === 'setModules').length, 0);
+});
+
+test('pause hotkey cold start fails loudly when the runtime starts only part of the group', async () => {
+  const online = { pid: 42, online: true, stale: false, authExpired: false, error: null };
+  const { controller, runtime } = pauseFixture({ sessions: [online] });
+  runtime.setModules = async (...args) => {
+    runtime.calls.push(['setModules', ...args.slice(1)]);
+    return { modules: ['walker'], paused: false, pid: 42 };
+  };
+  await assert.rejects(controller.invoke('pka:pause'), /Cavebot e Combate indisponíveis/);
+});
+
 test('unknown channels and stale scoped operations are rejected', async () => {
   const controller = fixture();
   for (const channel of ['other:bootstrap', 'pka:constructor', 'pka:__proto__', null]) {

@@ -30,6 +30,7 @@
  *   node tools/walk-audit.cjs --rota wk_torterra.lua
  *   node tools/walk-audit.cjs --steps 300 --json
  *   node tools/walk-audit.cjs --mapa <arquivo.otmm>
+ *   node tools/walk-audit.cjs --interval-ms 250 --json   # janela curta
  */
 
 const fs = require('node:fs');
@@ -77,7 +78,7 @@ function waypointsDe(tabela) {
     .map(w => ({ action: w.action || 'walk', param: w.param ?? '', pos: { x: w.pos.x, y: w.pos.y, z: w.pos.z } }));
 }
 
-async function auditarRota({ mapa, waypoints, maxSteps }) {
+async function auditarRota({ mapa, waypoints, maxSteps, intervalMs = INTERVAL_MS }) {
   let now = 10_000;
   let receive = null;
   const comandos = [];
@@ -108,7 +109,7 @@ async function auditarRota({ mapa, waypoints, maxSteps }) {
   });
 
   await runtime.setModules('walker', true, 4242, {
-    telemetry: { mode: 'chain', intervalMs: INTERVAL_MS },
+    telemetry: { mode: 'chain', intervalMs },
     walker: { loop: false, stepIntervalMs: 400, continuousInput: true, waypoints },
   });
 
@@ -146,7 +147,7 @@ async function auditarRota({ mapa, waypoints, maxSteps }) {
     if (resultado?.walk && resultado.walk.reason) {
       estado.holds[resultado.walk.reason] = (estado.holds[resultado.walk.reason] || 0) + 1;
     }
-    if (now - ultimaAmostra >= INTERVAL_MS) {
+    if (now - ultimaAmostra >= intervalMs) {
       ultimaAmostra = now;
       publicar(++seq);
     }
@@ -181,7 +182,7 @@ async function auditarRota({ mapa, waypoints, maxSteps }) {
  *     (um waypoint sobre parede prende o walker em `map-unconfirmed`);
  *   - HOLD: todo comando contínuo carrega `holdMs`.
  */
-function avaliarCaminho(mapa, comandos, waypoints) {
+function avaliarCaminho(mapa, comandos, waypoints, intervalMs = INTERVAL_MS) {
   const problemas = [];
   const visitados = new Set(comandos.map(c => key(c.destino)));
 
@@ -321,8 +322,8 @@ function avaliarCaminho(mapa, comandos, waypoints) {
    *
    * `buracos` conta só o gap que não cruza a amostra; cruzar é `buracosJanela`.
    * Contar os dois juntos fazia o critério "≤ 9 buracos" ser impossível por
-   * construção. */
-  const INTERVALO_AMOSTRA_MS = 5000;
+   * construção. Com `--interval-ms` a borda usa o intervalo REAL da amostra. */
+  const INTERVALO_AMOSTRA_MS = intervalMs;
   let buracos = 0, buracosJanela = 0, maiorBuraco = 0;
   for (let i = 0; i < comandos.length - 1; i++) {
     const fimHold = comandos[i].t + comandos[i].holdMs;
@@ -342,7 +343,7 @@ function avaliarCaminho(mapa, comandos, waypoints) {
     cobertura: `${waypoints.length - faltando.length}/${waypoints.length}` };
 }
 
-async function auditar({ mapaArquivo, rotasDir, rota, maxSteps, json }) {
+async function auditar({ mapaArquivo, rotasDir, rota, maxSteps, json, intervalMs = INTERVAL_MS }) {
   const inicio = Date.now();
   let mapa;
   try { mapa = new OtmmReader(mapaArquivo); }
@@ -364,7 +365,7 @@ async function auditar({ mapaArquivo, rotasDir, rota, maxSteps, json }) {
     return null;
   }
 
-  const relatorio = { mapa: mapa.filename, rotas: [], resumo: { rotas: 0, comandos: 0, problemas: 0, tiles: 0 } };
+  const relatorio = { mapa: mapa.filename, intervalMs, rotas: [], resumo: { rotas: 0, comandos: 0, problemas: 0, tiles: 0 } };
   for (const nome of nomes) {
     const arquivo = path.join(rotasDir, nome);
     if (!fs.existsSync(arquivo)) {
@@ -388,8 +389,8 @@ async function auditar({ mapaArquivo, rotasDir, rota, maxSteps, json }) {
       continue;
     }
 
-    const resultado = await auditarRota({ mapa, waypoints, maxSteps });
-    const avaliacao = avaliarCaminho(mapa, resultado.comandos, waypoints);
+    const resultado = await auditarRota({ mapa, waypoints, maxSteps, intervalMs });
+    const avaliacao = avaliarCaminho(mapa, resultado.comandos, waypoints, intervalMs);
     const gapsComando = resultado.comandos.slice(1).map((c, i) => c.t - resultado.comandos[i].t);
     const custoEmitido = resultado.comandos.reduce((soma, c) => soma + (c.direction < 4 ? 10 : 14), 0);
 
@@ -424,7 +425,7 @@ async function auditar({ mapaArquivo, rotasDir, rota, maxSteps, json }) {
   if (json) {
     console.log(JSON.stringify(relatorio, null, 2));
   } else {
-    console.log(`Mapa: ${relatorio.mapa}`);
+    console.log(`Mapa: ${relatorio.mapa} · janela ${relatorio.intervalMs} ms`);
     console.log('');
     const lin = ['rota', 'waypoints', 'comandos', 'SQMs', 'chegou', 'cobertura', 'saltos', 'reanc.', 'ilegais', 'buraco', 'b.janela', 'probl.'];
     const largura = [38, 9, 8, 5, 6, 10, 7, 7, 7, 7, 9, 6];
@@ -476,6 +477,7 @@ function main() {
       rotas: { type: 'string' },
       rota: { type: 'string' },
       steps: { type: 'string' },
+      'interval-ms': { type: 'string' },
       json: { type: 'boolean', default: false },
     } }));
   } catch (error) {
@@ -484,12 +486,18 @@ function main() {
     return;
   }
   const maxSteps = Math.max(10, Number(values.steps) || 100_000);
+  /* `--interval-ms` permite auditar com a janela de amostra curta (ex.: 250 ms).
+   * Omitido mantem 5000 ms e o comportamento IDENTICO ao anterior. */
+  const intervalMs = values['interval-ms'] != null
+    ? Math.max(50, Math.min(60_000, Number(values['interval-ms']) || INTERVAL_MS))
+    : INTERVAL_MS;
   return auditar({
     mapaArquivo: values.mapa ? path.resolve(values.mapa) : mapaPadrao,
     rotasDir: values.rotas ? path.resolve(values.rotas) : rotasPadrao,
     rota: values.rota,
     maxSteps,
     json: values.json,
+    intervalMs,
   });
 }
 

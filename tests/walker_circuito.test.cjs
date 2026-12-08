@@ -392,3 +392,78 @@ test('recupera cardinalStepMs e diagonalStepMs após pico temporário em circuit
   assert.ok(timing.cardinalStepMs <= 370, 'cardinalStepMs nao recuperou do pico: ' + timing.cardinalStepMs);
   assert.ok(timing.diagonalStepMs <= 760, 'diagonalStepMs nao recuperou do pico: ' + timing.diagonalStepMs);
 });
+
+/* ─────────────────────────────────────────────────────────────────────────
+ * CIRCUITO COM PILARES EM JANELAS DE 250 ms (FRENTE 3/3).
+ *
+ * Janela de amostra menor que o passo do personagem. O motor precisa:
+ *   - NAO gerar buraco entre comandos (hold vence antes do proximo despacho);
+ *   - NAO reportar falso obstaculo (o char lento parece parado numa janela);
+ *   - NAO inverter rumo (anti-zigzag/anti-retorno);
+ *   - calibrar honestamente atravessando varias janelas (boot frio de um
+ *     char 650/1100 ms).
+ * Antes da correcao `timingHistory` ficava vazio a 250 ms, `pilartrap` nunca
+ * desarmava e `cardinalStepMs` congelava no inicial (falso obstaculo).
+ * ───────────────────────────────────────────────────────────────────────── */
+async function correrCircuito250(t, cardinal, diagonal, duracaoMs = 100000, intervalMs = 250) {
+  let agora = 10000, receber, seq = 0, direcao = null, soltarEm = 0;
+  const provider = { start(fn) { receber = fn; }, stop() {} };
+  const sink = {
+    stepAsync(dir, _g, holdMs) {
+      direcao = dir;
+      soltarEm = agora + (holdMs || 40);
+      return { accepted: true, heldDirection: holdMs ? dir : undefined };
+    },
+    releaseWalk() { direcao = null; return true; },
+  };
+  const runtime = new EngineRuntime({
+    now: () => agora, automatic: false, mapProvider: () => mapa,
+    openAdapter: params => openChainAdapter({ ...params, now: () => agora, provider, sink }),
+  });
+  t.after(() => runtime.close());
+  await runtime.setModules('walker', true, 77, {
+    telemetry: { mode: 'chain', intervalMs },
+    walker: { loop: true, startNearestWaypoint: true, waypoints },
+  });
+  let pos = waypoints[0].pos, anterior, livreEm = agora, ultimoMovimento = agora, passagens = 0;
+  let reverses = 0, maxObs = 0;
+  for (; agora < duracaoMs; agora += 25) {
+    if (agora % intervalMs === 0) {
+      receber({ seq: ++seq, sampledAtMs: agora, player: { id: 1, hp: 100, pos: { ...pos } },
+        creaturesAvailable: true, creatures: [] });
+    }
+    await runtime.tick();
+    maxObs = Math.max(maxObs, runtime.state.walker?.obstacles?.length || 0);
+    if (direcao === null || agora >= soltarEm || agora < livreEm) continue;
+    const [dx, dy] = setas[direcao];
+    livreEm = agora + (direcao < 4 ? cardinal : diagonal);
+    const x = pos.x + dx, y = pos.y + dy;
+    if (!livre(x, y) || (dx && dy && (!livre(x, pos.y) || !livre(pos.x, y)))) continue;
+    /* Retorno imediato ao SQM anterior = oscilacao (nao rota). */
+    if (anterior?.x === x && anterior.y === y) reverses++;
+    anterior = pos;
+    pos = { x, y, z: 7 };
+    ultimoMovimento = agora;
+    const marco = pontos[[3, 6, 9, 0][passagens % 4]];
+    if (Math.max(Math.abs(x - marco[0]), Math.abs(y - marco[1])) <= 3) passagens++;
+  }
+  const { timing } = runtime.state.walker;
+  return { passagens, reverses, maxObs, timing, pos, ultimoMovimento };
+}
+
+for (const intervalMs of [50, 250]) {
+  for (const [cardinal, diagonal] of [[326, 650], [400, 760], [650, 1100]]) {
+    test(`circuito ${intervalMs} ms: ${cardinal}/${diagonal} ms sem buraco, falso obstaculo nem inversao`, async t => {
+      const r = await correrCircuito250(t, cardinal, diagonal, 100000, intervalMs);
+      assert.ok(r.passagens >= 8, `nao completou 2 voltas: passagens=${r.passagens}`);
+      assert.equal(r.reverses, 0, `retorno imediato ao SQM anterior: reverses=${r.reverses}`);
+      assert.equal(r.maxObs, 0, `falso obstaculo em circuito livre: maxObs=${r.maxObs}`);
+    });
+  }
+
+  test(`circuito ${intervalMs} ms: char 650/1100 calibra cardinalStepMs >= 550`, async t => {
+    const r = await correrCircuito250(t, 650, 1100, 100000, intervalMs);
+    assert.ok(r.timing.cardinalStepMs >= 550,
+      'boot frio de char lento precisa calibrar cardinalStepMs: ' + r.timing.cardinalStepMs);
+  });
+}

@@ -306,6 +306,14 @@ test('a walk-only server without stop never starts movement', async () => {
   assert.deepEqual(item.runtime.modules, []);
 });
 
+test('the hunt group starts exactly target+walker, never the healer', async () => {
+  const item = fixture();
+  const state = await item.runtime.setModules('hunt', true, 10, item.config);
+  assert.deepEqual(state.modules, ['target', 'walker'], 'hunt = Cavebot + Combate, sem Healer');
+  assert.equal(state.paused, false);
+  assert.equal(item.runtime.modules.includes('healer'), false);
+});
+
 test('a joint target+walker request is refused whole, not partially started', async () => {
   const item = fixture();
   /* `talk` presente, `stop` ausente: target e walker exigem stop. */
@@ -976,4 +984,137 @@ test('runFrameTick reancora autoRevive.interval apos latencia real de attack + c
   await runtime.tick();
   assert.equal(dispatched.some(d => d.name === 'potion' && d.parameter === 'f'), true,
     'deve disparar revive apos completar os 1500 ms reais desde o combo');
+});
+
+/* ============================================================================
+ * Frente 2/2 — ACK de `#s defensive` inicial e pausa pos-respawn
+ * ========================================================================= */
+
+async function chainFixture(testContext, { sinkOverrides = {}, config: cfg = {} } = {}) {
+  const { openChainAdapter: openChain } = require('../reconstruction/telemetry/chain-adapter.cjs');
+  let now = 10000;
+  let publish;
+  const provider = { start(callback) { publish = callback; }, stop() {} };
+  const calls = [];
+  const sink = {
+    releaseWalk() { return true; },
+    talk(text) { calls.push(['talk', text]); return sinkOverrides.talkResult ? sinkOverrides.talkResult(text, calls) : { accepted: true }; },
+    stepAsync(dir) { calls.push(['walk', dir]); return { accepted: true }; },
+  };
+  const runtime = new EngineRuntime({ automatic: false, now: () => now,
+    openAdapter: args => openChain({ ...args, provider, sink, now: () => now }) });
+  testContext.after(() => runtime.close());
+  const pos = (x, y = 100) => ({ x, y, z: 7 });
+  const config = {
+    telemetry: { mode: 'chain', intervalMs: 5000 },
+    walker: { loop: true, stepIntervalMs: 400, continuousInput: true,
+      waypoints: [{ action: 'walk', pos: pos(140) }] },
+    target: { monsters: [], combo: { enabled: false }, combatStanceAuto: { enabled: true } },
+    ...cfg,
+  };
+  return {
+    runtime, config, calls, sink,
+    setNow(ms) { now = ms; },
+    publish(seq, position, fields = {}) {
+      publish({ seq, sampledAtMs: now,
+        player: { id: 1, pos: position, hp: fields.hp ?? 100 },
+        ownPokemon: { id: 8, name: 'Dugtrio', type: 3, ownPokemon: true, healthPercent: 90, pos: position },
+        creaturesAvailable: true, creatures: [], ...fields });
+    },
+    async start() { await runtime.setModules('walker', true, 77, config); },
+    talkCount() { return calls.filter(([kind, value]) => kind === 'talk' && value === '#s defensive').length; },
+  };
+}
+
+test('#s defensive inicial e re-tentado quando o comando e cancelado/superseded', async t => {
+  /* Um `talk '#s defensive'` cancelado (superseded) NAO pode apagar o pedido:
+   * a troca de postura inicial se perderia sem retry. Usa um adapter que
+   * cancela a 1a tentativa de `#s defensive` e aceita a 2a. */
+  const { EventEmitter } = require('node:events');
+  let now = 10000;
+  let session = { pid: 77, online: true, ageMs: 0, stale: false,
+    telemetry: { mode: 'chain', intervalMs: 5000, seq: 1, nativeVerified: true, pulseVersion: 3,
+      player: { id: 1, name: 'Ash', pos: { x: 100, y: 100, z: 7 } }, playerId: 1,
+      position: { x: 100, y: 100, z: 7 }, healthPercent: 100, creaturesAvailable: true, creatures: [],
+      ownPokemon: { id: 8, name: 'Dugtrio', type: 3, ownPokemon: true, healthPercent: 90, pos: { x: 100, y: 100, z: 7 } } } };
+  const calls = [];
+  let cancelFirst = true;
+  const adapter = Object.assign(new EventEmitter(), {
+    supportedCommands: ['walk', 'stop', 'talk'],
+    capabilities: () => require('../reconstruction/capabilities.cjs').parseDeclaration({
+      contract: 'pka-capabilities', version: 1, commands: ['walk', 'stop', 'talk'] }),
+    getSnapshot: () => structuredClone(session),
+    command: async (name, parameter) => {
+      calls.push([name, parameter]);
+      if (name === 'talk' && parameter === '#s defensive' && cancelFirst) {
+        cancelFirst = false;
+        return { status: 0, delivered: false, cancelled: true };
+      }
+      return { status: 0, delivered: true };
+    },
+    pauseWalker: async () => true,
+    releaseWalk: async () => true,
+    close: async () => {},
+  });
+  const runtime = new EngineRuntime({ automatic: false, now: () => now, openAdapter: async () => adapter });
+  t.after(() => runtime.close());
+  const config = { telemetry: { mode: 'chain', intervalMs: 5000 },
+    walker: { loop: true, stepIntervalMs: 400, continuousInput: true, waypoints: [{ action: 'walk', pos: { x: 140, y: 100, z: 7 } }] },
+    target: { monsters: [], combo: { enabled: false }, combatStanceAuto: { enabled: true } } };
+  await runtime.setModules('walker', true, 77, config);
+  assert.equal(runtime.routeDefensivePending, true);
+  await runtime.tick();
+  assert.equal(calls.filter(([n, v]) => n === 'talk' && v === '#s defensive').length, 1, '1a tentativa enviada');
+  assert.equal(runtime.routeDefensivePending, true, 'pedido continua pendente apos cancelamento');
+  now = 15000;
+  session = { ...session, telemetry: { ...session.telemetry, seq: 2, player: { ...session.telemetry.player, pos: { x: 104, y: 100, z: 7 } }, position: { x: 104, y: 100, z: 7 } } };
+  await runtime.tick();
+  assert.equal(calls.filter(([n, v]) => n === 'talk' && v === '#s defensive').length, 2, 're-tenta no proximo frame');
+  assert.equal(runtime.routeDefensivePending, false, 'limpa somente com ACK positivo');
+});
+
+test('#s defensive inicial nao e enviado de novo depois de um ACK positivo', async t => {
+  const f = await chainFixture(t);
+  await f.start();
+  f.publish(1, { x: 100, y: 100, z: 7 });
+  await f.runtime.tick();
+  assert.equal(f.talkCount(), 1);
+  assert.equal(f.runtime.routeDefensivePending, false, 'ACK positivo limpa o pedido');
+  f.setNow(15000);
+  f.publish(2, { x: 104, y: 100, z: 7 });
+  await f.runtime.tick();
+  assert.equal(f.talkCount(), 1, 'nao duplica #s defensive quando ja entregue');
+});
+
+test('player-down com respawn detectado solta a seta e pausa o runtime (nao anda no Centro Pokemon)', async t => {
+  const f = await chainFixture(t);
+  await f.start();
+  /* 1o zero: player-down-pending, segura o walker sem resetar. */
+  f.publish(1, { x: 100, y: 100, z: 7 }, { hp: 0 });
+  await f.runtime.tick();
+  assert.equal(f.runtime.paused, false, '1o zero ainda nao pausa');
+  /* Respawn/teleporte ao CP: hp volta e o corpo aparece longe (>50 SQM). */
+  f.setNow(15000);
+  f.publish(2, { x: 300, y: 100, z: 7 }, { hp: 100 });
+  const result = await f.runtime.tick();
+  assert.equal(result.status, 'player-down');
+  assert.equal(result.reason, 'respawn-detected');
+  assert.equal(f.runtime.paused, true, 'runtime pausado apos respawn detectado');
+  assert.equal(f.runtime.state.paused, true);
+  assert.equal(f.calls.filter(([kind]) => kind === 'walk').length, 0, 'nenhum passo dentro do CP');
+});
+
+test('player-down sem respawnDetected nao pausa o runtime (regressao preservada)', async t => {
+  const f = await chainFixture(t);
+  await f.start();
+  /* 1o e 2o zero consecutivos na MESMA posicao: player-down confirmado, sem
+   * respawnDetected. O runtime nao deve pausar por causa disso. */
+  f.publish(1, { x: 100, y: 100, z: 7 }, { hp: 0 });
+  await f.runtime.tick();
+  f.setNow(15000);
+  f.publish(2, { x: 100, y: 100, z: 7 }, { hp: 0 });
+  const result = await f.runtime.tick();
+  assert.equal(result.status, 'player-down');
+  assert.notEqual(result.reason, 'respawn-detected');
+  assert.equal(f.runtime.paused, false, 'player-down sem respawn nao pausa');
 });

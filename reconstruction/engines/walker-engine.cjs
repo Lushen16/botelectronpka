@@ -282,6 +282,8 @@ function createWalkerEngine(config, options = {}) {
   let inputGen = 1;
   let lastReconciledSeq = null;
   let lastObsAtMs = null;
+  let sameObsPos = null;
+  let sameObsSinceMs = null;
   const inputLog = [];
   let suspectEdge = null;
   const timingHistory = { cardinalStepMs: [], diagonalStepMs: [] };
@@ -339,6 +341,23 @@ function createWalkerEngine(config, options = {}) {
   });
   const sequenciaLimpa = { cardinalStepMs: 0, diagonalStepMs: 0 };
   const pisoCalibrado = { cardinalStepMs: null, diagonalStepMs: null };
+  /* Calibracao MULTI-JANELA para janelas curtas (< 2000 ms).
+   *
+   * Uma janela de 250 ms nao contem um passo inteiro de um char lento
+   * (650/1100 ms), entao `calibrarCorredor` nao tem como medir nada ali e
+   * `timing` ficava congelado no valor inicial. Consequencias medidas:
+   *   - `pillarTrapAhead` nunca desarmava (exige `timingHistory` nao vazio)
+   *     e emitia hold de `pisoCadencia` que vencia 30 ms antes do proximo
+   *     comando (`wk_Arcanine` comandos #100/#123);
+   *   - char 650/1100 no boot frio gerava falso obstaculo (`teveMadura`
+   *     media contra 400 ms).
+   *
+   * Aqui mantemos uma ancora de posicao/relogio e medimos a taxa REAL entre
+   * observacoes consecutivas que avançam no mesmo modo, atravessando varias
+   * janelas. So' alimenta o historico quando o span cobre >= 2 tiles e
+   * >= 900 ms, entao o valor e' honesto (nao uma janela isolada). Ver
+   * `acumularSpanCurto`. */
+  let spanCurto = null;
   const obstaculos = new Map();
   let mapaObservado = null;
   let criaturasAnteriores = new Map();
@@ -448,10 +467,8 @@ function createWalkerEngine(config, options = {}) {
     /* Zera a guarda de orbita: o proximo waypoint tem a propria metrica. */
     state.bestRemaining = null;
     state.orbitSamples = 0;
-    if (state.index + 1 < waypoints.length) { state.index += 1; return true; }
-    if (loop && waypoints.length) { state.index = 0; return true; }
-    state.finished = true;
-    return false;
+    syncAbsCursor(absCursor + 1);
+    return !state.finished;
   }
 
   function next(emitted, reason) {
@@ -728,6 +745,66 @@ function createWalkerEngine(config, options = {}) {
     }
     timing.diagonalStepMs = Math.max(Math.round(timing.cardinalStepMs * 1.4), timing.diagonalStepMs);
     if (modo === 'cardinalStepMs') trackUnmeasuredDiagonal();
+  }
+
+  /**
+   * Calibracao MULTI-JANELA para janelas curtas.
+   *
+   * Uma janela menor que o passo do personagem nao contem um passo inteiro,
+   * entao `timing[modo]` nunca sairia do valor inicial num char lento e o
+   * `pillarTrapAhead` (que exige `timingHistory` nao vazio) ficaria armado
+   * para sempre, gerando hold curto e buraco de 30 ms entre comandos
+   * (`wk_Arcanine` #100/#123, medido em 2026-12-07).
+   *
+   * Enquanto o personagem caminha LIMPO (sem minimizado/foco/restore/
+   * interrupcao/ambiguidade/obstaculo), acumula uma ancora de posicao
+   * (`anchorPos`, `anchorMs`) e observa. A cada amostra que avancou no
+   * corredor no MESMO modo do span (`cardinalStepMs`/`diagonalStepMs`),
+   * mede-se `elapsed = sampledAtMs - anchorMs` e `tiles = Chebyshev(
+   * anchorPos, samplePos)`. O tempo usado e' o relogio REAL entre as duas
+   * observacoes: entre elas o corpo andou exatamente `tiles` tiles, entao
+   * `elapsed/tiles` e' a taxa de passo media, honesta, mesmo atravessando
+   * varias janelas de 250 ms. Uma janela em que o char lento ainda nao saiu
+   * do lugar apenas alonga `elapsed` — que e' o correto (ele leva esse tempo
+   * mesmo). Trocar de modo reinicia a ancora (misturar cardinais e
+   * diagonais invalida o denominador). AO fechar >= 2 tiles e >= 900 ms,
+   * alimenta `timingHistory` pela mesma EMA de `calibrarCorredor`.
+   */
+  function acumularSpanCurto(win, matchedNode, samplePos, sampledAtMs) {
+    if (!win || !matchedNode || !sameTile(matchedNode.pos, samplePos)) { spanCurto = null; return; }
+    if (!spanCurto) {
+      spanCurto = { modo: null, anchorPos: { ...samplePos }, anchorMs: sampledAtMs, prevPos: { ...samplePos } };
+      return;
+    }
+    const sdx = samplePos.x - spanCurto.prevPos.x;
+    const sdy = samplePos.y - spanCurto.prevPos.y;
+    const stepDist = Math.max(Math.abs(sdx), Math.abs(sdy));
+    if (stepDist === 0) return; /* ainda nao andou: alonga elapsed, mantem. */
+    /* Reancoragem/teleporte: invalida o span. */
+    if (stepDist > 2 || samplePos.z !== spanCurto.prevPos.z) {
+      spanCurto = { modo: null, anchorPos: { ...samplePos }, anchorMs: sampledAtMs, prevPos: { ...samplePos } };
+      return;
+    }
+    const stepModo = (sdx === 0 || sdy === 0) ? 'cardinalStepMs' : 'diagonalStepMs';
+    if (spanCurto.modo !== null && stepModo !== spanCurto.modo) {
+      /* Troca de modo: reancora no tile anterior (fim limpo do modo antigo). */
+      spanCurto = { modo: stepModo, anchorPos: { ...spanCurto.prevPos },
+        anchorMs: spanCurto.prevMs ?? sampledAtMs, prevPos: { ...samplePos }, prevMs: sampledAtMs };
+      return;
+    }
+    if (spanCurto.modo === null) spanCurto.modo = stepModo;
+    spanCurto.prevPos = { ...samplePos };
+    spanCurto.prevMs = sampledAtMs;
+    const tiles = Math.max(Math.abs(samplePos.x - spanCurto.anchorPos.x),
+      Math.abs(samplePos.y - spanCurto.anchorPos.y));
+    const elapsed = sampledAtMs - spanCurto.anchorMs;
+    if (tiles >= 2 && elapsed >= 900) {
+      const minimo = spanCurto.modo === 'cardinalStepMs' ? pisoCadencia : Math.round(pisoCadencia * 1.4);
+      const maximo = spanCurto.modo === 'cardinalStepMs' ? CHAIN_CARDINAL_MAX_MS : CHAIN_STEP_CLAMP_MAX_MS;
+      pushTimingSample(spanCurto.modo, elapsed / tiles, minimo, maximo, true);
+      spanCurto = { modo: spanCurto.modo, anchorPos: { ...samplePos },
+        anchorMs: sampledAtMs, prevPos: { ...samplePos }, prevMs: sampledAtMs };
+    }
   }
 
   /**
@@ -1317,6 +1394,7 @@ function createWalkerEngine(config, options = {}) {
       inputLog.length = 0;
       tentativasSemRota = 0;
       chainProposal = null;
+      spanCurto = null;
       lastObsAtMs = sampledAtMs;
       cursorEvent = 'reanchor';
       chainState = CHAIN_STATES.FOLLOW;
@@ -1533,9 +1611,61 @@ function createWalkerEngine(config, options = {}) {
     if (naOrigem && !exactAmbiguous) {
       const primeiroPasso = win.steps[win.herdados] || win.steps[0];
       const alvo = primeiroPasso?.position;
-      const teveMadura = entradasValidas.some(e => sampledAtMs - e.startedAtMs >= timing.cardinalStepMs * 0.9);
-      if (teveMadura && alvo && !sameTile(win.origin, alvo)) {
-        stalledEdge = { from: win.origin, to: alvo };
+      const janelaCurta = win.deadline - win.openedAt < 2000;
+      const obsAnchorMs = sameObsPos && sameTile(sameObsPos, sample.position) && Number.isFinite(sameObsSinceMs)
+        ? sameObsSinceMs : win.openedAt;
+      /* Boot frio em janela curta: enquanto o modo da direcao ainda nao foi
+       * calibrado (`timingHistory[modo]` vazio), `timing` pode estar no
+       * inicial (400/760) e um char 650/1100 parece PARADO cedo demais —
+       * falso obstaculo. Piso conservador so' antes da primeira calibracao
+       * daquele modo. Depois de calibrado o detector volta ao valor real e
+       * o obstaculo verdadeiro continua sendo pego (ver teste de janelas de
+       * 250 ms com obstaculo em (102,100)). */
+      const limiarMaduro = dirEntrada => {
+        const modoMaduro = janelaCurta && dirEntrada >= 4 ? 'diagonalStepMs' : 'cardinalStepMs';
+        const calibrado = timingHistory[modoMaduro].length > 0
+          || (modoMaduro === 'cardinalStepMs' && confirmedCardWindows >= 1);
+        const baseMadura = janelaCurta && !calibrado
+          ? Math.max(timing[modoMaduro], modoMaduro === 'diagonalStepMs' ? 1150 : 700)
+          : timing[modoMaduro];
+        return baseMadura * (janelaCurta ? 1.15 : 0.9);
+      };
+      /* Janela curta (< 2000 ms): a idade por ENTRADA e' limitada ao tamanho
+       * da janela (cada entrada so' vive dentro dela), entao um corpo PARADO
+       * por segundos nunca "amadurece" — e o obstaculo real escapava. A
+       * verdade fisica e' o tempo desde que o corpo PAROU no tile atual
+       * (`obsAnchorMs`), nao a idade do ultimo input: se ele nao sai dali
+       * apesar de inputs, e' parede. Na janela longa (5 s) a idade por
+       * entrada ja' cobre o caso, e a logica original permanece. */
+      if (janelaCurta) {
+        const dirAlvo = primeiroPasso?.direcao ?? 0;
+        let runStartMs = null;
+        let prevStartMs = sampledAtMs;
+        for (let i = inputLog.length - 1; i >= 0; i--) {
+          const e = inputLog[i];
+          if (e.cancelled || e.uncertain) continue;
+          if (e.startedAtMs > sampledAtMs) continue;
+          if (e.releaseAtMs <= obsAnchorMs) break;
+          if (runStartMs !== null && e.releaseAtMs < prevStartMs - 100) break;
+          if (e.dir === dirAlvo) {
+            if (runStartMs === null && e.releaseAtMs <= win.openedAt) break;
+            runStartMs = Math.max(obsAnchorMs, e.startedAtMs);
+            prevStartMs = e.startedAtMs;
+          } else if (runStartMs !== null) {
+            break;
+          }
+        }
+        const teveMaduraCurta = Number.isFinite(runStartMs)
+          && sampledAtMs - runStartMs >= limiarMaduro(dirAlvo)
+          && !sameTile(win.origin, alvo ?? win.origin);
+        if (teveMaduraCurta && alvo && !sameTile(win.origin, alvo)) {
+          stalledEdge = { from: win.origin, to: alvo };
+        }
+      } else {
+        const teveMadura = entradasValidas.some(e => sampledAtMs - e.startedAtMs >= limiarMaduro(e.dir));
+        if (teveMadura && alvo && !sameTile(win.origin, alvo)) {
+          stalledEdge = { from: win.origin, to: alvo };
+        }
       }
     } else if (exactCands.length === 1 && matchedNode && matchedNode.occ < (lastStep.occ ?? searchMinOcc)) {
       const proxNode = nodes[matchedNode.occ + 1];
@@ -1588,10 +1718,16 @@ function createWalkerEngine(config, options = {}) {
 
     let tentativeTriggered = false;
     if (stalledEdge && !win.minimized && !restorationLag && !focusTransition) {
-      const mesmoSuspeito = suspectEdge && sameTile(suspectEdge.from, stalledEdge.from)
+      const janelaCurtaSusp = win.deadline - win.openedAt < 2000;
+      const dirSusp = direction(stalledEdge.from, stalledEdge.to);
+      const modoSusp = janelaCurtaSusp && dirSusp >= 4 ? 'diagonalStepMs' : 'cardinalStepMs';
+      const minGapSuspMs = janelaCurtaSusp ? Math.max(250, timing[modoSusp] * 0.9) : 0;
+      const mesmoPar = suspectEdge && sameTile(suspectEdge.from, stalledEdge.from)
         && sameTile(suspectEdge.to, stalledEdge.to) && suspectEdge.windowSeq < win.seq;
+      const mesmoSuspeito = mesmoPar && (!janelaCurtaSusp || !Number.isFinite(suspectEdge.atMs)
+        || sampledAtMs - suspectEdge.atMs >= minGapSuspMs);
       if (mesmoSuspeito) {
-        if (planner.canStepKnown(stalledEdge.from, direction(stalledEdge.from, stalledEdge.to))) {
+        if (planner.canStepKnown(stalledEdge.from, dirSusp)) {
           const chave = chainTileKey(stalledEdge.to);
           if (obstaculos.size >= 64 && !obstaculos.has(chave)) obstaculos.delete(obstaculos.keys().next().value);
           obstaculos.set(chave, { pos: { ...stalledEdge.to }, venceEm: sampledAtMs + CHAIN_OBSTACLE_TTL_MS });
@@ -1602,8 +1738,8 @@ function createWalkerEngine(config, options = {}) {
         }
         suspectEdge = null;
         corridor = null;
-      } else {
-        suspectEdge = { from: { ...stalledEdge.from }, to: { ...stalledEdge.to }, windowSeq: win.seq };
+      } else if (!mesmoPar) {
+        suspectEdge = { from: { ...stalledEdge.from }, to: { ...stalledEdge.to }, windowSeq: win.seq, atMs: sampledAtMs };
         /* DESVIO TENTATIVO em 1 janela: so' quando a janela PROVOU o cliente
          * vivo e o corpo chegou a andar na direcao planejada antes de bater.
          * NAO vale em `naOrigem` (parado na origem continua exigindo 2 janelas
@@ -1661,10 +1797,27 @@ function createWalkerEngine(config, options = {}) {
     } else if (!naOrigem || exactAmbiguous || win.minimized || restorationLag || focusTransition) {
       suspectEdge = null;
     }
+    if (!sameObsPos || !sameTile(sameObsPos, sample.position) || motivo === 'obstacle') {
+      sameObsPos = { ...sample.position };
+      sameObsSinceMs = sampledAtMs;
+    }
 
     // 3. Calibração honesta sobre observação posterior elegível (ignora janela minimizada, recuperacao pos-restore, troca de foco e batida tentiva).
-    if (win.hold !== 'sample-expired' && !bloqueio && !tentativeTriggered && !win.minimized && !restorationLag && !focusTransition && !exactAmbiguous) {
+    const janelaLonga = win.deadline - win.openedAt >= 2000;
+    const elegivelCalibrar = win.hold !== 'sample-expired' && !bloqueio && !tentativeTriggered
+      && !win.minimized && !restorationLag && !focusTransition && !exactAmbiguous;
+    if (elegivelCalibrar && (janelaLonga || win.deadline - win.openedAt >= Math.max(timing.cardinalStepMs, timing.diagonalStepMs))) {
       calibrarCorredor(win, matchedNode, sample.position, sampledAtMs, bloqueio, matchedOffsetDirs);
+    }
+    /* Janela curta (< 2000 ms) nao cabe um passo inteiro de um char lento:
+     * calibra atravessando janelas consecutivas (ver `acumularSpanCurto`).
+     * A janela longa ja' calibra de forma honesta por `calibrarCorredor`, e
+     * qualquer janela nao elegivel (minimizada/foco/restore/ambiguidade/
+     * obstaculo) invalida o span — mediria tempo sujo. */
+    if (janelaLonga || !elegivelCalibrar) {
+      spanCurto = null;
+    } else {
+      acumularSpanCurto(win, matchedNode, sample.position, sampledAtMs);
     }
 
     // Tecla ainda em trânsito 1 tile antes do projetado na virada de curva.
@@ -1832,6 +1985,10 @@ function createWalkerEngine(config, options = {}) {
       state.started = true;
       if (startNearest) syncAbsCursor(nearestIndex(sample.position), 'init');
     }
+    if (!sameObsPos || !sameTile(sameObsPos, sample.position)) {
+      sameObsPos = { ...sample.position };
+      sameObsSinceMs = now;
+    }
     atualizarObstaculos(sample, now);
     const ocupadas = (sample.creatures || []).filter(c => c && c.id !== sample.playerId && !isOwnSummon(c)
       && isPosition(c.pos) && c.pos.z === sample.position.z && (c.healthPercent ?? c.hp) !== 0).map(c => c.pos);
@@ -1972,7 +2129,16 @@ function createWalkerEngine(config, options = {}) {
     if (window.lureStepCap != null && window.steps.length >= window.lureStepCap) {
       return waitForSample(window.cutLimited ? 'corridor-cut' : 'lure-pace');
     }
-    if (now < chainNextAt) return hold('cadence');
+    const lastInput = inputLog.at(-1);
+    const holdExpiring = walker.continuousInput !== false
+      && window.deadline - window.openedAt < 2000
+      && window.steps.length === 0
+      && lastInput && lastInput.gen === inputGen
+      && !lastInput.cancelled && !lastInput.uncertain
+      && lastInput.holdMs > 40
+      && lastInput.releaseAtMs <= chainNextAt + 60
+      && now >= lastInput.releaseAtMs - 60;
+    if (now < chainNextAt && !holdExpiring) return hold('cadence');
 
     const nodes = window.corridorSnapshot;
     const estOcc = window.steps.length ? window.steps.at(-1).occ : window.originOcc;
@@ -2145,7 +2311,8 @@ function createWalkerEngine(config, options = {}) {
       && last.holdUntil < window.deadline && remainingMs >= duracao / 2
       && !nextNode.mandatoryStop && !nextNode.uturnTip
       && nodes.slice(plausibleRange[0], plausibleRange[1] + 1).every(node => !passagemOcupada(node.pos, move));
-    if (!canStartTurn && now + duracao > window.deadline && (!last
+    const shortInitialWindow = continuousInput && !last && window.deadline - window.openedAt < duracao;
+    if (!shortInitialWindow && !canStartTurn && now + duracao > window.deadline && (!last
         || window.deadline - last.enviadoEm <= Math.max(600, last.duracao + 10))) {
       return waitForSample('chain-budget');
     }
@@ -2452,26 +2619,50 @@ function createWalkerEngine(config, options = {}) {
     }
     state.observedTick = tick;
     state.tickSeq += 1;
+    const interrupted = state.wasSkipped;
     clearIfSkipped(now);
     const position = telemetry.position;
     if (!state.started) {
       state.started = true;
-      if (startNearest) state.index = nearestIndex(position);
+      if (startNearest) syncAbsCursor(nearestIndex(position), 'init');
     }
 
     if (state.pendingStairs) {
+      /* Transicao de andar confirma a escada, independentemente do tile: um
+       * passo direcional (ex.: escada `south`) muda x/y E z ao mesmo tempo. */
       if (position.z !== state.pendingStairs.fromZ) {
         state.pendingStairs = null;
         state.lastPosition = position;
         return next([], 'stairs');
       }
-      if (now >= state.pendingStairs.deadline) {
+      /* `pendingStairs` so' faz sentido enquanto o corpo continua no TILE da
+       * escada. Se uma pausa real levou o personagem para longe (andou
+       * manualmente) SEM trocar de andar, o pendente ficou obsoleto: descarta
+       * e segue o waypoint normalmente. */
+      if (state.pendingStairs.pos && !samePlane(position, state.pendingStairs.pos)) {
         state.pendingStairs = null;
         state.lastPosition = position;
-        state.finished = true;
-        return { action: 'done', emitted: [], reason: 'stairs-timeout', index: state.index };
+      } else {
+        /* INTERRUPCAO MOMENTANEA (1 tick de combate / amostra atrasada) NAO
+         * pode descartar `pendingStairs`: sem isso o Walker re-despacha o passo
+         * de escada e reseta `STAIRS_TIMEOUT_MS` a cada interrupcao. Em vez de
+         * zerar, ESTENDE o `deadline` pelo tempo em que o relogio avancou sem
+         * observacao (pausa/interrupcao), preservando o tempo restante.
+         * `reselectNearest()` continua limpando `pendingStairs` explicitamente. */
+        const seenAt = Number.isFinite(state.pendingStairs.lastSeenAt)
+          ? state.pendingStairs.lastSeenAt : now;
+        const gap = Math.max(0, now - seenAt);
+        if (interrupted && gap > 0) state.pendingStairs.deadline += gap;
+        state.pendingStairs.lastSeenAt = now;
+        if (now >= state.pendingStairs.deadline) {
+          state.pendingStairs = null;
+          state.lastPosition = position;
+          state.finished = true;
+          return { action: 'done', emitted: [], reason: 'stairs-timeout', index: state.index };
+        } else {
+          return { action: 'hold', emitted: [], reason: 'stairs' };
+        }
       }
-      return { action: 'hold', emitted: [], reason: 'stairs' };
     }
 
     const waypoint = waypoints[state.index];
@@ -2499,6 +2690,8 @@ function createWalkerEngine(config, options = {}) {
       state.pendingStairs = {
         fromZ: position.z,
         deadline: now + STAIRS_TIMEOUT_MS,
+        lastSeenAt: now,
+        pos: { ...position },
       };
       if (direction === null) return { action: 'hold', emitted: [], reason: 'stairs' };
       /* Passo UNICO para dentro da escada. Sem `pendingStep`: o que confirma a
@@ -2683,7 +2876,67 @@ function createWalkerEngine(config, options = {}) {
     return { x: position.x, y: position.y + Math.sign(dy), z: position.z };
   }
 
+  if (options.routeProgress) {
+    const progress = options.routeProgress;
+    state.started = true;
+    syncAbsCursor(progress.absIndex, 'stay');
+    state.finished = progress.finished;
+    state.pendingStairs = progress.pendingStairs;
+    state.waitingUntil = progress.waitingUntil;
+    state.saidIndex = progress.saidIndex;
+    state.wasSkipped = true;
+    /* Preserva a CALIBRACAO aprendida e os obstaculos ainda validos quando a
+     * rota NAO mudou (editar config de outro modulo, ex.: Target/Alerts, nao
+     * pode zerar o `timing` do Walker). `obstacles` ja' vem filtrado por
+     * `venceEm > now` pelo `progressSnapshot`. */
+    if (progress.timing && Number.isFinite(progress.timing.cardinalStepMs)) {
+      timing.cardinalStepMs = progress.timing.cardinalStepMs;
+      if (Number.isFinite(progress.timing.diagonalStepMs)) timing.diagonalStepMs = progress.timing.diagonalStepMs;
+    }
+    if (progress.timingHistory) {
+      timingHistory.cardinalStepMs.length = 0;
+      timingHistory.diagonalStepMs.length = 0;
+      for (const value of progress.timingHistory.cardinalStepMs || []) {
+        if (Number.isFinite(value)) timingHistory.cardinalStepMs.push(value);
+      }
+      for (const value of progress.timingHistory.diagonalStepMs || []) {
+        if (Number.isFinite(value)) timingHistory.diagonalStepMs.push(value);
+      }
+    }
+    if (Array.isArray(progress.obstacles)) {
+      obstaculos.clear();
+      for (const item of progress.obstacles) {
+        if (!item?.pos || !Number.isFinite(item.venceEm)) continue;
+        obstaculos.set(chainTileKey(item.pos), { pos: { ...item.pos }, venceEm: item.venceEm });
+      }
+      /* Mantem a identidade de mapa para que `atualizarObstaculos` NAO trate a
+       * primeira amostra como troca de mapa e limpe os obstaculos restaurados. */
+      if (obstaculos.size && typeof progress.mapKey === 'string') mapaObservado = progress.mapKey;
+    }
+  }
+
   return {
+    get routeProgress() {
+      return state.started ? { absIndex: absCursor, finished: state.finished, pendingStairs: state.pendingStairs,
+        waitingUntil: state.waitingUntil, saidIndex: state.saidIndex } : null;
+    },
+    /* Snapshot completo para recriar o Walker com a MESMA rota sem perder a
+     * calibracao nem os obstaculos validos. Filtra `obstaculos` por `venceEm`.
+     * Usado pelo runtime quando edita config de outro modulo (`!newRoute`). */
+    progressSnapshot(now = Date.now()) {
+      if (!state.started) return null;
+      return {
+        absIndex: absCursor, finished: state.finished, pendingStairs: state.pendingStairs,
+        waitingUntil: state.waitingUntil, saidIndex: state.saidIndex,
+        timing: { cardinalStepMs: timing.cardinalStepMs, diagonalStepMs: timing.diagonalStepMs },
+        timingHistory: { cardinalStepMs: [...timingHistory.cardinalStepMs],
+          diagonalStepMs: [...timingHistory.diagonalStepMs] },
+        obstacles: [...obstaculos.values()]
+          .filter(item => Number.isFinite(item.venceEm) && item.venceEm > now)
+          .map(item => ({ pos: { ...item.pos }, venceEm: item.venceEm })),
+        mapKey: mapaObservado,
+      };
+    },
     step,
     notifySkipped,
     suspenderPorAmostraAtrasada() {
@@ -2755,12 +3008,13 @@ function createWalkerEngine(config, options = {}) {
     canWalkObserved(now) { return now >= chainNextAt; },
     /* Re-seleciona o waypoint mais proximo e reinicia o CURSOR, preservando o
      * timing calibrado e os obstaculos ainda dentro do TTL. Usado quando o
-     * usuario pausa, anda manualmente e retoma, ou reativa o modulo `walker`
+     * usuario inicia novamente o modulo `walker`
      * com a mesma config: sem isso o motor puxava o boneco para tras no indice
      * antigo. So' age quando `startNearestWaypoint` esta' ligado. */
     reselectNearest() {
       if (!startNearest) return false;
       state.started = false;
+      state.finished = false;
       state.pendingStairs = null;
       state.saidIndex = -1;
       state.attempts = 0;
@@ -2785,6 +3039,43 @@ function createWalkerEngine(config, options = {}) {
     nextChainWakeAt() {
       return chainWindow && !chainWindow.hold && chainNextAt < chainWindow.deadline ? chainNextAt : null;
     },
+    /* Reinicia o CURSOR de uma rota FINITA ja' concluida (`finished:true`)
+     * preservando a calibracao aprendida e os obstaculos validos. Diferente de
+     * `reset()`, nao apaga `timing`/`timingHistory`/`obstaculos`: reativar o
+     * Walker com a mesma config nao deve custar nova calibracao. */
+    restartRoute() {
+      state.started = false;
+      state.finished = false;
+      state.pendingStairs = null;
+      state.saidIndex = -1;
+      state.attempts = 0;
+      state.stalls = 0;
+      state.index = 0;
+      absCursor = 0;
+      cursorEvent = 'init';
+      chainState = CHAIN_STATES.FOLLOW;
+      corridor = null;
+      chainWindow = null;
+      chainProposal = null;
+      chainNextAt = -Infinity;
+      suspectEdge = null;
+      tentativeObstaculos.clear();
+      inputGen += 1;
+      directionGuard.reset();
+      state.pendingStep = null;
+      state.approachFrom = null;
+      state.bestRemaining = null;
+      state.orbitSamples = 0;
+      state.waitingUntil = 0;
+      confirmedOcc = 0;
+      plausibleRange = [0, 0];
+      lastReconciledSeq = null;
+      lastObsAtMs = null;
+      sameObsPos = null;
+      sameObsSinceMs = null;
+      inputLog.length = 0;
+      return true;
+    },
     peekAheadTiles(maxAhead = 3) {
       if (!chainWindow || !Array.isArray(chainWindow.corridorSnapshot)) return [];
       const estOcc = chainWindow.steps.length ? chainWindow.steps.at(-1).occ : chainWindow.originOcc;
@@ -2801,10 +3092,12 @@ function createWalkerEngine(config, options = {}) {
       corridor = null; confirmedOcc = 0; plausibleRange = [0, 0];
       absCursor = 0; cursorEvent = 'init'; chainState = CHAIN_STATES.FOLLOW;
       inputGen += 1; lastReconciledSeq = null; lastObsAtMs = null;
+      sameObsPos = null; sameObsSinceMs = null;
       inputLog.length = 0; suspectEdge = null;
       timingHistory.cardinalStepMs.length = 0; timingHistory.diagonalStepMs.length = 0;
       cardinalOnlyStreak = 0;
       confirmedCardWindows = 0;
+      spanCurto = null;
       windowMinimized = false;
       windowState = null;
       prevWindowMinimized = null;

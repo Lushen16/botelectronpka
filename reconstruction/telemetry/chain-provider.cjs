@@ -6,8 +6,8 @@ const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const PACKAGED_BIN = path.join(ROOT, 'dist-tools', 'PKA Tools.exe');
-const MIN_INTERVAL_MS = 2000;
-const PROD_MIN_INTERVAL_MS = 5000;
+const MIN_INTERVAL_MS = 50;
+const PROD_MIN_INTERVAL_MS = 50;
 const DEFAULT_MAX_SESSION_MIN = 20;
 
 /* Minutos para o `--minutes` do leitor: producao continua (app Electron) usa 0
@@ -50,10 +50,13 @@ function unrecordPid(pidFile, pid) {
   } catch {}
 }
 
-function createLiveProvider({ pid, name, chainRva, creatureChainRva, mapTileBlocksRva, tileVtableRva, itemVtableRva, tileThingsOffset, tilePosOffset, itemPosOffset, itemIdOffset, tileRadius, uiRootRva, intervalMs = 5000, maxSessionMin = DEFAULT_MAX_SESSION_MIN, continuousSession = true, pidFile = null, onExit = null, python, env = process.env, spawnImpl = spawn } = {}) {
+function createLiveProvider({ pid, name, chainRva, creatureChainRva, typeOffset, mapTileBlocksRva, tileVtableRva, itemVtableRva, tileThingsOffset, tilePosOffset, itemPosOffset, itemIdOffset, tileRadius, uiRootRva, uiLabelTextOffset, uiLabelDrawTextOffset, intervalMs = 50, maxSessionMin = DEFAULT_MAX_SESSION_MIN, continuousSession = true, pidFile = null, onExit = null, python, env = process.env, spawnImpl = spawn } = {}) {
   if (!Number.isInteger(pid) || pid <= 0) throw TypeError('pid precisa ser inteiro positivo');
   const usePackaged = !python && spawnImpl === spawn && env.PKA_CHAIN_USE_PYTHON !== '1' && existsSync(PACKAGED_BIN);
-  const interval = Math.max(usePackaged ? PROD_MIN_INTERVAL_MS : MIN_INTERVAL_MS, Number(intervalMs) || MIN_INTERVAL_MS);
+  /* O PKA Tools.exe empacotado tambem respeita ate 50 ms (20 Hz, 1:1 com o
+   * loop de 50 ms do motor); sem intervalo explicito o default e' 50 ms e
+   * `--no-scan` segue obrigatorio. */
+  const interval = Math.max(MIN_INTERVAL_MS, Number(intervalMs) || PROD_MIN_INTERVAL_MS);
   /* SESSAO CONTINUA (producao): `--minutes 0` = leitor permanente (o
    * `pka_tools_wrapper.py` interpreta `<= 0` como continuo). Sem isto o app
    * Electron passava `--minutes 20` e o leitor DESLIGAVA aos 20 min. Ferramentas
@@ -61,7 +64,10 @@ function createLiveProvider({ pid, name, chainRva, creatureChainRva, mapTileBloc
   const minutes = resolveReaderMinutes(continuousSession, maxSessionMin);
   const commonArgs = ['--pid', String(pid), '--chain-rva', String(chainRva), '--interval-ms', String(interval), '--no-scan'];
   if (name) commonArgs.push('--name', name);
-  if (creatureChainRva) commonArgs.push('--creatures', '--creature-chain-rva', String(creatureChainRva));
+  if (creatureChainRva) {
+    commonArgs.push('--creatures', '--creature-chain-rva', String(creatureChainRva));
+    if (typeOffset) commonArgs.push('--type-offset', String(typeOffset));
+  }
   if (mapTileBlocksRva) {
     commonArgs.push('--items', '--tile-blocks-rva', String(mapTileBlocksRva));
     if (tileVtableRva) commonArgs.push('--tile-vtable-rva', String(tileVtableRva));
@@ -72,7 +78,11 @@ function createLiveProvider({ pid, name, chainRva, creatureChainRva, mapTileBloc
     if (itemIdOffset) commonArgs.push('--item-id-offset', String(itemIdOffset));
     if (tileRadius !== undefined && tileRadius !== null) commonArgs.push('--tile-radius', String(tileRadius));
   }
-  if (uiRootRva) commonArgs.push('--pokebar', '--ui-root-rva', String(uiRootRva));
+  if (uiRootRva) {
+    commonArgs.push('--pokebar', '--ui-root-rva', String(uiRootRva));
+    if (uiLabelTextOffset) commonArgs.push('--ui-label-text-offset', String(uiLabelTextOffset));
+    if (uiLabelDrawTextOffset) commonArgs.push('--ui-label-draw-text-offset', String(uiLabelDrawTextOffset));
+  }
   const args = [path.join(ROOT, 'tools', 'chain_sampler.py'), ...commonArgs];
   let session = null;
   let callback = null;

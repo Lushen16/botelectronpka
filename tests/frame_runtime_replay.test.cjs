@@ -18,11 +18,15 @@ function sample(seq, now, fields = {}, session = {}) {
 }
 const names = result => result.orders.map(order => order.name);
 
-test('emergency potion uses only measured player HP, strictly below threshold', () => {
-  const config = { hoenn: { potionHpPercent:30, potionHotkey:'P', potionCooldownMs:1000 } };
-  const outputs = EngineRuntime.replay(config,[100,null,30,29,10].map((hp,index)=>
-    sample(index+1,index*100,{healthPercent:hp,creatures:[{...pet,hp:1}]})));
-  assert.deepEqual(outputs.map(names),[[],[],[],['potion'],[]]);
+test('pokemon potion uses only measured active Pokemon HP strictly below threshold, never trainer HP', () => {
+  const config = { hoenn: { potionHpPercent: 30, potionHotkey: 'P', potionCooldownMs: 1000 } };
+  const trainerLow = EngineRuntime.replay(config, [100, null, 0].map((pokeHp, index) =>
+    sample(index + 1, index * 100, { healthPercent: 10, creatures: [{ ...pet, hp: pokeHp }] })));
+  assert.deepEqual(trainerLow.map(names), [[], [], []]);
+
+  const outputs = EngineRuntime.replay(config, [100, null, 30, 29, 10].map((pokeHp, index) =>
+    sample(index + 1, index * 100, { healthPercent: 100, creatures: [{ ...pet, hp: pokeHp }] })));
+  assert.deepEqual(outputs.map(names), [[], [], [], ['potion'], []]);
 });
 
 test('two attacks with observed unchanged HP rotate on the following sample', () => {
@@ -111,16 +115,17 @@ test('a new player receives fresh target and corpse budgets; unavailable is not 
   assert.deepEqual(outcomes.map(names),[['capture'],[],[],[],['capture'],['attack'],[],[],['attack'],['capture']]);
 });
 
-test('walker yields to loot, combo, heal, emergency potion and pending revive', () => {
+test('walker yields to loot, combo, heal, pokemon potion and pending revive', () => {
   const fight = { creatures: [enemy, pet], itemsAvailable: true, items: [body] };
+  const lowPokeFight = { creatures: [enemy, { ...pet, hp: 10 }], itemsAvailable: true, items: [body] };
   const config = { walker, looting, target: { ...target, autoRevive: { enabled: true, hotkey: 'R', interval: 250 } },
     hoenn: { potionHpPercent: 20, potionHotkey: 'P', potionCooldownMs: 5000 },
     healer: { healPokemonName: 'Pet', healHpPercent: 50, healMoveSlot: 4 } };
   const outputs = EngineRuntime.replay(config, [
     sample(1,0), sample(2,100,{ itemsAvailable:true,items:[body] }),
-    sample(3,200,{ ...fight,healthPercent:10 }), sample(4,300,{ ...fight,healthPercent:30 }),
+    sample(3,200,lowPokeFight), sample(4,300,{ ...fight,healthPercent:30 }),
     sample(5,400,fight), sample(6,700,fight),
-    sample(7,6000,{ ...fight,healthPercent:10 }), sample(7,6100,{ ...fight,healthPercent:10 }),
+    sample(7,6000,lowPokeFight), sample(7,6100,lowPokeFight),
   ]);
   assert.deepEqual(outputs.map(names), [['walk'],['capture'],['potion'],['talk'],['attack','talk'],['talk'],['potion'],[]]);
   assert.deepEqual(outputs.slice(2,7).map(result => result.orders.at(-1).parameter), ['P','m4','m1','m2','R']);

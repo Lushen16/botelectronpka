@@ -16,7 +16,8 @@ const { createTargetEngine } = require('./engines/target-engine.cjs');
 const { createPathPlanner } = require('./pathfinder.cjs');
 const { realPosition } = require('./engines/shared.cjs');
 
-const CORE_MODULES = Object.freeze(['target', 'walker', 'healer']);
+const HUNT_MODULES = Object.freeze(['target', 'walker']);
+const CORE_MODULES = Object.freeze([...HUNT_MODULES, 'healer']);
 const MODULES = Object.freeze(['target', 'walker', 'healer', 'looting']);
 /* Teto de passos por janela de lure dinamico. O walker-engine ja' limita a
  * CHAIN_MAX_STEPS (20); aqui evitamos pedir mais do que a janela cabe. */
@@ -213,7 +214,7 @@ class EngineRuntime extends EventEmitter {
             : 'Lure de Acompanhamento: aguardando Pokémon';
         } else if (waitingRevive) {
           phases.walker = `Walker: aguardando revive · WP ${wpNum}`;
-        } else if (st === 'healing') {
+        } else if (st === 'healing' || st === 'pokemon-potion') {
           phases.walker = `Walker: aguardando cura · WP ${wpNum}`;
         } else if (st === 'capture' || st === 'await-capture') {
           phases.walker = `Walker: aguardando captura · WP ${wpNum}`;
@@ -254,8 +255,10 @@ class EngineRuntime extends EventEmitter {
           'swap-to-hunter': 'Voltando ao Pokémon de caça',
           'revive-hunter': 'Recuperando o Pokémon de caça',
           'recover-hunter': 'Recuperando a formação de caça',
-        })[this.last?.healerPhase] || (st === 'healing' || st === 'healer'
-          ? 'Healer: curando o treinador' : 'Healer: aguardando necessidade de cura');
+        })[this.last?.healerPhase] || (st === 'pokemon-potion'
+          ? 'Healer: usando potion no Pokémon'
+          : (st === 'healing' || st === 'healer'
+            ? 'Healer: curando o treinador' : 'Healer: aguardando necessidade de cura'));
       }
       if (this.modules.includes('looting')) {
         const snapItems = this.adapter?.getSnapshot?.()?.telemetry?.itemsAvailable;
@@ -321,7 +324,7 @@ class EngineRuntime extends EventEmitter {
   }
 
   async setModules(module, enabled, pid, config, recovery = null) {
-    if (!MODULES.includes(module) && module !== 'all') throw Error('Modulo sem motor implementado: ' + module);
+    if (!MODULES.includes(module) && module !== 'all' && module !== 'hunt') throw Error('Modulo sem motor implementado: ' + module);
     if (typeof enabled !== 'boolean') throw Error('Estado do modulo invalido.');
     if (recovery && !recovery.canRestore()) throw Error('Retomada do leitor cancelada.');
     if (!recovery) this.readerIntent++;
@@ -331,8 +334,9 @@ class EngineRuntime extends EventEmitter {
      * ser reativado com a mesma config (automacao reaproveitada). */
     const prevHadWalker = this.modules.includes('walker');
     const wasPaused = this.paused;
+    const selected = module === 'hunt' ? HUNT_MODULES : [module];
     const next = recovery ? recovery.modules : module === 'all' ? (enabled ? [...CORE_MODULES] : []) : enabled
-      ? [...new Set([...this.modules, module])] : this.modules.filter(value => value !== module);
+      ? [...new Set([...this.modules, ...selected])] : this.modules.filter(value => !selected.includes(value));
     if (!next.length) {
       await this.pause();
       this.modules = [];
@@ -340,6 +344,8 @@ class EngineRuntime extends EventEmitter {
     }
     if (!Number.isInteger(pid) || pid <= 0) throw Error('Selecione uma sessao com PID valido.');
     const signature = JSON.stringify(config);
+    const newRoute = pid !== this.pid || JSON.stringify(config?.walker?.waypoints)
+      !== JSON.stringify(this.config?.walker?.waypoints);
     const changed = signature !== this.configSignature || pid !== this.pid;
     const telemetryChanged = JSON.stringify(this.config?.telemetry || null)
       !== JSON.stringify(config?.telemetry || null);
@@ -352,6 +358,11 @@ class EngineRuntime extends EventEmitter {
       && (itemsEnabledWanted(this.config) !== itemsEnabledWanted(config)
         || (itemsEnabledWanted(config) && Number.isInteger(currentObservedRadius)
           && desiredRadiusFor(config) > currentObservedRadius));
+    // Uma confirmação repetida do mesmo estado não deve interromper a caça.
+    if (!recovery && enabled && !this.paused && !changed && !itemsChanged
+        && this.adapter && !this.adapter.closed && this.adapter.providerRunning !== false
+        && next.length === this.modules.length && next.every(name => this.modules.includes(name))
+        && this.compatibility(next, config).ok) return this.state;
     await this.pause();
     if (recovery && !recovery.canRestore()) throw Error('Retomada do leitor cancelada.');
     if (this.adapter && (this.adapter.closed || this.adapter.providerRunning === false
@@ -364,6 +375,9 @@ class EngineRuntime extends EventEmitter {
     if (changed || !this.automation) {
       this.config = structuredClone(config);
       this.automation = createAutomation(structuredClone(config), { now: this.now,
+        routeProgress: prevHadWalker && next.includes('walker') && !newRoute
+          ? (this.automation?.walker?.progressSnapshot?.(this.now())
+            ?? this.automation?.walker?.routeProgress) : null,
         isEnabled: name => this.modules.includes(name),
         stepPlanner: this.plannerFor(),
         hotkeysBlocked: () => this.lastHotkeyAt !== null && this.now() - this.lastHotkeyAt < 250,
@@ -381,6 +395,15 @@ class EngineRuntime extends EventEmitter {
     if (!changed && this.automation && next.includes('walker') && !prevHadWalker
         && this.config?.walker?.startNearestWaypoint === true) {
       this.automation?.walker?.reselectNearest?.();
+    }
+    /* Rota FINITA ja' concluida (`loop:false`, `startNearestWaypoint:false`,
+     * `finished:true`): reativar o Walker com a mesma config reiniciaria o
+     * cursor travado em `finished`. Reinicia a rota preservando timing e
+     * obstaculos validos. Nao age quando `startNearestWaypoint` ja' re-selecionou. */
+    if (!changed && this.automation && next.includes('walker') && !prevHadWalker
+        && this.config?.walker?.startNearestWaypoint !== true
+        && this.automation?.walker?.state?.finished === true) {
+      this.automation?.walker?.restartRoute?.();
     }
     if (!this.adapter) {
       this.connection = new AbortController();
@@ -427,6 +450,10 @@ class EngineRuntime extends EventEmitter {
     this.capabilityBlock = null;
     this.beginStopEpisode();
     this.modules = resolved.modules;
+    const routeActive = this.modules.includes('walker') && config?.walker?.waypoints?.length > 0;
+    const autoStance = config?.target?.combatStanceAuto?.enabled === true || config?.hoenn?.autoStance === true;
+    this.routeDefensivePending = Boolean(routeActive && autoStance &&
+      (this.routeDefensivePending || !prevHadWalker || wasPaused || newRoute));
     this.paused = !enabled && wasPaused;
     this.last = null;
     if (this.automatic && !this.paused) {
@@ -657,12 +684,6 @@ class EngineRuntime extends EventEmitter {
     this.beginStopEpisode();
     this.paused = false;
     this.last = null;
-    /* Retomada com `startNearestWaypoint`: o usuario pode ter pausado e andado
-     * manualmente. Re-seleciona o waypoint mais proximo em vez de continuar
-     * puxando para o indice antigo. Nao afeta quem tem a opcao desligada. */
-    if (this.modules.includes('walker') && this.config?.walker?.startNearestWaypoint === true) {
-      this.automation?.walker?.reselectNearest?.();
-    }
     if (this.automatic) {
       this.timer = setInterval(() => { void this.tick(); }, this.intervalMs);
       this.timer.unref?.();
@@ -811,7 +832,31 @@ class EngineRuntime extends EventEmitter {
       corridorAhead: walkerActive && typeof walker.peekAheadTiles === 'function' ? walker.peekAheadTiles(3) : [],
     };
     const decision = this.frameAutomation.tick(frame, now, frameContext);
+    /* PAUSA DE SEGURANCA POS-MORTE: `frameAutomation` sinaliza
+     * `player-down` + `respawnDetected:true` quando detecta hp=0 seguido de
+     * respawn/teleporte ao Centro Pokemon. Sem isso o bot comecava a andar
+     * dentro do CP (medido: `01:50:16 -> 01:50:22`). Solta a seta, pausa o
+     * runtime e NAO despacha nada. Nao afeta `player-down` sem respawn. */
+    if (decision.phase === 'player-down' && decision.respawnDetected === true) {
+      if (this.adapter?.releaseWalk) {
+        try { await this.bounded(() => this.adapter.releaseWalk(), 'soltar seta', this.adapter.walkTimeoutMs); } catch {}
+      }
+      this.paused = true;
+      this.epoch++;
+      this.stopTimer();
+      this.last = { status: 'player-down', reason: 'respawn-detected', emitted: [],
+        effectVerified: false, respawnDetected: true, hpTrainer: decision.hpTrainer ?? 0 };
+      this.emit('change', this.state);
+      return this.last;
+    }
     const orders = normalizeOrders(decision.orders);
+    /* `#s defensive` inicial da rota: o pedido SO' e' zerado quando o ACK do
+     * `talk` for positivo. Se o comando for cancelado/superseded ou falhar, o
+     * pedido continua pendente e e' re-tentado no proximo frame valido. */
+    if (this.routeDefensivePending && !['interrupted', 'session-changed', 'await-frame'].includes(decision.phase)
+        && decision.hpSummon > 0 && decision.hpTrainer !== 0) {
+      orders.unshift({ name: 'talk', parameter: '#s defensive', extra: { routeDefensive: true } });
+    }
     let chainStep = false;
     if (this.modules.includes('walker') && walker) {
       const walkerOrders = [];
@@ -839,7 +884,7 @@ class EngineRuntime extends EventEmitter {
        * como interruptor do despacho. O piso do motor e' `MIN_INTERVAL_MS`. */
       const chainIntervalMs = Number(telemetry.intervalMs);
       const limitedChain = this.mapProvider && telemetry.mode === 'chain'
-        && chainIntervalMs >= MIN_INTERVAL_MS
+        && chainIntervalMs >= Math.min(Number.isFinite(MIN_INTERVAL_MS) ? MIN_INTERVAL_MS : 50, 50)
         && Number.isInteger(telemetry.seq);
       const ready = limitedChain && chainFrameReady(snapshot);
       const reconciliation = ready && !repeated ? walker.reconcileChain(sample) : null;
@@ -850,7 +895,12 @@ class EngineRuntime extends EventEmitter {
 
       const remainingWindowMs = () => {
         const ageMs = Math.max(0, snapshot.ageMs ?? now - (telemetry.sampledAtMs ?? now));
-        return Math.max(0, (Number.isFinite(chainIntervalMs) ? chainIntervalMs : PROD_MIN_INTERVAL_MS) - ageMs);
+        const interval = Number.isFinite(chainIntervalMs) ? chainIntervalMs : PROD_MIN_INTERVAL_MS;
+        const raw = Math.max(0, interval - ageMs);
+        if (interval < 250 && !snapshot.stale && ageMs <= Math.max(250, interval * 3)) {
+          return Math.max(raw, interval);
+        }
+        return raw;
       };
       const computeWindowOpts = () => {
         if (decision.pokemonFollow?.mode === 'dynamic' && decision.pokemonFollow.holdWalker === false
@@ -890,7 +940,8 @@ class EngineRuntime extends EventEmitter {
         if (!walkerOrders.length && decision.walk?.reason === 'await-position-sample'
             && decision.pokemonFollow?.status === 'release') {
           const windowMs = remainingWindowMs();
-          if (windowMs >= 300 && walker.openChainWindow(sample, now, windowMs, null, computeWindowOpts())) {
+          const minWindowMs = Math.min(300, Math.max(20, Math.round((Number.isFinite(chainIntervalMs) ? chainIntervalMs : 500) * 0.5)));
+          if (windowMs >= minWindowMs && walker.openChainWindow(sample, now, windowMs, null, computeWindowOpts())) {
             decision.walk = walker.stepChain(sample, walkerRecorder, now);
           }
         }
@@ -1005,6 +1056,11 @@ class EngineRuntime extends EventEmitter {
           break;
         }
         if (isChainWalk) walker.settleChainStep(isPositiveAck(ack), ack);
+        /* `#s defensive` inicial: so' considera entregue com ACK positivo. Sem
+         * isso o pedido continua pendente e e' re-tentado. */
+        if (order.extra?.routeDefensive && isPositiveAck(ack) && epoch === this.epoch) {
+          this.routeDefensivePending = false;
+        }
         const combatPhase = decision.combatPhase ?? decision.phase;
         if (isPositiveAck(ack) && (combatPhase === 'combo' || combatPhase === 'skill')
             && (order.name === 'potion' || order.name === 'talk')) {
@@ -1096,6 +1152,10 @@ class EngineRuntime extends EventEmitter {
         }
         return null;
       });
+      if (this.routeDefensivePending && !gateReason(snapshot)
+          && snapshot.telemetry.ownPokemon?.healthPercent > 0 && snapshot.telemetry.healthPercent !== 0) {
+        recorder.events.unshift({ name: 'talk', parameter: '#s defensive', extra: { routeDefensive: true } });
+      }
       for (const event of recorder.events) {
         if (!this.adapter.supportedCommands.includes(event.name)) throw Error('Comando sem suporte: ' + event.name);
         encodeCommand(1, event.name, event.parameter, event.extra);
@@ -1134,6 +1194,10 @@ class EngineRuntime extends EventEmitter {
           if (isPositiveAck(ack)) this.automation.recordHealerDispatch(event.extra.healerStage, this.now());
           else this.automation.rejectHealerCommand();
         } else if (!isPositiveAck(ack)) throw Error('Comando sem ACK positivo: ' + event.name);
+        /* `#s defensive` inicial: so' limpa o pedido com ACK positivo. */
+        if (event.extra?.routeDefensive && isPositiveAck(ack) && epoch === this.epoch) {
+          this.routeDefensivePending = false;
+        }
         if (event.name === 'attack' && epoch === this.epoch) {
           this.automation.recordAttackDelivery(event.parameter, current.telemetry, this.now());
         }

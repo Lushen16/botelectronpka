@@ -208,3 +208,21 @@ test('minimapa segue posição projetada em tempo real e recarrega quando o OTMM
   await new Promise(setImmediate);
   assert.equal(regions.at(-1).mtime, 200);
 });
+
+test('aviso de trecho bloqueado fica sobreposto em minimap-body e não some no meio da checagem ao clicar no mapa', async () => {
+  const ui = painel();
+  await new Promise(setImmediate);
+  const body = ui.localizar(elem => elem.className === 'minimap-body');
+  const warning = ui.localizar(elem => elem.className === 'minimap-route-warning');
+  assert.ok(body.filhos.includes(warning), 'routeWarning deve ficar dentro de minimap-body para não causar reflow');
+  assert.equal(warning.hidden, false);
+
+  const walkBtn = ui.localizar(elem => elem.atributos.get('aria-label') === 'Adicionar Walk pelo mapa');
+  walkBtn.emit('click');
+  ui.canvas.emit('pointermove', ui.pointer(106));
+  ui.canvas.emit('pointerdown', ui.pointer(106));
+  ui.canvas.emit('pointerup', ui.pointer(106));
+  assert.equal(warning.hidden, false);
+  await new Promise(setImmediate);
+  assert.equal(warning.hidden, false);
+});

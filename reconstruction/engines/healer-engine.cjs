@@ -197,7 +197,7 @@ function createHealerEngine(config, options = {}) {
 
 const CLEAR_TIMEOUT_MS = 45000;
 const SWAP_TIMEOUT_MS = 12000;
-const REVIVE_SETTLE_MS = 1000;
+const REVIVE_SETTLE_MS = 450;
 const RECOVERY_COOLDOWN_MS = 15000;
 
 function healerSequenceSettings(config) {
@@ -218,7 +218,7 @@ function healerSequenceSettings(config) {
   return {
     healerName, hunterName, autoHunter, healerKey, hunterKey, reviveKey, threshold,
     move: 'm' + fields.healMoveSlot,
-    resolveMs: Number.isInteger(fields.healResolveMs) ? Math.max(1000, Math.min(15000, fields.healResolveMs)) : 3000,
+    resolveMs: Number.isInteger(fields.healResolveMs) ? Math.max(500, Math.min(15000, fields.healResolveMs)) : 1500,
   };
 }
 
@@ -264,6 +264,10 @@ function createSafeHealerCycle(config) {
 
   function enabled(canSwitchByName, frame = null) {
     if (!setup) return false;
+    if (setup.autoHunter && frame) {
+      const hunterName = hunterNameFor(frame);
+      if (!hunterName || normalizeName(hunterName) === normalizeName(setup.healerName)) return false;
+    }
     if ((setup.healerKey && setup.hunterKey) || canSwitchByName) return true;
     if (!frame) return false;
     const hKey = resolveSwapHotkey(frame, setup.healerName, setup.healerKey);
@@ -346,6 +350,18 @@ function createSafeHealerCycle(config) {
       if (Number.isInteger(count) && (lastCount === null || count < lastCount)) deadline = now + CLEAR_TIMEOUT_MS;
       if (Number.isInteger(count)) lastCount = count;
       if (now >= deadline) return finish(seq, now, true);
+      /* HP do treinador ja' recuperou durante a espera/respawn: nao ha o que
+       * curar. Com o caca ativo (nunca trocamos para o healer, ou ja'
+       * voltamos), encerra LIMPO em vez de reentrar em `healer-clearing` com
+       * HP cheio (bug medido no log real: `01:47:41..01:47:56` com hp 100%).
+       * Se o healer ainda estiver fora na arena, primeiro traz o caca de
+       * volta (`recover-hunter`) e so' entao finaliza limpo. */
+      if (Number.isFinite(hp) && hp > setup.threshold) {
+        if (observedPokemon(frame, activeHunterName)) return finish(seq, now, false);
+        if (observedPokemon(frame, setup.healerName) && hunterReturnAvailable) {
+          return swap(activeHunterName, hunterKey, 'recover-hunter', seq, now, 'recover-hunter');
+        }
+      }
       if (count !== 0 || !canStart) return { phase };
       /* REVALIDACAO antes de apertar a tecla da healer. */
       if (healerDead(frame)) return finish(seq, now, true);
@@ -364,6 +380,9 @@ function createSafeHealerCycle(config) {
     const observedAfterSwap = swapSeq === null || (Number.isInteger(seq) && seq > swapSeq);
     if (phase === 'recover-hunter') {
       if (observedAfterSwap && observedPokemon(frame, activeHunterName)) {
+        /* Hunter ja' voltou com HP acima do limiar: cura nao e' mais
+         * necessaria. Encerra LIMPO, sem reentrar em `healer-clearing`. */
+        if (Number.isFinite(hp) && hp > setup.threshold) return finish(seq, now, false);
         return count > 0 ? clear(now, count) : finish(seq, now, true);
       }
       return now >= deadline ? finish(seq, now, true) : { phase };
@@ -380,6 +399,8 @@ function createSafeHealerCycle(config) {
     if (failed || now >= deadline || (fresh && Number.isInteger(count) && count > 0)) {
       failed = false;
       if (observedAfterSwap && observedPokemon(frame, activeHunterName)) {
+        /* Aborto de volta ao hunter com HP ja' cheio: encerra limpo. */
+        if (Number.isFinite(hp) && hp > setup.threshold) return finish(seq, now, false);
         return count > 0 ? clear(now, count) : finish(seq, now, true);
       }
       if (!hunterReturnAvailable) {

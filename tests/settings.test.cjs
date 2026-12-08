@@ -182,12 +182,12 @@ test('telemetry invalid mode or executableSha256 throws', () => {
   assert.throws(() => settings.validateConfig(badSha), /telemetry\.executableSha256/u);
 });
 
-test('telemetry intervalMs outside 2000..60000 throws', () => {
+test('telemetry intervalMs outside 50..60000 throws', () => {
   const uiSchema = require('../reconstruction/app/ui/schema.js');
-  for (const intervalMs of [1000, 99999]) {
+  for (const intervalMs of [25, 99999]) {
     const config = uiSchema.createConfig();
     config.tools.telemetry.intervalMs = intervalMs;
-    assert.throws(() => settings.validateConfig(config), /telemetry\.intervalMs deve estar entre 2000 e 60000\./u);
+    assert.throws(() => settings.validateConfig(config), /telemetry\.intervalMs deve estar entre 50 e 60000\./u);
   }
 });
 

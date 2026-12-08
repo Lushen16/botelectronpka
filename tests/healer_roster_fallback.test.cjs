@@ -23,6 +23,26 @@ const path = require('node:path');
 const { createHealerEngine } = require(path.join(__dirname, '..', 'reconstruction', 'engines', 'healer-engine.cjs'));
 const healerModel = require('../reconstruction/app/ui/healer-model.js');
 
+test('retomar com healer ativo não solicita nova ativação a cada snapshot', async () => {
+  const session = { pid: 7, online: true, ageMs: 0, telemetry: { nativeVerified: true,
+    pulseVersion: 3, mode: 'chain', ownPokemon: { name: 'Dugtrio', healthPercent: 60 } } };
+  const config = { healer: { healHpPercent: 40, healPokemonName: 'Dugtrio' } };
+  let starts = 0;
+  const auto = healerModel.createAutomatic({ start: async () => { starts++; } });
+  const runtime = { pid: 7, modules: ['walker'], paused: false };
+  await auto.sync(config, session, runtime);
+  runtime.modules.push('healer');
+  for (let i = 0; i < 10; i++) {
+    auto.pause();
+    auto.resume(true);
+    await auto.sync(config, session, runtime);
+  }
+  assert.equal(starts, 1);
+  config.healer.healHpPercent = 45;
+  await auto.sync(config, session, runtime);
+  assert.equal(starts, 2);
+});
+
 test('Healer detects the observed Pokémon and accepts a fresh chain session with no roster', () => {
   const ownPokemon = { name: 'Dugtrio', healthPercent: 35 };
   const telemetry = { nativeVerified: true, pulseVersion: 3, ownPokemon, mode: 'chain', intervalMs: 5000 };

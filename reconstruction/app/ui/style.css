@@ -312,6 +312,14 @@ progress::-webkit-progress-value { background: linear-gradient(90deg, #279d58, #
 .hunt-actions > button { min-height: 34px; font-size: 12px; font-weight: 650; }
 .hunt-actions > .target-status { flex-basis: 100%; margin: 0; }
 .hunt-cycle .cycle-box { border: 0; background: transparent; padding: 0; }
+/* O texto muda durante a caça. Reserve duas linhas para manter o editor
+   na mesma posição enquanto o usuário digita; mensagens longas têm rolagem. */
+.hunt-actions > .target-status, .hunt-cycle .cycle-text {
+  line-height: 1.4;
+  block-size: 2.8em;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
 footer { flex: none; padding-top: 6px; color: var(--muted); font-size: 10px; }
 .bot-workspace, .target-workspace, .walker-workspace, .hoenn-workspace {
   display: grid;
@@ -503,6 +511,8 @@ button.recording { background: #a31224; border-color: #e62b3e; color: #fff; }
 .tools-workspace { max-width: 390px; min-height: 100%; }
 .tools-workspace .fields { padding: 0; }
 .tools-shortcuts { margin-bottom: 10px; }
+.tools-telemetry { margin-top: 12px; }
+.tools-telemetry .group { margin-top: 10px; }
 .tools-instance { margin-top: 12px; }
 .tools-instance-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; }
 .tools-instance-state p { margin: 2px 0 0; }
@@ -603,7 +613,7 @@ button.recording { background: #a31224; border-color: #e62b3e; color: #fff; }
 .minimap-toolbar .minimap-tool.selected { background: #175c31; border-color: #2a9152; }
 .minimap-toolbar .minimap-load { flex: 2; padding: 0 6px; white-space: nowrap; font-size: 10px; }
 .minimap-source { margin: 0; padding: 3px 10px; color: var(--muted); font-size: 9px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.minimap-route-warning { margin: 0; padding: 4px 10px; color: #fca5a5; font-size: 11px; }
+.minimap-route-warning { position: absolute; top: 8px; right: 8px; z-index: 2; max-width: calc(100% - 96px); margin: 0; padding: 4px 10px; border: 1px solid #f8717166; border-radius: 999px; background: #45101ce6; color: #fecaca; font-size: 10px; pointer-events: none; box-shadow: 0 2px 6px #000a; }
 .minimap-hint.map-warning { color: #fecaca; background: #45101c; }
 .walker-workspace.map-expanded { grid-template-columns: minmax(0, 1fr); }
 .walker-workspace.map-expanded .walker-sidebar { display: none; }

@@ -231,30 +231,25 @@ function showLook(look, pinned) {
 const routeStore = createRouteStore(path.join(dataRoot, 'routes'));
 
 async function handlePauseHotkey() {
-  if (!engineRuntime) return;
-  const st = engineRuntime.state;
-  const activeMods = Array.isArray(st?.modules) ? st.modules : [];
-  if (!activeMods.length) {
-    engineRuntime.cancelReaderRestore?.();
-    if (window && !window.isDestroyed()) {
-      window.webContents.send('pka:notice', { kind: 'info', message: 'Nenhum módulo ativo para pausar.' });
-    }
-    return;
-  }
+  if (!engineRuntime || !activeController) return;
+  const state = engineRuntime.state;
+  const starting = state.modules.length === 0;
   try {
-    const next = await engineRuntime.togglePause();
-    if (window && !window.isDestroyed() && activeController) {
-      window.webContents.send('pka:snapshot', activeController.snapshot());
+    const snapshot = await activeController.invoke('pka:pause');
+    if (window && !window.isDestroyed()) {
+      window.webContents.send('pka:snapshot', snapshot);
       window.webContents.send('pka:notice', {
         kind: 'info',
-        message: next?.paused ? 'Módulos do bot pausados.' : 'Módulos do bot retomados.',
+        message: snapshot.runtime.paused ? 'Módulos do bot pausados.'
+          : starting ? 'Cavebot e Combate iniciados.' : 'Módulos do bot retomados.',
       });
     }
   } catch (error) {
     if (window && !window.isDestroyed()) {
       window.webContents.send('pka:notice', {
         kind: 'error',
-        message: st.paused ? error.message : ('Não foi possível pausar: ' + error.message),
+        message: starting ? 'Não foi possível iniciar Cavebot e Combate. ' + error.message
+          : state.paused ? error.message : ('Não foi possível pausar: ' + error.message),
       });
     }
   }
@@ -632,6 +627,7 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
       return build && build.path && !build.supported ? { ...state, error: 'unsupported-build' } : state;
     },
     togglePause: () => engineRuntime.togglePause(),
+    cancelReaderRestore: () => engineRuntime.cancelReaderRestore?.(),
     updateConfig: config => engineRuntime.updateConfig?.(runtimeConfig(config)),
     setModules: async (module, enabled, pid, config) => {
       if (enabled && !simEnabled && Number.isInteger(pid) && pid > 0) {
@@ -802,6 +798,8 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
   window.removeMenu();
   let lastMonitorSeq = null;
   let lastMonitorTraceSeq = null;
+  let lastMonitorWriteAt = 0;
+  let lastMonitorKey = '';
   const monitorLogPath = path.join(root, 'local-data', 'walker-live-monitor.jsonl');
   if (!smoke && !audit && !liveAudit && !liveChannelAudit && process.env.PKA_WALK_MONITOR !== '0') {
     try {
@@ -835,7 +833,28 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
       const wp = idx !== null && wps[idx] ? { action: wps[idx].action, pos: wps[idx].pos } : null;
       const projWp = projIdx !== null && wps[projIdx] ? { action: wps[projIdx].action, pos: wps[projIdx].pos } : null;
       const trace = rtState.walker?.trace?.at(-1) || null;
-      const freshTrace = trace && trace.seq !== lastMonitorTraceSeq ? (lastMonitorTraceSeq = trace.seq, trace) : null;
+      const freshTrace = trace && trace.seq !== lastMonitorTraceSeq ? trace : null;
+      /* THROTTLE: a 250 ms o `change`/`sample` dispara 8..15x/s. Escrever
+       * sincrono nessa taxa e' desperdicio. Uma linha por transicao real
+       * (max. 1/s); `lifecycle` nunca e' suprimido. A chave resume justamente o
+       * que muda o diagnostico: modulos, pausa, indice, fase, minimizacao,
+       * falha do sink, obstaculos e bloqueio. */
+      const monitorKey = JSON.stringify([
+        walkerActive, targetActive, !!rtState.paused, idx,
+        engineRuntime?.last?.status || '',
+        rtState.walker?.windowMinimized === true,
+        rtState.walker?.sinkError || '',
+        rtState.walker?.obstacles?.length ?? 0,
+        Boolean(freshTrace?.bloqueio),
+      ]);
+      if (event !== 'lifecycle') {
+        if (monitorKey === lastMonitorKey && Date.now() - lastMonitorWriteAt < 1000) return;
+        lastMonitorKey = monitorKey;
+        lastMonitorWriteAt = Date.now();
+      }
+      /* Consome a trace SO quando a linha vai ser gravada: uma amostra
+       * suprimida nao pode engolir a proxima trace. */
+      if (freshTrace) lastMonitorTraceSeq = freshTrace.seq;
       const cheb = (a, b) => (a && b && a.z === b.z ? Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)) : null);
       const entry = {
         at: new Date().toISOString(),
@@ -941,10 +960,33 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
       extra: { code: info?.code ?? null, signal: info?.signal ?? null, lastReaderSeq: info?.lastFrame?.seq ?? null } });
     void supervisor.request('reader-exit');
   });
+  let lastUiSnapshotAt = 0;
+  let uiSnapshotTimer = null;
+  let lastUiCriticalKey = '';
+  const flushUiSnapshot = () => {
+    if (uiSnapshotTimer) {
+      clearTimeout(uiSnapshotTimer);
+      uiSnapshotTimer = null;
+    }
+    if (window && !window.isDestroyed()) {
+      lastUiSnapshotAt = Date.now();
+      window.webContents.send('pka:snapshot', controller.snapshot());
+    }
+  };
   engineRuntime?.on?.('change', () => {
     recordWalkMonitor('change');
-    if (window && !window.isDestroyed()) window.webContents.send('pka:snapshot', controller.snapshot());
     const state = engineRuntime.state;
+    const criticalKey = JSON.stringify([state.paused, state.status, state.modules, state.error || '']);
+    const now = Date.now();
+    if (criticalKey !== lastUiCriticalKey || now - lastUiSnapshotAt >= 120) {
+      lastUiCriticalKey = criticalKey;
+      flushUiSnapshot();
+    } else if (!uiSnapshotTimer) {
+      uiSnapshotTimer = setTimeout(() => {
+        uiSnapshotTimer = null;
+        flushUiSnapshot();
+      }, 120);
+    }
     if (state.status === 'input-uncertain') {
       const fault = engineRuntime.last?.faults?.at(-1);
       recordLifecycle({ event: 'fault', reason: 'input-uncertain', origin: 'transport', extra: {
@@ -957,7 +999,14 @@ const ready = !hasSingleInstanceLock ? Promise.resolve() : app.whenReady().then(
       window.webContents.send('pka:notice', { kind: 'error', message: state.error });
     }
   });
-  window.on('closed', () => { monitor?.close(); void engineRuntime?.close().catch(error => failures.push({ kind: 'runtime-close', message: error.message })); });
+  window.on('closed', () => {
+    if (uiSnapshotTimer) {
+      clearTimeout(uiSnapshotTimer);
+      uiSnapshotTimer = null;
+    }
+    monitor?.close();
+    void engineRuntime?.close().catch(error => failures.push({ kind: 'runtime-close', message: error.message }));
+  });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.once('did-finish-load', () => {
     if (lastProviderState?.error && window && !window.isDestroyed()) {

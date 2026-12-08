@@ -165,8 +165,18 @@ class RpmCombatRuntime extends WalkerInputRuntime {
     this.revivePending = null; this.combatActive = false;
   }
 
-  async setModules(module, enabled, pid, config) {
+  async setModules(module, enabled, pid, config, { deferStart = false } = {}) {
     if (typeof enabled !== 'boolean') throw Error('Estado do modulo invalido.');
+    if (module === 'hunt' && enabled) {
+      if (this.modules.length) throw Error('Pare os módulos antes de iniciar a hunt em conjunto.');
+      await this.setModules('target', true, pid, config, { deferStart: true });
+      try {
+        return await this.setModules('walker', true, pid, config);
+      } catch (error) {
+        await this.setModules('all', false);
+        throw error;
+      }
+    }
     if (module === 'healer') return this.setHealer(enabled, pid, config);
     if (!enabled && module === 'all') {
       await super.setModules('all', false);
@@ -235,7 +245,10 @@ class RpmCombatRuntime extends WalkerInputRuntime {
     this.retryCombatSnapshot = null; this.retryCombatAt = -Infinity;
     this.queue = []; this.lastCombatSnapshot = null; this.revivePending = null; this.combatActive = false;
     if (!this.modules.includes('target')) this.modules.push('target');
-    this.paused = false; this.last = null; this.startTimer(); this.changed();
+    this.last = null;
+    if (!deferStart) {
+      this.paused = false; this.startTimer(); this.changed();
+    }
     return this.state;
   }
 

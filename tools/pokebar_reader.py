@@ -126,9 +126,14 @@ def parse_cooldown_pair(text):
 class PokebarReader:
     """Leitor zero-scan da Pokebar com cache validado do VA de `contentsPanel`."""
 
-    def __init__(self, ui_root_rva=DEFAULT_UI_ROOT_RVA, max_bfs=2048):
+    def __init__(self, ui_root_rva=DEFAULT_UI_ROOT_RVA, max_bfs=2048,
+                 label_text_offset=None, label_draw_text_offset=None):
         self.ui_root_rva = int(ui_root_rva)
         self.max_bfs = int(max_bfs)
+        self.label_text_offset = UILABEL_TEXT_OFFSET if label_text_offset is None else int(label_text_offset)
+        self.label_draw_text_offset = (
+            UILABEL_DRAW_TEXT_OFFSET if label_draw_text_offset is None else int(label_draw_text_offset)
+        )
         self._contents_panel_va = None
 
     def _is_valid_contents_panel(self, read, va):
@@ -180,10 +185,10 @@ class PokebarReader:
         return None
 
     def _read_label_text(self, read, va):
-        text = read_std_string(read, va + UILABEL_TEXT_OFFSET)
+        text = read_std_string(read, va + self.label_text_offset)
         if text is not None:
             return text
-        return read_std_string(read, va + UILABEL_DRAW_TEXT_OFFSET)
+        return read_std_string(read, va + self.label_draw_text_offset)
 
     def _read_slot(self, read, slot_va):
         slot_id = read_std_string(read, slot_va + UI_ID_OFFSET)

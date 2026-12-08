@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { openChainAdapter } = require('../reconstruction/telemetry/chain-adapter.cjs');
+const { openChainAdapter, formatSilentTalkCommand } = require('../reconstruction/telemetry/chain-adapter.cjs');
 const { createChainProvider } = require('../reconstruction/telemetry/chain-provider.cjs');
 const { createSeededRandom } = require('../reconstruction/engines/seeded-random.cjs');
 const { createLiveSink } = require('../reconstruction/telemetry/input-sink.cjs');
@@ -338,9 +338,9 @@ test('walker-input-ui aceita sessao chain nao-stale com ageMs=4500', () => {
   assert.deepEqual(pos, { x: 2970, y: 2265, z: 7 });
 });
 
-test('T5: PROD_MIN_INTERVAL_MS >= 5000 e provider inclui --no-scan', () => {
-  const { PROD_MIN_INTERVAL_MS } = require('../reconstruction/telemetry/chain-provider.cjs');
-  assert.ok(PROD_MIN_INTERVAL_MS >= 5000);
+test('T5: padrao de producao respeita o piso do leitor e provider inclui --no-scan', () => {
+  const { MIN_INTERVAL_MS, PROD_MIN_INTERVAL_MS } = require('../reconstruction/telemetry/chain-provider.cjs');
+  assert.ok(PROD_MIN_INTERVAL_MS >= MIN_INTERVAL_MS && PROD_MIN_INTERVAL_MS >= 50);
   const spawned = [];
   const child = { stdout: { setEncoding() {}, on() {}, removeAllListeners() {} }, on() {}, removeAllListeners() {}, kill() {} };
   const provider = createChainProvider({
@@ -352,6 +352,24 @@ test('T5: PROD_MIN_INTERVAL_MS >= 5000 e provider inclui --no-scan', () => {
   provider.start(() => {});
   assert.ok(spawned[0].args.includes('--no-scan'));
   provider.stop();
+});
+
+test('T5: chain-adapter repassa o intervalo configurado ao provider ate MIN_INTERVAL_MS', async () => {
+  const { MIN_INTERVAL_MS, PROD_MIN_INTERVAL_MS } = require('../reconstruction/telemetry/chain-provider.cjs');
+  const cases = [[undefined, PROD_MIN_INTERVAL_MS], [MIN_INTERVAL_MS, MIN_INTERVAL_MS],
+    [MIN_INTERVAL_MS - 1, MIN_INTERVAL_MS], [MIN_INTERVAL_MS + 17, MIN_INTERVAL_MS + 17]];
+  for (const [wanted, expected] of cases) {
+    const intervals = [];
+    const adapter = await openChainAdapter({
+      pid: 7, config: { telemetry: { intervalMs: wanted } }, sink: fakeSink(),
+      clientHotkeysLoader: () => ({ available: false }),
+      providerFactory(options) { intervals.push(options.intervalMs); return fakeProvider(); },
+    });
+    try {
+      assert.deepEqual(intervals, [expected]);
+      assert.equal(adapter.intervalMs, expected);
+    } finally { await adapter.close(); }
+  }
 });
 
 test('T3: mode replay usa replayAdapter com zero spawns e adapterFor padrao e chain', async () => {
@@ -406,7 +424,7 @@ test('chain-adapter aceita hotkey, combo, potion numerico, attackTile e useWith 
   assert.deepEqual(sink.calls, [
     ['potion', 'F5'],
     ['potion', '3'],
-    ['talk', '!autocombo'],
+    ['talk', '#s !autocombo'],
     ['attackTile', 2, -1],
     ['potion', 'F9'],
     ['clickTile', 1, 1],
@@ -538,4 +556,187 @@ test('executable-profile expoe uiRootRva 0x3a39648 para b2d5c5ea e createChainPr
   const idx = spawned[0].args.indexOf('--ui-root-rva');
   assert.ok(idx >= 0 && spawned[0].args[idx + 1] === '0x3a39648');
   provider.stop();
+});
+
+test('executable-profile expoe offsets do build-2026-12-08 (e485b0cf) e chain-adapter propaga --type-offset e --ui-label-*-offset', async () => {
+  const profile = require('../reconstruction/executable-profile.cjs');
+  const SHA_E485 = 'e485b0cf3b2fee5cd63b7a79ca9eaea6d0a43de4ee0b2427805faa0f389e50c2';
+  assert.equal(profile.chainRvaFor(SHA_E485), '0x3A97EA8');
+  assert.equal(profile.creatureChainRvaFor(SHA_E485), '0x3a8fa10');
+  assert.equal(profile.typeOffsetFor(SHA_E485), '0x15E');
+  assert.equal(profile.mapTileBlocksRvaFor(SHA_E485), '0x3a99350');
+  assert.equal(profile.tileVtableRvaFor(SHA_E485), '0x20508c8');
+  assert.equal(profile.itemVtableRvaFor(SHA_E485), '0x2054780');
+  assert.equal(profile.itemIdOffsetFor(SHA_E485), '0xDE');
+  assert.equal(profile.uiRootRvaFor(SHA_E485), '0x3a99918');
+  assert.equal(profile.uiLabelTextOffsetFor(SHA_E485), '0x4D0');
+  assert.equal(profile.uiLabelDrawTextOffsetFor(SHA_E485), '0x4F0');
+
+  const spawned = [];
+  const child = { stdout: { setEncoding() {}, on() {}, removeAllListeners() {} }, on() {}, removeAllListeners() {}, kill() {} };
+  const adapter = await openChainAdapter({
+    pid: 4964,
+    config: { telemetry: { mode: 'chain', executableSha256: SHA_E485 } },
+    providerFactory: opts => createChainProvider({
+      mode: 'live',
+      ...opts,
+      spawnImpl: (cmd, args) => { spawned.push({ cmd, args }); return child; },
+    }),
+    sink: { step() { return { accepted: true }; }, releaseWalk: async () => true },
+    clientHotkeysLoader: () => ({ available: false, pokebar: {} }),
+  });
+  try {
+    assert.equal(spawned.length, 1);
+    const args = spawned[0].args;
+    for (const [flag, val] of [
+      ['--chain-rva', '0x3A97EA8'],
+      ['--creature-chain-rva', '0x3a8fa10'],
+      ['--type-offset', '0x15E'],
+      ['--tile-blocks-rva', '0x3a99350'],
+      ['--tile-vtable-rva', '0x20508c8'],
+      ['--item-vtable-rva', '0x2054780'],
+      ['--item-id-offset', '0xDE'],
+      ['--ui-root-rva', '0x3a99918'],
+      ['--ui-label-text-offset', '0x4D0'],
+      ['--ui-label-draw-text-offset', '0x4F0'],
+    ]) {
+      const i = args.indexOf(flag);
+      assert.ok(i >= 0, `faltou flag ${flag}`);
+      assert.equal(args[i + 1], val);
+    }
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('formatSilentTalkCommand prefixa #s em moves, combos e talkactions sem alterar falas livres nem duplicar #', async () => {
+  assert.equal(formatSilentTalkCommand('m4'), '#s m4');
+  assert.equal(formatSilentTalkCommand('m12'), '#s m12');
+  assert.equal(formatSilentTalkCommand('m1,m2'), '#s m1,m2');
+  assert.equal(formatSilentTalkCommand('m1, m2'), '#s m1, m2');
+  assert.equal(formatSilentTalkCommand('!pokestop'), '#s !pokestop');
+  assert.equal(formatSilentTalkCommand('!autocombo'), '#s !autocombo');
+  assert.equal(formatSilentTalkCommand('!autocombo', 'combo'), '#s !autocombo');
+  assert.equal(formatSilentTalkCommand('giga drain', 'combo'), '#s giga drain');
+  assert.equal(formatSilentTalkCommand('#s m4'), '#s m4');
+  assert.equal(formatSilentTalkCommand('#y oi'), '#y oi');
+  assert.equal(formatSilentTalkCommand('hi'), 'hi');
+  assert.equal(formatSilentTalkCommand('yes'), 'yes');
+  assert.equal(formatSilentTalkCommand('   '), '');
+
+  const provider = fakeProvider();
+  const calls = [];
+  const sink = {
+    talk(text) { calls.push(text); return { accepted: true, queuedAtMs: 1 }; },
+  };
+  const adapter = await openChainAdapter({ pid: 7, config: { telemetry: { mode: 'chain' } }, provider, sink });
+  try {
+    assert.equal((await adapter.command('talk', 'm4')).delivered, true);
+    assert.equal((await adapter.command('talk', 'm1,m2')).delivered, true);
+    assert.equal((await adapter.command('talk', '!pokestop')).delivered, true);
+    assert.equal((await adapter.command('talk', '!autocombo')).delivered, true);
+    assert.equal((await adapter.command('combo', 'm1, m2')).delivered, true);
+    assert.equal((await adapter.command('combo', 'giga drain')).delivered, true);
+    assert.equal((await adapter.command('talk', '#s m4')).delivered, true);
+    assert.equal((await adapter.command('talk', '#y oi')).delivered, true);
+    assert.equal((await adapter.command('talk', 'hi')).delivered, true);
+    assert.equal((await adapter.command('talk', 'yes')).delivered, true);
+
+    assert.deepEqual(calls, [
+      '#s m4',
+      '#s m1,m2',
+      '#s !pokestop',
+      '#s !autocombo',
+      '#s m1, m2',
+      '#s giga drain',
+      '#s m4',
+      '#y oi',
+      'hi',
+      'yes',
+    ]);
+
+    const blank = await adapter.command('talk', '   ');
+    assert.equal(blank.delivered, false);
+    const tooLong = await adapter.command('talk', '!' + 'a'.repeat(198));
+    assert.equal(tooLong.delivered, false);
+    assert.match(tooLong.error, /200/);
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('config.otml extrai ACTION_1..ACTION_12 de pokemonProfile do perfil ativo', () => {
+  const { parseOtmlPokebarHotkeys } = require('../reconstruction/client-hotkeys.cjs');
+  const slots = Array.from({ length: 12 }, (_, i) => i + 1);
+  const actions = slots.map(slot => [
+    `      ACTION_${slot}:`, '        keys:', '          chatDisabled:', '            primaryKey:',
+    `              key: F${slot}`,
+  ].join('\n'));
+  const otml = [
+    'hotkeysConfigSettings:', '  hotkeyProfile_1:', '    pokemonProfile:', '      ACTION_4: Q',
+    '  hotkeyProfile_2:', '    pokebarProfile:', '      POKEBAR_1: Alt+1',
+    '    pokemonProfile:', ...actions, '      ACTION_13: F1',
+  ].join('\n');
+
+  const profile = parseOtmlPokebarHotkeys(otml, 2);
+  assert.equal(profile.available, true);
+  assert.equal(profile.profileIndex, 2);
+  assert.deepEqual(profile.pokebar, { 1: 'alt+1' });
+  assert.deepEqual(profile.moveHotkeys, Object.fromEntries(slots.map(slot => [slot, `f${slot}`])));
+  assert.deepEqual(parseOtmlPokebarHotkeys(otml, 3).moveHotkeys, { 4: 'q' });
+});
+
+test('talk envia move unico pela hotkey mapeada e usa chat para os demais textos', async () => {
+  let available = true;
+  const provider = fakeProvider();
+  const calls = [];
+  const sink = {
+    async potionAsync(key) { calls.push(['key', key]); return { accepted: true, queuedAtMs: 42 }; },
+    async talkAsync(text) { calls.push(['talk', text]); return { accepted: true, queuedAtMs: 43 }; },
+  };
+  const adapter = await openChainAdapter({ pid: 7, provider, sink,
+    clientHotkeysLoader: () => ({ available, moveHotkeys: { 1: 'f1', 4: 'f4', 5: ' ' } }),
+  });
+  try {
+    assert.deepEqual(await adapter.command('talk', { text: ' M4 ' }), {
+      status: 0, ok: true, delivered: true, transport: 'PostMessageW', queuedAtMs: 42, slot: 4, hotkey: 'f4',
+    });
+    assert.deepEqual(adapter.getSnapshot().telemetry.clientHotkeys.moveHotkeys, { 1: 'f1', 4: 'f4', 5: ' ' });
+    for (const input of ['m13', 'm1,m2', 'm5', '!pokestop', 'hi']) {
+      assert.equal((await adapter.command('talk', input)).transport, 'PostMessageW+WM_CHAR');
+    }
+    available = false;
+    provider.emit({ seq: 1 });
+    assert.equal((await adapter.command('talk', 'm4')).transport, 'PostMessageW+WM_CHAR');
+    assert.deepEqual(calls, [
+      ['key', 'f4'], ['talk', '#s m13'], ['talk', '#s m1,m2'], ['talk', '#s m5'],
+      ['talk', '#s !pokestop'], ['talk', 'hi'], ['talk', '#s m4'],
+    ]);
+  } finally { await adapter.close(); }
+});
+
+test('chain-adapter aguarda as acoes de tile e hotkey assincronas quando disponiveis', async () => {
+  const provider = fakeProvider();
+  const calls = [];
+  const sink = {};
+  for (const method of ['potion', 'attackTile', 'clickTile', 'useWithTile']) {
+    sink[method] = () => assert.fail(`${method}Async deve ter prioridade`);
+    sink[method + 'Async'] = async (...args) => {
+      calls.push([method, ...args]);
+      return { accepted: true, queuedAtMs: 42 };
+    };
+  }
+  const adapter = await openChainAdapter({ pid: 7, provider, sink });
+  try {
+    provider.emit({ seq: 1, player: { pos: { x: 100, y: 200, z: 7 } }, itemsAvailable: true, items: [] });
+    assert.equal((await adapter.command('potion', 'f4')).delivered, true);
+    assert.equal((await adapter.command('attack', { pos: { x: 102, y: 199 } })).delivered, true);
+    assert.equal((await adapter.command('useWith', { key: 'f9', x: 101, y: 201 })).delivered, true);
+    delete sink.useWithTileAsync;
+    delete sink.useWithTile;
+    assert.equal((await adapter.command('useWith', { key: 'f8', x: 103, y: 200 })).delivered, true);
+    assert.deepEqual(calls, [
+      ['potion', 'f4'], ['attackTile', 2, -1], ['useWithTile', 'f9', 1, 1], ['potion', 'f8'], ['clickTile', 3, 0],
+    ]);
+  } finally { await adapter.close(); }
 });

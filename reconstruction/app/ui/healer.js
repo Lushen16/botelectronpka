@@ -145,7 +145,7 @@ window.PkaHealerUI = {
         ['healHpPercent', 'Curar abaixo de (HP%)', 0, 100, 0],
         ['healMoveSlot', 'Skill de cura (m)', 1, 100, 1],
         ['healResetSlot', 'Slot de reset', 0, 50, 1],
-        ['healResolveMs', 'Espera da skill de cura (ms)', 1000, 15000, 3000],
+        ['healResolveMs', 'Espera da skill de cura (ms)', 500, 15000, 1500],
       ]) {
         const control = input(healing, label, healer, key, {
           type: 'number', min, max, change: () => { editor.changed(); refresh(); },

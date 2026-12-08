@@ -23,8 +23,23 @@ class Controller extends EventEmitter {
       ['bootstrap', () => ({ ...this.snapshot(), version: '3.3.1 / reconstrucao local', settings: this.settings() })],
       ['view', () => ({ accepted: true })],
       ['pause', async () => {
-        if (this.ports.runtime) {
-          await this.ports.runtime.togglePause();
+        const runtime = this.ports.runtime;
+        if (runtime) {
+          if (runtime.state?.modules?.length) {
+            await runtime.togglePause();
+          } else {
+            runtime.cancelReaderRestore?.();
+            const session = this.sessions.find(value => Number.isInteger(value.pid) && value.pid > 0
+              && value.online && !value.stale && !value.authExpired && !value.error);
+            if (!session) throw Error('Entre no jogo com uma sessão conectada.');
+            const current = this.store.snapshot();
+            const config = current.profiles.find(profile => profile.name === current.activeProfile)?.config;
+            if (!config) throw Error('Selecione um perfil para iniciar o Cavebot e o Combate.');
+            const state = await runtime.setModules('hunt', true, session.pid, config);
+            if (state.paused || !['walker', 'target'].every(module => state.modules.includes(module))) {
+              throw Error(state.error || 'Cavebot e Combate indisponíveis para esta sessão.');
+            }
+          }
           return this.snapshot();
         }
         this.isPaused = !this.isPaused;

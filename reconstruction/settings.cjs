@@ -7,7 +7,7 @@ const schemaDaTela = require('./app/ui/schema.js');
 const walker = require('../readable/shared/walker.js');
 const walkerDaTela = require('./app/ui/walker-model.js');
 const MAX_BYTES = 2097152;
-const TELEMETRY_DEFAULTS = Object.freeze({ mode: 'chain', intervalMs: 5000, maxSessionMin: 20, cooldownMin: 5, executableSha256: '', playerName: '' });
+const TELEMETRY_DEFAULTS = Object.freeze({ mode: 'chain', intervalMs: 50, maxSessionMin: 20, cooldownMin: 5, executableSha256: '', playerName: '' });
 const TELEMETRY_MODES = new Set(['chain', 'native', 'replay']);
 const clone = value => JSON.parse(JSON.stringify(value));
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -18,8 +18,8 @@ function validateTelemetry(raw) {
   if (!TELEMETRY_MODES.has(telemetry.mode)) {
     throw Error('telemetry.mode inválido: use chain, native ou replay.');
   }
-  if (!Number.isInteger(telemetry.intervalMs) || telemetry.intervalMs < 2000 || telemetry.intervalMs > 60000) {
-    throw Error('telemetry.intervalMs deve estar entre 2000 e 60000.');
+  if (!Number.isInteger(telemetry.intervalMs) || telemetry.intervalMs < 50 || telemetry.intervalMs > 60000) {
+    throw Error('telemetry.intervalMs deve estar entre 50 e 60000.');
   }
   if (!Number.isInteger(telemetry.maxSessionMin) || telemetry.maxSessionMin < 1 || telemetry.maxSessionMin > 240) {
     throw Error('telemetry.maxSessionMin deve estar entre 1 e 240.');
@@ -161,7 +161,7 @@ function validateConfig(config) {
     throw Error('Configure hotkeys de troca diferentes para o Healer.');
   }
   if (healer.healResolveMs !== undefined) {
-    Object.assign(result.healer, validateFields([{ key: 'healResolveMs', type: 'number', min: 1000, max: 15000 }],
+    Object.assign(result.healer, validateFields([{ key: 'healResolveMs', type: 'number', min: 500, max: 15000 }],
       healer, 'Healer'));
   }
   /* Coleira (leash): campos NOVOS do editor, sem equivalente no schema legado

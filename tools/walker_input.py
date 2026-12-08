@@ -357,7 +357,7 @@ def send_tap(user, hwnd, messages, result, pointer=None, validate=None):
         for down, _up in keys:
             post_checked(user, hwnd, down, result, 'eventsSent')
         try:
-            time.sleep(0.04)
+            time.sleep(0.005)
         finally:
             for _down, up in reversed(keys):
                 post_checked(user, hwnd, up, result, 'eventsSent')
@@ -382,9 +382,9 @@ def _mouse_click_client(user, hwnd, x, y, result, down_msg, down_flag, up_msg, v
         if validate is not None:
             validate()
         post_checked(user, hwnd, (0x0200, 0, lparam), result, 'pointerEventsSent')   # WM_MOUSEMOVE
-        time.sleep(0.02)
+        time.sleep(0.01)
         post_checked(user, hwnd, (down_msg, down_flag, lparam), result, 'pointerEventsSent')
-        time.sleep(0.04)
+        time.sleep(0.015)
         post_checked(user, hwnd, (up_msg, 0, lparam), result, 'pointerEventsSent')
     except Exception as error:
         result.update(success=False, error=str(error), errorCode='INPUT_DISPATCH_FAILED', retrySafe=False)
@@ -408,15 +408,28 @@ def middle_click_client(user, hwnd, x, y, result, validate=None):
     return _mouse_click_client(user, hwnd, x, y, result, 0x0207, 0x0010, 0x0208, validate=validate)
 
 
-def type_text(user, hwnd, text, result, validate=None):
-    """Abre o chat, digita o texto e confirma — envio ATOMICO em rajada.
+DEFAULT_TALK_OPEN_MS = 5
 
-    Antes: `sleep(0.008)` por caractere + `sleep(0.06/0.12)` nas bordas. Um
-    `!pokestop` (9 chars) levava ~0.2 s so' de espera, abrindo o chat e
-    travando o HeldArrow do Walker. Agora as teclas sao postadas em rajada
-    (WM_CHAR sem espera por caractere); o console do cliente processa a fila
-    em ordem. As bordas de Enter mantem uma folga MINIMA so' para o console
-    abrir/fechar. ASCII imprimivel apenas (mesmo contrato do pka_native.c)."""
+
+def _talk_open_delay_s():
+    """Folga minima (ms) entre o Enter de abertura e a rajada de texto do talk."""
+    raw = os.environ.get('PKA_TALK_OPEN_MS')
+    if raw is None or not raw.strip():
+        return DEFAULT_TALK_OPEN_MS / 1000.0
+    try:
+        ms = float(raw)
+    except ValueError:
+        return DEFAULT_TALK_OPEN_MS / 1000.0
+    return max(0.0, min(0.1, ms / 1000.0))
+
+
+def type_text(user, hwnd, text, result, validate=None):
+    """Abre o chat, injeta a palavra inteira e confirma em rajada atomica unica.
+
+    O Enter de abertura aguarda apenas `open_delay_s` (padrao 5 ms via
+    `PKA_TALK_OPEN_MS`); em seguida TODOS os `WM_CHAR` da palavra e o Enter
+    final sao postados em uma rajada continua sem nenhuma pausa entre teclas,
+    para o console do cliente drenar palavra + envio dentro do mesmo frame."""
     if not isinstance(text, str) or not text or len(text) > 200:
         raise ValueError('texto invalido (1..200 caracteres).')
     for ch in text:
@@ -428,15 +441,17 @@ def type_text(user, hwnd, text, result, validate=None):
         enter_down, enter_up = key_messages(0x0D, 0x1C)
         post_checked(user, hwnd, enter_down, result, 'eventsSent')
         post_checked(user, hwnd, enter_up, result, 'eventsSent')
-        time.sleep(0.04)  # abre o console de chat
+        open_delay_s = _talk_open_delay_s()
+        if open_delay_s > 0:
+            time.sleep(open_delay_s)
         for ch in text:
             post_checked(user, hwnd, (0x0102, ord(ch), 1), result, 'eventsSent')       # WM_CHAR
-        time.sleep(0.02)  # deixa a fila de WM_CHAR escoar antes do Enter
         post_checked(user, hwnd, enter_down, result, 'eventsSent')
         post_checked(user, hwnd, enter_up, result, 'eventsSent')
     except Exception as error:
         result.update(success=False, error=str(error), errorCode='INPUT_DISPATCH_FAILED', retrySafe=False)
         raise DispatchError(str(error), result) from error
+    result['delivery'] = 'atomic-burst'
     result['queuedAtMs'] = time.time_ns() // 1000000
     return result
 
@@ -445,6 +460,30 @@ def press_hotkey(user, hwnd, spec, result, validate=None):
     """Hotkey tipo 'F8', 'Ctrl+F8', '1'. Usa WM_KEYDOWN/UP via MapVirtualKeyW."""
     if not isinstance(spec, str) or not spec.strip():
         raise ValueError('hotkey vazia.')
+    mouse_button = {'mousex1': 1, 'mousex2': 2}.get(spec.strip().lower())
+    if mouse_button:
+        button_word = mouse_button << 16
+        release = (0x020C, button_word, 0)  # WM_XBUTTONUP
+        pressed = False
+        try:
+            if validate is not None:
+                validate()
+            # WM_XBUTTONDOWN: XBUTTON no HIWORD e MK_XBUTTON no LOWORD.
+            post_checked(user, hwnd, (0x020B, button_word | (0x0010 << mouse_button), 0), result, 'eventsSent')
+            pressed = True
+            time.sleep(0.005)
+            post_checked(user, hwnd, release, result, 'eventsSent')
+        except Exception as error:
+            if pressed:
+                result['cleanupEventsSent'] = 0
+                try:
+                    post_checked(user, hwnd, release, result, 'cleanupEventsSent')
+                except Exception:
+                    pass
+            result.update(success=False, error=str(error), errorCode='INPUT_DISPATCH_FAILED', retrySafe=False)
+            raise DispatchError(str(error), result) from error
+        result['queuedAtMs'] = time.time_ns() // 1000000
+        return result
     partes = [p.strip() for p in spec.split('+') if p.strip()]
     if not partes or len(partes) > 3:
         raise ValueError('hotkey invalida.')
@@ -476,10 +515,10 @@ def press_hotkey(user, hwnd, spec, result, validate=None):
         for vk, sc in modificadores:
             post_checked(user, hwnd, (0x0100, vk, 1 | (sc << 16)), result, 'eventsSent')
             pressed.append((vk, sc))
-            time.sleep(0.01)
+            time.sleep(0.005)
         post_checked(user, hwnd, (0x0100, tecla, 1 | (scan << 16)), result, 'eventsSent')
         pressed.append((tecla, scan))
-        time.sleep(0.03)
+        time.sleep(0.005)
         post_checked(user, hwnd, (0x0101, tecla, (1 | (scan << 16)) | 0xC0000000), result, 'eventsSent')
         pressed.pop()
         for vk, sc in reversed(modificadores):
@@ -684,7 +723,7 @@ def dispatch(args, windows=None):
             result['potion'] = key
             result['click'] = {'x': tx, 'y': ty, 'dx': dx, 'dy': dy}
             press_hotkey(user, hwnd, key, result, validate=validate)
-            time.sleep(0.035)
+            time.sleep(0.015)
             click_client(user, hwnd, tx, ty, result, validate=validate)
         result['success'] = True
     except Exception as error:
@@ -892,8 +931,8 @@ class HeldArrow:
         Abrir o chat com Enter + WM_CHAR pode fazer o cliente perder o passo
         em andamento (o console captura o foco de teclado). Depois de um `talk`
         atomico, repostamos o(s) WM_KEYDOWN da direcao mantida para o Walker
-        nao micro-parar. Sem seta mantida, e' no-op. Chamado FORA do lock de
-        envio mas com o proprio lock do HeldArrow."""
+        nao micro-parar. Sem seta mantida, e' no-op. Usa o lock reentrante
+        do HeldArrow para permitir a chamada durante o despacho."""
         with self.lock:
             if self.held is None:
                 return None
@@ -907,6 +946,28 @@ class HeldArrow:
             except ValueError:
                 return None
             return direction
+
+
+def dispatch_resident_action(arrow, windows, **action):
+    fields = dict(pid=arrow.pid, direction=None, release_direction=None,
+                  click=None, click_tile=None, attack_tile=None, order_tile=None,
+                  viewport_file=None, talk=None, potion=None, use_with_tile=None)
+    fields.update(action)
+    with arrow.lock:
+        result = dispatch(SimpleNamespace(**fields), windows)
+        result['reasserted'] = arrow.reassert()
+        result['heldDirection'] = arrow.held[1] if arrow.held else None
+    return result
+
+
+def request_viewport_file(request):
+    vp_file = request.get('viewportFile')
+    if vp_file is not None and not isinstance(vp_file, str):
+        raise ValueError('viewportFile invalido.')
+    return vp_file
+
+
+RESIDENT_TILE_ACTIONS = {'orderTile': 'order_tile', 'attackTile': 'attack_tile', 'clickTile': 'click_tile'}
 
 
 def serve(pid):
@@ -930,34 +991,23 @@ def serve(pid):
                     text = request['talk']
                     if not isinstance(text, str) or not text or len(text) > 200:
                         raise ValueError('texto de talk invalido (1..200).')
-                    result = dispatch(SimpleNamespace(
-                        pid=pid, direction=None, release_direction=None, probe=False, focus=False,
-                        click=None, click_tile=None, attack_tile=None, order_tile=None,
-                        viewport_file=None, talk=text, potion=None, daemon=False,
-                    ), windows)
-                    # O Enter/WM_CHAR pode ter tirado o passo em andamento:
-                    # reafirma a seta mantida para o Walker nao micro-parar.
-                    reasserted = arrow.reassert()
-                    result['heldDirection'] = arrow.held[1] if arrow.held else None
-                    result['reasserted'] = reasserted
-                elif request.get('orderTile') is not None:
-                    coords = request['orderTile']
+                    result = dispatch_resident_action(arrow, windows, talk=text)
+                elif request.get('potion') is not None:
+                    potion = request['potion']
+                    if isinstance(potion, dict):
+                        potion = potion.get('hotkey') or potion.get('key')
+                    elif potion is True:
+                        potion = request.get('hotkey') or request.get('key')
+                    if not isinstance(potion, str) or not potion.strip():
+                        raise ValueError('hotkey vazia.')
+                    result = dispatch_resident_action(arrow, windows, potion=potion)
+                elif tile_action := next((key for key in RESIDENT_TILE_ACTIONS if request.get(key) is not None), None):
+                    coords = request[tile_action]
                     if (not isinstance(coords, list) or len(coords) != 2
                             or type(coords[0]) is not int or type(coords[1]) is not int):
-                        raise ValueError('Coordenadas de orderTile invalidas.')
-                    vp_file = request.get('viewportFile')
-                    if vp_file is not None and not isinstance(vp_file, str):
-                        raise ValueError('viewportFile invalido.')
-                    result = dispatch(SimpleNamespace(
-                        pid=pid, direction=None, release_direction=None, probe=False, focus=False,
-                        click=None, click_tile=None, attack_tile=None, order_tile=coords,
-                        viewport_file=vp_file, talk=None, potion=None, daemon=False,
-                    ), windows)
-                    # O clique do meio (Order/mover Pokemon) pode tirar o passo em
-                    # andamento: reafirma a seta mantida para o Walker nao parar.
-                    reasserted = arrow.reassert()
-                    result['heldDirection'] = arrow.held[1] if arrow.held else None
-                    result['reasserted'] = reasserted
+                        raise ValueError(f'Coordenadas de {tile_action} invalidas.')
+                    result = dispatch_resident_action(arrow, windows, viewport_file=request_viewport_file(request),
+                                                      **{RESIDENT_TILE_ACTIONS[tile_action]: coords})
                 elif request.get('useWithTile') is not None:
                     payload = request['useWithTile']
                     if not isinstance(payload, dict):
@@ -967,18 +1017,8 @@ def serve(pid):
                     dy = payload.get('dy')
                     if not isinstance(key, str) or not key.strip() or type(dx) is not int or type(dy) is not int:
                         raise ValueError('Parametros de useWithTile invalidos.')
-                    vp_file = request.get('viewportFile')
-                    if vp_file is not None and not isinstance(vp_file, str):
-                        raise ValueError('viewportFile invalido.')
-                    result = dispatch(SimpleNamespace(
-                        pid=pid, direction=None, release_direction=None, probe=False, focus=False,
-                        click=None, click_tile=None, attack_tile=None, order_tile=None,
-                        use_with_tile=[key.strip(), dx, dy],
-                        viewport_file=vp_file, talk=None, potion=None, daemon=False,
-                    ), windows)
-                    reasserted = arrow.reassert()
-                    result['heldDirection'] = arrow.held[1] if arrow.held else None
-                    result['reasserted'] = reasserted
+                    result = dispatch_resident_action(arrow, windows, use_with_tile=[key.strip(), dx, dy],
+                                                      viewport_file=request_viewport_file(request))
                 else:
                     direction = request['direction']
                     hold_ms = request.get('holdMs', 0)

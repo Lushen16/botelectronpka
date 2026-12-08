@@ -159,7 +159,10 @@
         get paused() { return paused; },
         get pending() { return pending; },
         pause() { paused = true; },
-        resume() { paused = false; lastSignature = ''; },
+        resume(alreadyRunning = false) {
+          paused = false;
+          if (!alreadyRunning && !pending) lastSignature = '';
+        },
         defer(ms = 350) { deferUntil = now() + ms; },
         async sync(config, session, runtime) {
           if (pending || now() < deferUntil) return;

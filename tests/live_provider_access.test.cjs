@@ -94,7 +94,7 @@ test('keyboard helper posts background taps and releases on interruption', t => 
     'result={"eventsSent":0}',
     'with patch("walker_input.time.sleep") as sleep:',
     '    send_tap(user,42,messages,result)',
-    '    sleep.assert_called_once_with(0.04)',
+    '    sleep.assert_called_once_with(0.005)',
     'assert result["eventsSent"]==2',
     'assert user.PostMessageW.call_args_list[-1].args==(42,*messages[1])',
     'user.PostMessageW.reset_mock()',

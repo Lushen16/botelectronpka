@@ -72,16 +72,18 @@ def _block_name(read, blk, offset):
     return text if text and all(ch.isprintable() for ch in text) else None
 
 
-def read_creature(read, va):
-    blk = read(va, 0x180)
-    if not blk or len(blk) < 0x180:
+def read_creature(read, va, type_offset=CREATURE_TYPE):
+    type_off = int(type_offset)
+    read_len = max(0x180, type_off + 1)
+    blk = read(va, read_len)
+    if not blk or len(blk) < read_len:
         return None
     x, y, z = struct.unpack_from('<iih', blk, CREATURE_POS)
     if not (0 < x < 65536 and 0 < y < 65536 and 0 <= z < 16):
         return None
     iv = struct.unpack_from('<I', blk, CREATURE_ID)[0]
     hp_byte = blk[CREATURE_HP]
-    ctype = blk[CREATURE_TYPE]
+    ctype = blk[type_off]
     hp = hp_byte if hp_byte <= 100 else None
     return {
         'id': iv,
@@ -95,8 +97,8 @@ def read_creature(read, va):
     }
 
 
-def read_player_fast(read, va, expected):
-    entity = read_creature(read, va)
+def read_player_fast(read, va, expected, type_offset=CREATURE_TYPE):
+    entity = read_creature(read, va, type_offset=type_offset)
     if not entity:
         return None
     if expected and (entity['name'] or '').lower() != expected.lower():
@@ -105,7 +107,7 @@ def read_player_fast(read, va, expected):
             'healthPercent': entity['healthPercent'], 'struct_va': entity['struct_va']}
 
 
-def collect_creatures(read, base, chain_rva, kind='vector'):
+def collect_creatures(read, base, chain_rva, kind='vector', type_offset=CREATURE_TYPE):
     """Le a lista de criaturas a partir do qword em chain_rva.
 
     kind='vector': chain_rva guarda um std::vector<T*> como tres qwords
@@ -137,7 +139,7 @@ def collect_creatures(read, base, chain_rva, kind='vector'):
             p = struct.unpack_from('<Q', dados, i * 8)[0]
             if not (0x10000 < p < 0x7ff000000000):
                 continue
-            ent = read_creature(read, p)
+            ent = read_creature(read, p, type_offset=type_offset)
             if ent:
                 encontrados.append(ent)
         return encontrados, True
@@ -160,7 +162,7 @@ def collect_creatures(read, base, chain_rva, kind='vector'):
             break
         if not (0x10000 < p < 0x7ff000000000):
             break
-        ent = read_creature(read, p)
+        ent = read_creature(read, p, type_offset=type_offset)
         if not ent:
             break
         encontrados.append(ent)
@@ -197,11 +199,22 @@ def main():
     parser.add_argument('--pokebar', action='store_true',
                         help='inclui roster[] da Pokebar quando --ui-root-rva for dado')
     parser.add_argument('--ui-root-rva', type=lambda v: int(v, 0), default=None)
+    parser.add_argument('--ui-label-text-offset', type=lambda v: int(v, 0), default=None)
+    parser.add_argument('--ui-label-draw-text-offset', type=lambda v: int(v, 0), default=None)
     parser.add_argument('--interval-ms', type=int, default=5000)
+    parser.add_argument('--no-scan', action='store_true')
     parser.add_argument('--once', action='store_true')
     args = parser.parse_args()
     tile_radius = max(0, min(int(args.tile_radius), MAX_TILE_RADIUS))
-    pokebar_reader = PokebarReader(args.ui_root_rva) if (args.pokebar and args.ui_root_rva is not None) else None
+    pokebar_reader = (
+        PokebarReader(
+            args.ui_root_rva,
+            label_text_offset=args.ui_label_text_offset,
+            label_draw_text_offset=args.ui_label_draw_text_offset,
+        )
+        if (args.pokebar and args.ui_root_rva is not None)
+        else None
+    )
 
     layout = sc.Layout(pos_offset=args.pos_offset, id_offset=args.id_offset,
                        name_offset=args.name_offset, hp_offset=args.hp_offset,
@@ -239,9 +252,11 @@ def main():
                 read = lambda va, n: sc.read_mem(handle, va, n)
                 raw_chain = read(base + args.chain_rva, 8)
                 if raw_chain and len(raw_chain) == 8:
-                    player = read_player_fast(read, struct.unpack('<Q', raw_chain)[0], args.name)
+                    player = read_player_fast(read, struct.unpack('<Q', raw_chain)[0], args.name, type_offset=args.type_offset)
                 if args.creatures and args.creature_chain_rva is not None:
-                    creatures, creatures_available = collect_creatures(read, base, args.creature_chain_rva, args.creature_list_kind)
+                    creatures, creatures_available = collect_creatures(
+                        read, base, args.creature_chain_rva, args.creature_list_kind, type_offset=args.type_offset
+                    )
                 if args.items and args.tile_blocks_rva is not None and player and player.get('pos'):
                     pos = player['pos']
                     res = read_tile_items_around(

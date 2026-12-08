@@ -135,7 +135,7 @@ assert trace == ['guard',0x100,0x101,'guard',0x200,0x201,0x202], trace
 assert outcome['eventsSent'] == 4 and outcome['pointerEventsSent'] == 1
 assert outcome['effectVerified'] is False and outcome['foreground'] is False
 assert outcome['queuedAtMs'] >= outcome['startedAtMs']
-assert [call.args[0] for call in sleep.call_args_list] == [0.04,0.08,0.04]
+assert [call.args[0] for call in sleep.call_args_list] == [0.005,0.08,0.005]
 
 for failed_guard, emitted in [(1,0),(2,2)]:
     trace.clear()
@@ -1362,4 +1362,66 @@ assert lines[3]['id'] == 3 and lines[3]['success'] is False, lines[3]
   assert.equal(writes[0].orderTile[0], 3);
   assert.equal(writes[0].orderTile[1], 0);
   await sink.close();
+});
+
+const asyncActions = [
+  ['potionAsync', ['f4'], { potion: 'f4' }, ['--potion', 'f4']],
+  ['attackTileAsync', [2, -1], { attackTile: [2, -1] }, ['--attack-tile', '2', '-1']],
+  ['clickTileAsync', [-2, 3], { clickTile: [-2, 3] }, ['--click-tile', '-2', '3']],
+  ['useWithTileAsync', [' F9 ', 1, 0], { useWithTile: { key: 'F9', dx: 1, dy: 0 } }, ['--use-with-tile', 'F9', '1', '0']],
+];
+
+test('acoes assincronas compartilham o daemon e aguardam a resposta anterior', async () => {
+  const { createLiveSink } = require('../reconstruction/telemetry/input-sink.cjs');
+  const { PassThrough, Writable } = require('node:stream');
+  const { EventEmitter } = require('node:events');
+  const writes = [];
+  let inFlight = false;
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.stdin = new Writable({ write(chunk, _encoding, done) {
+    assert.equal(inFlight, false);
+    const { id, ...payload } = JSON.parse(chunk);
+    writes.push(payload);
+    inFlight = true;
+    setImmediate(() => {
+      inFlight = false;
+      child.stdout.write(JSON.stringify({ id, success: true, queuedAtMs: 42, heldDirection: 1 }) + '\n');
+    });
+    done();
+  } });
+  child.stdin.on('finish', () => child.emit('close'));
+  child.kill = () => child.emit('close');
+  let spawned = 0;
+  const sink = createLiveSink({ pid: 42, persistent: true, viewportFile: 'mapa.json',
+    spawnImpl: () => { spawned++; queueMicrotask(() => child.stdout.write('{"ready":true}\n')); return child; },
+    execFileImpl: () => assert.fail('daemon disponivel deve processar a acao'),
+  });
+  try {
+    const replies = await Promise.all(asyncActions.map(([method, args]) => sink[method](...args)));
+    assert.equal(spawned, 1);
+    assert.deepEqual(writes, asyncActions.map(([_method, _args, payload]) => payload.potion
+      ? payload : { ...payload, viewportFile: 'mapa.json' }));
+    assert.ok(replies.every(reply => reply.accepted && reply.queuedAtMs === 42 && reply.heldDirection === 1));
+  } finally { await sink.close(); }
+});
+
+test('acoes assincronas usam execFile quando o daemon nao inicia', async () => {
+  const { createLiveSink } = require('../reconstruction/telemetry/input-sink.cjs');
+  const calls = [];
+  let starts = 0;
+  const sink = createLiveSink({ pid: 42, persistent: true, viewportFile: 'mapa.json', now: () => 500,
+    spawnImpl: () => { starts++; throw Error('daemon indisponivel'); },
+    spawnSyncImpl: () => assert.fail('a acao assincrona nao deve chamar spawnSync'),
+    execFileImpl(_exe, args, _options, done) {
+      calls.push(args.slice(3));
+      done(null, '{"success":true}', '');
+    },
+  });
+  try {
+    for (const [method, args] of asyncActions) assert.equal((await sink[method](...args)).accepted, true);
+    assert.equal(starts, 1);
+    assert.deepEqual(calls, asyncActions.map(([_method, _args, payload, flags]) => payload.potion
+      ? flags : [...flags, '--viewport-file', 'mapa.json']));
+  } finally { await sink.close(); }
 });

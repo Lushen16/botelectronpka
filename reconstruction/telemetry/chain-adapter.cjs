@@ -1,6 +1,6 @@
 ﻿'use strict';
 const { EventEmitter } = require('node:events');
-const { createLiveProvider, PROD_MIN_INTERVAL_MS } = require('./chain-provider.cjs');
+const { createLiveProvider, MIN_INTERVAL_MS, PROD_MIN_INTERVAL_MS } = require('./chain-provider.cjs');
 const { createLiveSink } = require('./input-sink.cjs');
 const { loadClientHotkeys, resolvePokebarHotkeyForPokemon } = require('../client-hotkeys.cjs');
 const profile = require('../executable-profile.cjs');
@@ -12,11 +12,20 @@ function chainRvaFor(wanted = {}) {
 
 const SUPPORTED_SHA256 = 'ed2560a00801b26796d8d666cf46d503a0c25c56075338e9102baef0d2f9c986';
 
+function formatSilentTalkCommand(rawText, commandName = 'talk') {
+  const trimmed = String(rawText ?? '').trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('#')) return trimmed;
+  const isCommand = commandName === 'combo'
+    || /^(?:m[1-9]\d*)(?:[\s,]+m[1-9]\d*)*$/iu.test(trimmed)
+    || /^![a-z0-9_]/iu.test(trimmed);
+  return isCommand ? '#s ' + trimmed : trimmed;
+}
+
 async function openChainAdapter({ pid, config, signal, provider: givenProvider, providerFactory = createLiveProvider,
   sink: givenSink, now = Date.now, pidFile = null, clientHotkeysLoader } = {}) {
   const wanted = config?.telemetry || {};
-  const intervalMs = givenProvider
-    ? Math.max(2000, Number(wanted.intervalMs) || PROD_MIN_INTERVAL_MS) : PROD_MIN_INTERVAL_MS;
+  const intervalMs = Math.max(MIN_INTERVAL_MS, Number(wanted.intervalMs) || PROD_MIN_INTERVAL_MS);
   const maxSessionMin = Number.isFinite(Number(wanted.maxSessionMin)) && Number(wanted.maxSessionMin) > 0
     ? Number(wanted.maxSessionMin) : 20;
   const name = wanted.playerName || config?.playerName || null;
@@ -46,6 +55,12 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
   const wantPokebar = wanted.pokebar !== false;
   const uiRootRva = wanted.uiRootRva
     || (wantPokebar && wanted.executableSha256 ? profile.uiRootRvaFor(wanted.executableSha256) : null);
+  const typeOffset = wanted.typeOffset
+    || (creatureRva && wanted.executableSha256 ? profile.typeOffsetFor(wanted.executableSha256) : null);
+  const uiLabelTextOffset = wanted.uiLabelTextOffset
+    || (uiRootRva && wanted.executableSha256 ? profile.uiLabelTextOffsetFor(wanted.executableSha256) : null);
+  const uiLabelDrawTextOffset = wanted.uiLabelDrawTextOffset
+    || (uiRootRva && wanted.executableSha256 ? profile.uiLabelDrawTextOffsetFor(wanted.executableSha256) : null);
   const events = new EventEmitter();
   let latest = null;
   let closed = false;
@@ -79,6 +94,7 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
     name,
     chainRva: wanted.chainRva || chainRvaFor(wanted) || CHAIN_RVA,
     creatureChainRva: creatureRva,
+    typeOffset,
     mapTileBlocksRva: tileBlocksRva,
     tileVtableRva,
     itemVtableRva,
@@ -88,12 +104,15 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
     itemIdOffset,
     tileRadius,
     uiRootRva,
+    uiLabelTextOffset,
+    uiLabelDrawTextOffset,
     intervalMs,
     maxSessionMin,
     pidFile: pidFile || wanted.pidFile || null,
     onExit: info => { try { events.emit('reader-exit', info || {}); } catch {} },
   });
   const sink = givenSink || createLiveSink({ pid });
+  const sendHotkey = key => typeof sink.potionAsync === 'function' ? sink.potionAsync(key) : sink.potion(key);
   function stopProvider() {
     if (providerStopped) return;
     providerStopped = true;
@@ -250,10 +269,12 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
               available: true,
               profileIndex: clientHotkeys.profileIndex,
               pokebar: { ...clientHotkeys.pokebar },
+              moveHotkeys: { ...clientHotkeys.moveHotkeys },
               actionBar: clientHotkeys.actionBar ? { ...clientHotkeys.actionBar } : {},
               actionBarItems: Array.isArray(clientHotkeys.actionBarItems) ? structuredClone(clientHotkeys.actionBarItems) : [],
               actionBarByItemId: clientHotkeys.actionBarByItemId ? structuredClone(clientHotkeys.actionBarByItemId) : {},
               revive: clientHotkeys.revive ?? null,
+              defensiveMode: clientHotkeys.defensiveMode ?? null,
             },
           } : {}),
         },
@@ -308,9 +329,9 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
         if (failedHotkeySeq !== null && (!Number.isInteger(seq) || seq <= failedHotkeySeq)) {
           return { status: 0, delivered: false, cancelled: true };
         }
-        const result = sink.potion(String(resolved.key));
+        const result = await sendHotkey(String(resolved.key));
         if (!result.accepted) {
-          if (result.exitStatus === 1) {
+          if (result.exitStatus === 1 || result.uncertain === true) {
             failedHotkeySeq = Number.isInteger(seq) ? seq : null;
             consecutiveHotkeyFailures += 1;
             try { await adapter.releaseWalk(); } catch {}
@@ -374,8 +395,9 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
           if (!Number.isInteger(dx) || !Number.isInteger(dy)) {
             return { status: 0, delivered: false, error: 'coordenada de tile invalida' };
           }
-          if (typeof sink.attackTile === 'function') {
-            const result = sink.attackTile(dx, dy);
+          if (typeof sink.attackTileAsync === 'function' || typeof sink.attackTile === 'function') {
+            const result = typeof sink.attackTileAsync === 'function'
+              ? await sink.attackTileAsync(dx, dy) : sink.attackTile(dx, dy);
             if (!result.accepted) {
               if (result.minimized === true || result.outOfViewport === true) {
                 return {
@@ -454,11 +476,29 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
         return { status: 0, delivered: false, unsupported: true, transient: true };
       }
       if (name === 'talk' || name === 'combo') {
-        const text = typeof parameter === 'string' ? parameter : (parameter && parameter.text);
-        if (typeof text !== 'string' || !text) {
+        const rawText = typeof parameter === 'string' ? parameter : (parameter && parameter.text);
+        if (typeof rawText !== 'string' || !rawText.trim()) {
           return { status: 0, delivered: false, error: name + ' exige texto' };
         }
-        const result = await sink.talk(text);
+        const move = name === 'talk' && /^m([1-9]\d*)$/iu.exec(rawText.trim());
+        const hotkey = move && clientHotkeys?.available === true && clientHotkeys.moveHotkeys?.[move[1]];
+        if (typeof hotkey === 'string' && hotkey.trim()) {
+          const result = await sendHotkey(hotkey.trim());
+          if (!result.accepted) {
+            if (result.uncertain === true) {
+              return { ...result, status: 0, ok: false, delivered: false, transient: true, sendUncertain: true };
+            }
+            if (events.listenerCount('fault')) events.emit('fault', Error(result.error || 'hotkey de move rejeitada'));
+            return { status: 0, ok: false, delivered: false, error: result.error || 'hotkey de move rejeitada' };
+          }
+          return { status: 0, ok: true, delivered: true, transport: 'PostMessageW', queuedAtMs: result.queuedAtMs,
+            slot: Number(move[1]), hotkey: hotkey.trim() };
+        }
+        const text = formatSilentTalkCommand(rawText, name);
+        if (text.length > 200) {
+          return { status: 0, delivered: false, error: name + ' excede 200 caracteres' };
+        }
+        const result = await (typeof sink.talkAsync === 'function' ? sink.talkAsync(text) : sink.talk(text));
         if (!result.accepted) {
           if (events.listenerCount('fault')) events.emit('fault', Error(result.error || name + ' rejeitado'));
           return { status: 0, delivered: false, error: result.error || name + ' rejeitado' };
@@ -476,9 +516,9 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
         if (failedHotkeySeq !== null && (!Number.isInteger(seq) || seq <= failedHotkeySeq)) {
           return { status: 0, delivered: false, cancelled: true };
         }
-        const result = sink.potion(String(hotkey));
+        const result = await sendHotkey(String(hotkey));
         if (!result.accepted) {
-          if (result.exitStatus === 1) {
+          if (result.exitStatus === 1 || result.uncertain === true) {
             failedHotkeySeq = Number.isInteger(seq) ? seq : null;
             consecutiveHotkeyFailures++;
             try { await adapter.releaseWalk(); } catch {}
@@ -525,8 +565,9 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
         }
         const dx = wx - player.pos.x;
         const dy = wy - player.pos.y;
-        if (typeof sink.useWithTile === 'function') {
-          const tileResult = sink.useWithTile(String(key), dx, dy);
+        if (typeof sink.useWithTileAsync === 'function' || typeof sink.useWithTile === 'function') {
+          const tileResult = typeof sink.useWithTileAsync === 'function'
+            ? await sink.useWithTileAsync(String(key), dx, dy) : sink.useWithTile(String(key), dx, dy);
           if (!tileResult?.accepted) {
             if (tileResult?.minimized === true || tileResult?.outOfViewport === true) {
               return {
@@ -543,14 +584,13 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
           }
           return { status: 0, delivered: true, transport: tileResult.transport || 'PostMessageW', queuedAtMs: tileResult.queuedAtMs };
         }
-        const keyResult = sink.potion(String(key));
+        const keyResult = await sendHotkey(String(key));
         if (!keyResult.accepted) {
           if (events.listenerCount('fault')) events.emit('fault', Error(keyResult.error || 'useWith hotkey rejeitada'));
           return { status: 0, delivered: false, error: keyResult.error || 'useWith hotkey rejeitada' };
         }
-        const clickResult = typeof sink.clickTile === 'function'
-          ? sink.clickTile(dx, dy)
-          : sink.clickClient(960 + dx * 32, 504 + dy * 32);
+        const clickResult = typeof sink.clickTileAsync === 'function' ? await sink.clickTileAsync(dx, dy)
+          : typeof sink.clickTile === 'function' ? sink.clickTile(dx, dy) : sink.clickClient(960 + dx * 32, 504 + dy * 32);
         if (!clickResult.accepted) {
           if (clickResult.minimized === true || clickResult.outOfViewport === true) {
             return {
@@ -585,5 +625,5 @@ async function openChainAdapter({ pid, config, signal, provider: givenProvider, 
   return adapter;
 }
 
-module.exports = { open: openChainAdapter, openChainAdapter, CHAIN_RVA, SUPPORTED_SHA256 };
+module.exports = { open: openChainAdapter, openChainAdapter, formatSilentTalkCommand, CHAIN_RVA, SUPPORTED_SHA256 };
 

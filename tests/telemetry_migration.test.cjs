@@ -27,7 +27,7 @@ test('explicit assignment remains strict; migration does not hide other invalid 
   const config = schema.createConfig();
   config.telemetry = {mode:'python'};
   assert.throws(() => validateConfig(config),/telemetry.mode/u);
-  config.telemetry.intervalMs = 1000;
+  config.telemetry.intervalMs = 25;
   assert.throws(() => migrateTelemetry(config),/telemetry.intervalMs/u);
   config.telemetry = {mode:'python',executableSha256:'not-a-sha'};
   assert.throws(() => migrateTelemetry(config),/telemetry.executableSha256/u);

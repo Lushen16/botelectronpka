@@ -1,6 +1,6 @@
 'use strict';
 
-const { createTargetEngine, isShiny, effectiveFinishThreshold, selectCluster, highestPriorityIds } = require('./target-engine.cjs');
+const { createTargetEngine, isShiny, effectiveFinishThreshold, selectCluster, clusterTargetFor, highestPriorityIds } = require('./target-engine.cjs');
 const { createHealerEngine, createSafeHealerCycle } = require('./healer-engine.cjs');
 const { createFrameCapture } = require('./capture-engine.cjs');
 const { createAlertsEngine } = require('./alerts-engine.cjs');
@@ -9,7 +9,28 @@ const { realPosition, distance, sameTile } = require('./shared.cjs');
 
 const DYNAMIC_REGROUP_ORDER_MS = 450;
 const DYNAMIC_REGROUP_RETRY_MS = 600;
+const DYNAMIC_REGROUP_SECOND_MS = 2500;
 const DYNAMIC_FOLLOW_ORDER_MS = 450;
+
+/* FRENTE 2/3 — GUARDAS TEMPORAIS PARA JANELAS CURTAS.
+ * Com telemetria de 5 s, contar AMOSTRAS e' equivalente a contar tempo
+ * (2 amostras = 10 s). A 250 ms a equivalencia quebra: 2 amostras = 0,5 s
+ * (mais rapido que a troca de Pokemon de ~550 ms) e 3 amostras = 0,75 s,
+ * o que dispara desconexao falsa num mini-soluco. Quando `intervalMs` e'
+ * conhecido e menor que 2000 ms, os disjuntores passam a exigir uma janela
+ * MINIMA DE RELOGIO alem da contagem de amostras. Com `intervalMs >= 2000`
+ * ou ausente, o comportamento e' 100% o anterior. */
+const SHORT_INTERVAL_THRESHOLD_MS = 2000;
+const EMERGENCY_NEAR_MIN_MS = 1000;
+const EMERGENCY_STREAK_MIN_MS = 2000;
+const MISSING_OUTAGE_MIN_MS = 6000;
+const PLAYER_DOWN_MIN_MS = 2000;
+const NORMAL_REVIVE_SUPPRESS_MS = 1000;
+const POST_REVIVE_MIN_MS = 1000;
+
+function isShortInterval(raw) {
+  return Number.isFinite(raw?.intervalMs) && raw.intervalMs < SHORT_INTERVAL_THRESHOLD_MS;
+}
 
 function perception(raw) {
   const available = raw?.creaturesAvailable === true && Array.isArray(raw.creatures);
@@ -49,19 +70,40 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
   let autocomboPending = 0;
   let autocomboNextAt = 0;
   let availability, missingFrames = 0, missingSeq = null;
+  /* FRENTE 2/3: relogio da primeira amostra ausente. So' usado quando a
+   * telemetria e' curta (< 2000 ms), para exigir 6 s reais antes de declarar
+   * desconexao. Persiste atraves do reset interno por interrupcao (a cada
+   * amostra ausente o tick volta `interrupted`); so' zera quando a telemetria
+   * volta ou no reset publico. */
+  let missingSinceMs = null;
   let postReviveSeq = null, postBestTileSeq = null;
+  /* FRENTE 2/3: instante em que `postReviveSeq`/`postBestTileSeq` foi armado.
+   * Em janela curta a espera pos-Revive/Best Tile nao pode durar 1 frame de
+   * 250 ms; exigimos uma janela minima de relogio antes de limpar. */
+  let postReviveSinceMs = null;
+  let postBestTileSinceMs = null;
   /* PLAYER-DOWN em 2 ZEROS: o 1º `healthPercent === 0` do TREINADOR pode ser
    * leitura espuria (amostra em transicao / perda de pacote). No 1º zero so'
    * SEGURA (pauseWalker) sem resetar combate/Healer; so' no 2º zero em amostras
    * consecutivas da MESMA identidade confirma `player-down` e reseta. Voltar HP
    * > 0 na amostra seguinte retoma normalmente. */
   let playerDownSeq = null;
+  let playerDownPendingPos = null;
+  let defensivePending = false;
+  /* FRENTE 2/3: relogio do primeiro zero de HP do treinador e do primeiro
+   * frame ausente do summon. So' usados em janela curta. */
+  let playerDownSinceMs = null;
+  let emergencyNullSinceMs = null;
   /* FALSO-POSITIVO POS-REVIVE NORMAL: logo apos um Revive normal (ACK positivo
    * com summon vivo), a amostra N+1 costuma vir com hp/pos null durante a
    * animacao de recolher/re-invocar. Sem saber disso, a regra de proximidade
    * disparava `emergency-revive` (86 casos na maratona). Guarda o `seq` do ACK
    * do Revive normal; suprime SO' o atalho de proximidade em N+1 (uso unico). */
   let normalReviveAckSeq = null;
+  /* FRENTE 2/3: instante do ACK do Revive normal. Em janela curta a supressao
+   * pode durar apenas 250 ms; guardamos o instante para exigir a janela
+   * minima NORMAL_REVIVE_SUPPRESS_MS (sem travar se o summon voltar vivo). */
+  let normalReviveSuppressUntilMs = null;
   /* EMERGENCY REVIVE (summon morreu durante a hunt). Estado:
    *   - emergencyAttempts: disparos de Revive ja feitos sem o summon voltar;
    *   - emergencySentSeq: ultimo `seq` em que disparamos (no maximo 1/amostra);
@@ -106,6 +148,8 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
   let lastFollowOrderSeq = null;
   let lastRegroupOrderSeq = null;
   let lastRegroupOrderAt = -Infinity;
+  let regroupOrdersInSeq = 0;
+  let lastLeashDist = null;
   let freshPausedWalker = false;
   let lastPokemonFollow = null;
   function recordComboDispatched(dispatchedAt, commandName, parameter) {
@@ -139,6 +183,14 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
   function resetFight() {
     target.reset(); fighting = false; emptySince = null; revive = null;
     postReviveSeq = null; postBestTileSeq = null; finished = new Set();
+    postReviveSinceMs = null; postBestTileSinceMs = null;
+  }
+  function queueDefensiveMode(frame, orders) {
+    if (combateAtivo && fighting
+        && (settings.combatStanceAuto?.enabled === true || hoenn.autoStance === true)) {
+      defensivePending = !(frame.ownPokemon?.healthPercent > 0);
+      if (!defensivePending) orders.push({ name: 'talk', parameter: '#s defensive' });
+    }
   }
   /* Bootstrap do AutoCombo: dispara `!autocombo` 1x (ou 2x com ~500 ms) na
    * ATIVACAO da sessao de combate — nao a cada alvo. So' vale no combo nativo
@@ -162,12 +214,15 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     return combo.enabled === true && combo.useNativeSequence === true
       && Boolean(nativeHotkey) && bootstrapCount() > 0;
   }
-  function combatBootstrap(output) {
+  function combatBootstrap(output, orders) {
     const count = bootstrapCount();
     if (!bootstrapEnabled()) return;
     if (!autocomboBootstrapped) {
       autocomboBootstrapped = true;
       output.command('combo', '!autocombo');
+      const hotkeyIndex = orders.findIndex(order => order.name === 'potion' && order.parameter ===
+        (settings.combo.nativeHotkey || settings.combo.hotkey).trim());
+      if (hotkeyIndex >= 0) orders.splice(hotkeyIndex, 0, orders.pop());
       autocomboPending = count - 1;
       autocomboNextAt = lastNow + AUTOCOMBO_BOOTSTRAP_GAP_MS;
       return;
@@ -179,6 +234,7 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     }
   }
   function interrupt({ preserveHealing = false } = {}) {
+    defensivePending = false;
     resetFight();
     healer.reset();
     if (!preserveHealing) safeHealer.reset();
@@ -195,6 +251,8 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     lastOrderSeq = null;
     lastFollowOrderSeq = null;
     lastRegroupOrderSeq = null;
+    regroupOrdersInSeq = 0;
+    lastLeashDist = null;
     freshPausedWalker = false;
   }
   function reset() {
@@ -205,7 +263,15 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     emergencyAttempts = 0; emergencySentSeq = null; emergencyNullStreak = 0; emergencyLastNear = false;
     summonSeenAlive = false;
     playerDownSeq = null;
+    playerDownSinceMs = null;
+    playerDownPendingPos = null;
+    emergencyNullSinceMs = null;
     normalReviveAckSeq = null;
+    normalReviveSuppressUntilMs = null;
+    /* NOTA: `missingSinceMs` NAO zera aqui. Cada amostra ausente cai no ramo
+     * `interrupted`, que chama `reset()`; zerar apagaria o inicio da janela de
+     * 6 s a cada frame. Ele e' zerado quando a telemetria volta e no reset
+     * publico. */
   }
   /* Acompanhamento do Pokemon (luring). Usa `target.luring` (ver lure-engine):
    *   - modo `distance` (`enabled`): segura o Walker se o Pokemon/player se
@@ -235,16 +301,16 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     const base = { mode: luring.mode, status: 'off', distance: null, pos: null,
       holdWalker: false, waitingPokemon: false, reason: null };
     if (luring.mode === 'off') {
-      if (updateTimers) { luringHoldSince = null; luringReleaseUntil = 0; dynamicRegrouping = false; leashHolding = false; }
+      if (updateTimers) { luringHoldSince = null; luringReleaseUntil = 0; dynamicRegrouping = false; leashHolding = false; lastLeashDist = null; }
       return base;
     }
     if (frame.creaturesAvailable !== true) {
-      if (updateTimers) { luringHoldSince = null; luringReleaseUntil = 0; dynamicRegrouping = false; leashHolding = false; }
+      if (updateTimers) { luringHoldSince = null; luringReleaseUntil = 0; dynamicRegrouping = false; leashHolding = false; lastLeashDist = null; }
       return { ...base, status: 'Blind', waitingPokemon: true, reason: 'creatures-unavailable' };
     }
     const pet = frame.ownPokemon && realPosition(frame.ownPokemon.pos) ? frame.ownPokemon.pos : null;
     if (!pet) {
-      if (updateTimers) { luringHoldSince = null; luringReleaseUntil = 0; dynamicRegrouping = false; leashHolding = false; }
+      if (updateTimers) { luringHoldSince = null; luringReleaseUntil = 0; dynamicRegrouping = false; leashHolding = false; lastLeashDist = null; }
       return { ...base, status: 'no-pokemon', waitingPokemon: true, reason: 'no-pokemon' };
     }
     const anchor = realPosition(frame.position) ? frame.position : pet;
@@ -259,6 +325,7 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       if (luringHoldSince === null) luringHoldSince = now;
       if (now - luringHoldSince >= HOLD_TIMEOUT_MS) {
         luringHoldSince = null;
+        lastLeashDist = null;
         luringReleaseUntil = now + RELEASE_MS;
         return { ...follow, status: 'release', holdWalker: false, reason: 'release' };
       }
@@ -273,18 +340,22 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       const resumeS = luring.leashResumeSqm;
       if (leashHolding) {
         if (range <= resumeS || petAhead) {
-          if (updateTimers) { leashHolding = false; luringHoldSince = null; }
+          if (updateTimers) { leashHolding = false; luringHoldSince = null; lastLeashDist = null; }
           return { ...follow, status: 'in-range', reason: 'leash-release' };
+        }
+        if (updateTimers) {
+          if (lastLeashDist !== null && range < lastLeashDist) luringHoldSince = now;
+          lastLeashDist = range;
         }
         const held = holdOrRelease('leash', 'leash');
         return held;
       }
       if (range > maxS && !petAhead) {
-        if (updateTimers) leashHolding = true;
+        if (updateTimers) { leashHolding = true; lastLeashDist = range; }
         const held = holdOrRelease('leash', 'leash');
         return held;
       }
-      if (updateTimers) leashHolding = false;
+      if (updateTimers) { leashHolding = false; lastLeashDist = null; }
       return { ...follow, status: 'in-range', reason: petAhead ? 'pet-ahead' : undefined };
     }
     if (luring.mode === 'distance') {
@@ -310,16 +381,20 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       const resumeS = luring.leashResumeSqm;
       if (leashHolding) {
         if (range <= resumeS || petAhead) {
-          if (updateTimers) { leashHolding = false; luringHoldSince = null; }
+          if (updateTimers) { leashHolding = false; luringHoldSince = null; lastLeashDist = null; }
           return { ...dynFollow, status: 'in-range', reason: 'leash-release' };
+        }
+        if (updateTimers) {
+          if (lastLeashDist !== null && range < lastLeashDist) luringHoldSince = now;
+          lastLeashDist = range;
         }
         return { ...holdOrRelease('leash', 'leash'), recoverDist: luring.frontRegroupMargin, releaseDist };
       }
       if (range > maxS && !petAhead) {
-        if (updateTimers) leashHolding = true;
+        if (updateTimers) { leashHolding = true; lastLeashDist = range; }
         return { ...holdOrRelease('leash', 'leash'), recoverDist: luring.frontRegroupMargin, releaseDist };
       }
-      if (updateTimers) leashHolding = false;
+      if (updateTimers) { leashHolding = false; lastLeashDist = null; }
       return { ...dynFollow, status: 'in-range', reason: petAhead ? 'pet-ahead' : undefined };
     }
     // random: nao segura por acompanhamento
@@ -368,6 +443,7 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       const comboFinished = target.finishCombo(frame, { forceClear: safeHealer.clearing });
       const freshPostCombo = !Number.isInteger(comboSeq) || (Number.isInteger(seq) && seq > comboSeq);
       if (comboFinished && freshPostCombo) {
+        queueDefensiveMode(frame, orders);
         fighting = false;
         emptySince = null;
         postReviveSeq = null;
@@ -376,10 +452,12 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       }
       if (Number.isInteger(sentSeq) && (!Number.isInteger(seq) || seq <= sentSeq)) {
         postReviveSeq = sentSeq;
+        postReviveSinceMs = now;
       }
       return buildResult('revive-finished', postReviveSeq !== null, orders, { pokemonObserved: Boolean(confirmed) });
     }
-    if (postReviveSeq !== null && (!Number.isInteger(seq) || seq <= postReviveSeq)) {
+    if (postReviveSeq !== null && (!Number.isInteger(seq) || seq <= postReviveSeq
+        || (shortInterval && postReviveSinceMs !== null && now - postReviveSinceMs < POST_REVIVE_MIN_MS))) {
       return buildResult('await-post-revive', true, orders);
     }
     /* NAO bloquear o passo temporizado inteiro so' porque enviamos um `order`
@@ -396,11 +474,8 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
         forceClear: safeHealer.clearing,
         boxMode: isBoxTile(frame), suppressAttack: lastAttackSeq === seq, suppressOrder: true,
         allowPerfectLureTimeout: !isBoxTile(frame), map: options.mapProvider?.() });
-      /* 2o disparo do bootstrap (janela de ~500 ms) cai no passo temporizado.
-       * Aqui so' o SEGUNDO disparo: o primeiro acontece no tick real, junto do
-       * `action === 'combo'`. Nunca arma o bootstrap a partir do passo
-       * temporizado (evita disparar durante `waiting-perfect-lure`). */
-      if (autocomboBootstrapped && autocomboPending > 0) combatBootstrap(output);
+      // O primeiro combo pode começar entre amostras após a espera do Perfect ou PokeStop.
+      if (fight.action === 'combo' || (autocomboBootstrapped && autocomboPending > 0)) combatBootstrap(output, orders);
       if (orders.some(order => order.name === 'attack')) {
         lastAttackSeq = seq;
         target.recordAttackDelivery(target.state.targetId, frame, now, true);
@@ -433,17 +508,27 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
    *     ciclo revive-delay/revive/revive-finished/await-post-revive; se o summon
    *     estava perto em combate/parado -> 1a amostra; se o jogador se deslocava
    *     rapido (off-screen transitorio, seq 166) -> exige 2 seqs consecutivos. */
-  function evaluateEmergencyRevive(frame, seq, now) {
+  function evaluateEmergencyRevive(frame, seq, now, shortInterval = false) {
     const rule = settings.autoRevive;
     if (!rule || rule.enabled !== true || typeof rule.hotkey !== 'string' || !rule.hotkey.trim()) return null;
     // Nunca durante um ciclo de revive do combo.
     if (revive || postReviveSeq !== null) return null;
     /* Amostra logo apos um Revive NORMAL (ACK). Uso unico: N+1 suprime o atalho
-     * de proximidade; consome o marcador na primeira amostra mais nova. */
+     * de proximidade; consome o marcador na primeira amostra mais nova. Em
+     * janela curta, a supressao por proximidade vale ate' NORMAL_REVIVE_SUPPRESS_MS
+     * desde o ACK (1 frame de 250 ms nao cobre a animacao de re-invocar). */
     let immediatePostNormalRevive = false;
     if (normalReviveAckSeq !== null && (!Number.isInteger(seq) || seq > normalReviveAckSeq)) {
       immediatePostNormalRevive = Number.isInteger(seq) && seq === normalReviveAckSeq + 1;
       normalReviveAckSeq = null;
+    }
+    /* FRENTE 2/3: em janela curta, N+1 pode chegar 250 ms depois do ACK e a
+     * animacao de re-invocar dura mais. Mantem a supressao por proximidade ate'
+     * NORMAL_REVIVE_SUPPRESS_MS desde o ACK, cobrindo N+1 e N+2. Se o summon
+     * ja' voltou vivo, o ramo abaixo reseta tudo (nao trava a hunt). */
+    if (normalReviveSuppressUntilMs !== null) {
+      if (shortInterval && now < normalReviveSuppressUntilMs) immediatePostNormalRevive = true;
+      else normalReviveSuppressUntilMs = null;
     }
     const summon = frame.ownPokemon;
     const summonHp = summon && Number.isFinite(summon.healthPercent) ? summon.healthPercent : null;
@@ -457,6 +542,8 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       emergencyAttempts = 0; emergencySentSeq = null; emergencyNullStreak = 0;
       emergencyLastNear = false;
       normalReviveAckSeq = null;
+      normalReviveSuppressUntilMs = null;
+      emergencyNullSinceMs = null;
       return null;
     }
 
@@ -473,13 +560,19 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     }
 
     // Fallback por ausencia (sem posicao e sem HP conhecido).
-    if (!absent) return null;
+    if (!absent) { emergencyNullSinceMs = null; return null; }
     // Sem summon JA' visto vivo, nao ha' como saber se morreu — nao dispara
     // (evita falso positivo em config/teste sem summon no frame).
     if (!summonSeenAlive) return null;
     // Dig / skill de dois tempos pode esconder o summon: nao dispara.
     const lockUntil = typeof target.skillLockUntil === 'function' ? target.skillLockUntil() : 0;
     if (Number.isFinite(lockUntil) && now < lockUntil) return null;
+
+    /* FRENTE 2/3: relogio desde a 1a amostra ausente. Em janela curta uma
+     * troca de Pokemon (~550 ms) cabe em 2 frames de 250 ms; exigir tempo
+     * real evita o falso Revive. Registra no 1o ausente (null). */
+    if (emergencyNullSinceMs === null) emergencyNullSinceMs = now;
+    const nullAgeMs = now - emergencyNullSinceMs;
 
     // Off-screen transitorio: conta amostras consecutivas (seq distintos).
     emergencyNullStreak += 1;
@@ -488,10 +581,15 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       ? distance(lastPos, frame.position) : 0;
     const movingFast = moved > 3;
     // Perto em combate/parado na amostra anterior -> libera na 1a. EXCETO na
-    // amostra N+1 de um Revive normal (summon em animacao recolher/re-invocar).
-    if (emergencyLastNear && !movingFast && !immediatePostNormalRevive) return { fire: true };
-    // Caso contrario exige 2 amostras consecutivas.
-    if (emergencyNullStreak >= 2) return { fire: true };
+    // amostra N+1 de um Revive normal (summon em animacao recolher/re-invocar)
+    // e EXCETO em janela curta antes de EMERGENCY_NEAR_MIN_MS.
+    if (emergencyLastNear && !movingFast && !immediatePostNormalRevive) {
+      if (!shortInterval || nullAgeMs >= EMERGENCY_NEAR_MIN_MS) return { fire: true };
+    }
+    // Caso contrario exige 2 amostras consecutivas (e, em janela curta, 2 s).
+    if (emergencyNullStreak >= 2) {
+      if (!shortInterval || nullAgeMs >= EMERGENCY_STREAK_MIN_MS) return { fire: true };
+    }
     return null;
   }
   let lastKnownPlayerPos = null;
@@ -499,11 +597,18 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
    *   - 1º zero (ou SEQ repetido do mesmo zero): `confirm:false` (so' segura);
    *   - 2º zero em SEQ distinto: `confirm:true` (reset + `player-down`).
    * `seq` ausente (simulacao sem tick): trata cada chamada como amostra nova,
-   * entao confirma no 2º zero — comportamento deterministico. */
-  function playerDownState(seq) {
+   * entao confirma no 2º zero — comportamento deterministico.
+   * FRENTE 2/3: em janela curta, exige tambem PLAYER_DOWN_MIN_MS reais desde o
+   * 1º zero, para nao confirmar com 2 frames de 250 ms (0,5 s). */
+  function playerDownState(seq, now, shortInterval, position) {
+    if (playerDownSeq === null) playerDownPendingPos = { ...position };
     const distinctSample = !Number.isInteger(seq) || !Number.isInteger(playerDownSeq) || seq > playerDownSeq;
+    if (playerDownSinceMs === null) playerDownSinceMs = now;
     if (playerDownSeq === null || distinctSample) {
-      if (playerDownSeq !== null && distinctSample) return { confirm: true };
+      if (playerDownSeq !== null && distinctSample) {
+        if (shortInterval && now - playerDownSinceMs < PLAYER_DOWN_MIN_MS) return { confirm: false };
+        return { confirm: true };
+      }
       playerDownSeq = Number.isInteger(seq) ? seq : null;
       /* Sem seq, `playerDownSeq` fica null; usa um marcador -1 para lembrar o
        * 1º zero e confirmar no proximo tick. */
@@ -519,18 +624,24 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     const frame = perception(raw);
     const orders = [];
     const seq = raw?.seq ?? raw?.tick;
+    const shortInterval = isShortInterval(raw);
     const missing = !raw?.player;
     const session = missing ? null : JSON.stringify([snapshot.pid, frame.playerId, raw.mapId, frame.position?.z]);
     let monitor = { actions: [], states: alerts.states };
     if (missing) {
+      if (missingSinceMs === null) missingSinceMs = now;
       if (!Number.isInteger(seq) || (seq > (missingSeq ?? -Infinity) && seq > (lastSeq ?? -Infinity))) {
         missingFrames++; missingSeq = seq ?? null;
       }
-      if (missingFrames >= 3) {
+      /* Em janela curta, 3 amostras a 250 ms = 0,75 s: um mini-soluco viraria
+       * desconexao falsa. Exige tambem 6 s reais desde a 1a amostra ausente. */
+      const outageWindowMet = !isShortInterval(raw) || (missingSinceMs !== null
+        && now - missingSinceMs >= MISSING_OUTAGE_MIN_MS);
+      if (missingFrames >= 3 && outageWindowMet) {
         monitor = alerts.step({ online: false, confirmedOutage: true }, { creaturesAvailable: false }, now);
       }
     } else if (!Number.isInteger(seq) || lastSeq === null || seq > lastSeq || identity !== session) {
-      missingFrames = 0; missingSeq = null;
+      missingFrames = 0; missingSeq = null; missingSinceMs = null;
       monitor = alerts.step(snapshot, frame, now);
     }
     const maybeEmitLureOrder = (pokemonFollow, repeated) => {
@@ -543,10 +654,13 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       const wilds = frame.creatures.filter(c => c && c.canAttack === true && c.healthPercent !== 0);
       if (pokemonFollow.holdWalker === true) {
         const minGap = repeated ? DYNAMIC_REGROUP_RETRY_MS : DYNAMIC_REGROUP_ORDER_MS;
-        /* 1 regroup `order` por amostra: mesma razao do follow (projecao muda
-         * o destino por tick sem nova leitura). */
-        if (seq !== null && seq === lastRegroupOrderSeq) return;
-        if (now - lastRegroupOrderAt < minGap) return;
+        /* 1 regroup `order` por amostra + no maximo 1 reforco apos 2500 ms se a
+         * coleira continuar presa na mesma janela de 5 s. */
+        if (seq !== null && seq === lastRegroupOrderSeq) {
+          if (regroupOrdersInSeq >= 2 || now - lastRegroupOrderAt < DYNAMIC_REGROUP_SECOND_MS) return;
+        } else if (now - lastRegroupOrderAt < minGap) {
+          return;
+        }
         const chosen = pickLureOrderTile(map, frame.position, frame.ownPokemon.pos, { mode: 'regroup', wilds });
         if (chosen) {
           orders.push({
@@ -554,12 +668,14 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
             parameter: { pos: chosen.pos, dx: chosen.dx, dy: chosen.dy },
             extra: { source: 'lure-regroup' },
           });
-          lastRegroupOrderSeq = seq;
+          if (seq !== null && seq === lastRegroupOrderSeq) regroupOrdersInSeq += 1;
+          else { lastRegroupOrderSeq = seq; regroupOrdersInSeq = 1; }
           lastRegroupOrderAt = now;
         }
         return;
       }
       lastRegroupOrderAt = -Infinity;
+      regroupOrdersInSeq = 0;
       if (luring.mode === 'dynamic' && pokemonFollow.holdWalker === false && context.walkerActive === true) {
         if (now - lastFollowOrderAt < DYNAMIC_FOLLOW_ORDER_MS) return;
         const anchor = (repeated && realPosition(context.projectedPos) && context.projectedPos.z === frame.position.z)
@@ -581,18 +697,28 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
         const clusterOn = settings.combo?.clusterLureEnabled !== false && hoenn.clusterLureEnabled !== false;
         let chosen = null;
         if (clusterOn) {
-          const aoeRadius = Number.isInteger(settings.combo?.perfectingLureRange)
-            && settings.combo.perfectingLureRange >= 1 ? settings.combo.perfectingLureRange : 2;
-          const priorityIds = highestPriorityIds(wilds, settings.monsters || []);
-          const cluster = selectCluster(wilds, aoeRadius, { priorityIds });
-          if (cluster) {
-            chosen = pickLureOrderTile(map, frame.position, frame.ownPokemon.pos, {
-              mode: 'anchor',
-              centroid: cluster.centroid,
-              wilds,
-              aoeRadius,
-              releaseDist: pokemonFollow.releaseDist ?? luring.frontRegroupSteps,
-            });
+          const rules = Array.isArray(settings.monsters) ? settings.monsters : [];
+          const explicitMins = rules.filter(r => Number.isInteger(r?.minCount) && r.minCount > 1).map(r => r.minCount);
+          const effectiveMinCount = explicitMins.length
+            ? Math.max(...explicitMins)
+            : Math.max(1, Number(hoenn.minWildsToEngage) || 1);
+          const minClusterToAnchor = Math.max(2, Math.floor(clusterTargetFor(effectiveMinCount) * 0.6));
+          const maxAnchorDist = Math.min(luring.frontRegroupMargin, Math.max(2, (luring.leashMaxSqm ?? 6) - 2));
+          if (wilds.length >= effectiveMinCount) {
+            const aoeRadius = Number.isInteger(settings.combo?.perfectingLureRange)
+              && settings.combo.perfectingLureRange >= 1 ? settings.combo.perfectingLureRange : 2;
+            const priorityIds = highestPriorityIds(wilds, rules);
+            const cluster = selectCluster(wilds, aoeRadius, { priorityIds });
+            if (cluster && cluster.inAoE.length >= minClusterToAnchor
+                && distance(anchor, cluster.centroid) <= maxAnchorDist) {
+              chosen = pickLureOrderTile(map, frame.position, frame.ownPokemon.pos, {
+                mode: 'anchor',
+                centroid: cluster.centroid,
+                wilds,
+                aoeRadius,
+                releaseDist: pokemonFollow.releaseDist ?? luring.frontRegroupSteps,
+              });
+            }
           }
         }
         if (!chosen) {
@@ -620,6 +746,11 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       }
     };
     const result = (phase, pauseWalker, extra = {}) => {
+      if (fighting) defensivePending = false;
+      if (defensivePending && frame.healthPercent > 0 && frame.ownPokemon?.healthPercent > 0) {
+        orders.push({ name: 'talk', parameter: '#s defensive' });
+        defensivePending = false;
+      }
       if (safeHealer.clearing) {
         extra = { ...extra, reason: 'healer-clearing', healerPhase: 'healer-clearing', combatPhase: phase };
         phase = 'healer-clearing';
@@ -659,6 +790,11 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       reset(); identity = previousIdentity;
       lastSeq = Math.max(previousSeq ?? -Infinity, seq ?? -Infinity);
       return result('interrupted', true);
+    }
+    if (playerDownSeq !== null && (identity !== session || (frame.healthPercent > 0
+        && (!Number.isInteger(seq) || seq > playerDownSeq) && distance(frame.position, playerDownPendingPos) > 50))) {
+      reset(); identity = session; lastSeq = seq;
+      return result('player-down', true, { respawnDetected: true });
     }
     if (identity !== null && identity !== session) {
       reset(); identity = session; lastSeq = raw.seq ?? raw.tick; return result('session-changed', true);
@@ -709,15 +845,27 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     }
     lastSeq = seq ?? null;
     frame.tick = seq;
-    if (postReviveSeq !== null && (!Number.isInteger(seq) || seq > postReviveSeq)) postReviveSeq = null;
-    if (postBestTileSeq !== null && (!Number.isInteger(seq) || seq > postBestTileSeq)) postBestTileSeq = null;
+    /* FRENTE 2/3: em janela curta, uma nova amostra chega em 250 ms; limpar a
+     * espera pos-Revive/Best Tile no primeiro frame novo deixa a guarda com
+     * 250 ms apenas. Exige POST_REVIVE_MIN_MS de relogio, mas NUNCA prende:
+     * passada a janela (ou em 5 s, comportamento antigo) limpa normalmente. */
+    const postReviveWindowMet = !shortInterval || postReviveSinceMs === null
+      || now - postReviveSinceMs >= POST_REVIVE_MIN_MS;
+    const postBestTileWindowMet = !shortInterval || postBestTileSinceMs === null
+      || now - postBestTileSinceMs >= POST_REVIVE_MIN_MS;
+    if (postReviveSeq !== null && (!Number.isInteger(seq) || seq > postReviveSeq) && postReviveWindowMet) {
+      postReviveSeq = null; postReviveSinceMs = null;
+    }
+    if (postBestTileSeq !== null && (!Number.isInteger(seq) || seq > postBestTileSeq) && postBestTileWindowMet) {
+      postBestTileSeq = null; postBestTileSinceMs = null;
+    }
     if (somenteWalker) {
       if (frame.healthPercent === 0) {
-        const pd = playerDownState(seq);
+        const pd = playerDownState(seq, now, shortInterval, frame.position);
         if (pd.confirm) return result('player-down', true);
         return result('player-down-pending', true, { wildCount: null });
       }
-      playerDownSeq = null;
+      playerDownSeq = null; playerDownSinceMs = null; playerDownPendingPos = null;
       return result(frame.creaturesAvailable ? 'walker' : 'blind', false, { wildCount: null });
     }
     if (availability === true && !frame.creaturesAvailable && safeHealer.phase === 'idle') {
@@ -727,7 +875,7 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     }
     availability = frame.creaturesAvailable;
     if (frame.healthPercent === 0) {
-      const pd = playerDownState(seq);
+      const pd = playerDownState(seq, now, shortInterval, frame.position);
       if (!pd.confirm) {
         /* 1º zero: NAO reseta combate/Healer, so' segura movimento e cura ate a
          * proxima amostra confirmar (ou o HP voltar). */
@@ -736,7 +884,7 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       resetFight(); safeHealer.reset();
       return result('player-down', true);
     }
-    playerDownSeq = null;
+    playerDownSeq = null; playerDownSinceMs = null; playerDownPendingPos = null;
     const safeHealing = tickHealer(true);
     if (safeHealing) return safeHealing;
     const output = { command(name, parameter, extra) {
@@ -750,7 +898,7 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
     /* EMERGENCY REVIVE: summon morto/sumido durante a hunt. Roda antes do
      * combo/combate para segurar o Walker e reanimar sem congelar. So' avalia em
      * amostra NOVA (seq distinto); ticks repetidos so' mantem a espera. */
-    const emergency = repeatedFrame ? null : evaluateEmergencyRevive(frame, seq, now);
+    const emergency = repeatedFrame ? null : evaluateEmergencyRevive(frame, seq, now, shortInterval);
     if (emergency?.fire) {
       interrupt({ preserveHealing: safeHealer.clearing });
       output.command('potion', settings.autoRevive.hotkey.trim());
@@ -787,6 +935,7 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       const comboFinished = target.finishCombo(frame, { forceClear: safeHealer.clearing });
       const freshPostCombo = !Number.isInteger(comboSeq) || (Number.isInteger(seq) && seq > comboSeq);
       if (comboFinished && freshPostCombo) {
+        queueDefensiveMode(frame, orders);
         fighting = false;
         emptySince = null;
         postReviveSeq = null;
@@ -795,37 +944,55 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       }
       if (Number.isInteger(sentSeq) && (!Number.isInteger(seq) || seq <= sentSeq)) {
         postReviveSeq = sentSeq;
+        postReviveSinceMs = now;
       }
       return result('revive-finished', postReviveSeq !== null, { pokemonObserved: Boolean(confirmed) });
     }
-    const hp = frame.healthPercent;
-    const lowHp = Number.isFinite(hp) && hp > 0 && hp <= 100 && hp < hoenn.potionHpPercent;
-    if (lowHp && hoenn.potionHotkey && now - potionAt >= (hoenn.potionCooldownMs ?? 1500)) {
-      potionAt = now; output.command('potion', hoenn.potionHotkey);
-      return result('emergency-potion', true);
-    }
+    const pokeHp = frame.ownPokemon?.healthPercent;
     const candidates = target.inspect(frame, { forceClear: safeHealer.clearing });
     const wildCount = frame.creaturesAvailable ? candidates.length : null;
-    if (!safeHealer.enabled(canSwitchByName)
-        && (canSwitchByName || !config.healer?.returnPokemonName?.trim())
-        && (!config.healer?.onlyOutsideCombat || (wildCount === 0 && !fighting))) {
-      const healing = healer.step(frame, output, now);
-      if (orders.length || healing.waiting) return result('healing', true);
+    const urgentCombo = combateAtivo && target.pendingPerfectEmergency(frame)
+      && candidates.some(creature => !finished.has(creature.id));
+    const lowPokeHp = healerActive && !frame.isSwitching && !frame.switchPending
+      && Number(hoenn.potionHpPercent) > 0
+      && Number.isFinite(pokeHp) && pokeHp > 0 && pokeHp <= 100 && pokeHp < hoenn.potionHpPercent;
+    function emergencyCare() {
+      const previousOrders = orders.length;
+      if (lowPokeHp && hoenn.potionHotkey && now - potionAt >= (hoenn.potionCooldownMs ?? 1500)) {
+        potionAt = now; output.command('potion', hoenn.potionHotkey);
+        return result('pokemon-potion', true);
+      }
+      if (safeHealer.phase === 'idle' && !safeHealer.enabled(canSwitchByName, frame)
+          && (canSwitchByName || !config.healer?.returnPokemonName?.trim())
+          && (!config.healer?.onlyOutsideCombat || (wildCount === 0 && !fighting))) {
+        const healing = healer.step(frame, output, now);
+        if (orders.length > previousOrders || healing.waiting) return result('healing', true);
+      }
+    }
+    if (!urgentCombo) {
+      const care = emergencyCare();
+      if (care) return care;
     }
     if (!frame.creaturesAvailable) return result('blind', false, { wildCount });
     if ((fighting || emptySince !== null) && !wildCount) {
       target.clearTarget();
       emptySince ??= now;
       if (now - emptySince < (settings.endCombatDelayMs ?? 0)) return result('await-combat-end', true);
+      queueDefensiveMode(frame, orders);
       resetFight();
     } else if (wildCount) emptySince = null;
     const finishPolicy = effectiveFinishThreshold(settings.combo);
     if (!safeHealer.clearing && fighting && wildCount && finishPolicy.count > 0 && wildCount <= finishPolicy.count
         && (finishPolicy.ignoreShiny === true || !candidates.some(isShiny))) {
+      queueDefensiveMode(frame, orders);
       resetFight(); finished = new Set(candidates.map(creature => creature.id));
     }
     const engage = wildCount > 0 && (safeHealer.clearing || (combateAtivo && !candidates.every(creature => finished.has(creature.id))));
     if (!engage) {
+      if (urgentCombo) {
+        const care = emergencyCare();
+        if (care) return care;
+      }
       const loot = capture.step(frame, now, wildCount > 0);
       if (loot) {
         if (loot.order) orders.push(loot.order);
@@ -835,7 +1002,7 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
       return result('walker', false, { wildCount });
     }
     finished.clear();
-    if (!safeHealer.clearing && !fighting && hoenn.forceBox && wildCount >= Math.max(1, hoenn.minWildsToEngage ?? 1)) {
+    if (!urgentCombo && !safeHealer.clearing && !fighting && hoenn.forceBox && wildCount >= Math.max(1, hoenn.minWildsToEngage ?? 1)) {
       const box = config.walker?.waypoints?.find(point => point.action === 'box' && distance(frame.position, point.pos) < Infinity);
       if (box && !sameTile(frame.position, box.pos)) return result('force-box', false, { waypoint: box, wildCount });
     }
@@ -846,15 +1013,20 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
      * nunca durante posicionamento/PokeStop (que retornam `combat`), nem a
      * cada alvo. Dispara junto do primeiro `combo`, quando o AutoCombo do jogo
      * precisa ser armado. */
-    if (fight.action === 'combo') combatBootstrap(output);
+    if (fight.action === 'combo') combatBootstrap(output, orders);
     if (orders.some(order => order.name === 'order')) {
       postBestTileSeq = Number.isInteger(seq) ? seq : null;
+      postBestTileSinceMs = now;
     }
     if (orders.some(order => order.name === 'attack')) {
       lastAttackSeq = seq;
       target.recordAttackDelivery(target.state.targetId, frame, now, true);
     }
     fighting = fight.action !== 'idle' && fight.action !== 'luring';
+    if (urgentCombo && fight.action !== 'combo') {
+      const care = emergencyCare();
+      if (care) return care;
+    }
     if (target.state.comboCompletedAt === now && settings.autoRevive?.enabled && settings.autoRevive.hotkey) {
       const interval = Math.max(0, settings.autoRevive.interval ?? 1500);
       revive = { due: reviveDue(now, interval), interval, name: frame.pokemonName, sent: null, comboSeq: Number.isInteger(seq) ? seq : null };
@@ -865,9 +1037,14 @@ function createFrameAutomation(config = {}, modulos, options = {}) {
   return { tick, recordComboDispatched, recordHealerDispatch: safeHealer.recordDispatch,
     rejectHealerCommand: safeHealer.reject, interrupt,
     /* Marca o `seq` do ACK positivo do Revive NORMAL (summon vivo). Protege a
-     * amostra N+1 contra o falso `emergency-revive` da regra de proximidade. */
-    recordNormalReviveDispatched(seq) { normalReviveAckSeq = Number.isInteger(seq) ? seq : null; },
-    reset() { reset(); alerts.reset(); lastNow = -Infinity; missingSeq = null; missingFrames = 0; },
+     * amostra N+1 contra o falso `emergency-revive` da regra de proximidade.
+     * Em janela curta guarda tambem o instante do ACK para exigir a janela
+     * minima NORMAL_REVIVE_SUPPRESS_MS (nao apenas 1 frame de 250 ms). */
+    recordNormalReviveDispatched(seq) {
+      normalReviveAckSeq = Number.isInteger(seq) ? seq : null;
+      normalReviveSuppressUntilMs = Number.isFinite(lastNow) ? lastNow + NORMAL_REVIVE_SUPPRESS_MS : null;
+    },
+    reset() { reset(); alerts.reset(); lastNow = -Infinity; missingSeq = null; missingFrames = 0; missingSinceMs = null; },
     get state() { return { fighting, target: target.state, healer: { ...healer.state, phase: safeHealer.phase }, revive: revive && { ...revive },
       awaitingPostRevive: postReviveSeq !== null, awaitingBestTile: postBestTileSeq !== null,
       alerts: alerts.states, pokemonFollow: lastPokemonFollow }; } };

@@ -183,6 +183,36 @@ test('Legacy runtime uses the same clearing and switch guards when the complete 
   assert.deepEqual(engine.tick(snapshot(3, 40, healer), createRecorder()).emitted, [['talk', 'm5']]);
 });
 
+test('Healer completes a whole verified cycle fast on 250 ms ticks (default 1500 ms heal, 450 ms settle)', () => {
+  /* Config SEM healResolveMs explicito: exercita o padrao 1500 ms do motor.
+   * REVIVE_SETTLE_MS e' 450 ms. Ticks a cada 250 ms; a healer e' confirmada
+   * pelo `seq` 500 ms depois do disparo da troca. Prova que o ciclo inteiro
+   * (troca -> cura -> resolve -> destroca -> volta) fecha em < 4000 ms. */
+  const settings = config();
+  delete settings.healer.healResolveMs;
+  const engine = create(settings);
+  const ticks = [
+    [1, 0, hunter],        // idle -> clearing -> swap-to-healer (F7)
+    [1, 250, hunter],      // aguarda confirmacao pelo seq
+    [2, 500, healer],      // seq confirma healer -> cast-heal (m5); resolve vence 2000
+    [2, 2000, healer],     // revive-healer (F8); settle vence 2450
+    [2, 2500, healer],     // swap-to-hunter (F9)
+    [2, 2750, healer],     // aguarda seq confirmar o principal
+    [3, 3000, hunter],     // seq confirma principal -> revive-hunter (F8); settle vence 3450
+  ];
+  const emitted = [];
+  for (const [seq, at, own] of ticks) {
+    const result = engine.tick(snapshot(seq, 40, own), at, context);
+    assert.equal(result.phase, 'healer');
+    emitted.push(...orders(result));
+  }
+  const finished = engine.tick(snapshot(3, 40, hunter), 3450, context);
+  assert.equal(finished.phase, 'healer-finished', 'ciclo concluido em 3450 ms (< 4000 ms)');
+  assert.equal(finished.allowMovement, true);
+  assert.deepEqual(emitted, [['potion', 'F7'], ['talk', 'm5'], ['potion', 'F8'], ['potion', 'F9'], ['potion', 'F8']]);
+  assert.deepEqual(orders(finished), []);
+});
+
 test('The chain runtime sends configured switch and Revive keys through its existing sink', async t => {
   let publish;
   let now = 10000;
@@ -218,6 +248,38 @@ test('The chain runtime sends configured switch and Revive keys through its exis
   await runtime.tick();
   now = 21000;
   await runtime.tick();
-  assert.deepEqual(calls, [['key', 'F7'], ['talk', 'm5'], ['key', 'F8'], ['key', 'F9'], ['key', 'F8']]);
+  assert.deepEqual(calls, [['key', 'F7'], ['talk', '#s m5'], ['key', 'F8'], ['key', 'F9'], ['key', 'F8']]);
   assert.equal(runtime.state.status, 'healer-finished');
+});
+
+
+test('Healer em healer-clearing com HP ja recuperado encerra LIMPO sem reentrar na limpeza', () => {
+  /* Bug medido no log real (`01:47:41..01:47:56`): com o HP do treinador ja'
+   * em 100%, o ciclo voltava para `healer-clearing` indefinidamente. Aqui o
+   * ciclo fica preso em `healer-clearing` por causa de um selvagem, mas a
+   * amostra seguinte ja' chega com HP 100 e o cacador ativo: o ciclo deve
+   * FECHAR limpo, sem mandar F7 nem ficar limpando. */
+  const engine = create();
+  const clearing = engine.tick(snapshot(1, 40, hunter, [wild]), 0, context);
+  assert.equal(clearing.phase, 'healer-clearing');
+  assert.deepEqual(orders(clearing).filter(([, value]) => value === 'F7'), []);
+  const full = engine.tick(snapshot(2, 100, hunter, [wild]), 500, context);
+  assert.equal(full.phase, 'healer-finished', 'HP 100 + cacador ativo encerra limpo: ' + JSON.stringify(full));
+  assert.deepEqual(orders(full), []);
+  /* Nao reentra: proximos ticks com HP cheio nao reabrem a limpeza. */
+  const after = engine.tick(snapshot(3, 100, hunter, [wild]), 1500, context);
+  assert.notEqual(after.phase, 'healer-clearing');
+});
+
+test('Healer em recover-hunter com HP recuperado finaliza limpo em vez de reabrir a limpeza', () => {
+  /* Entra em cura (HP 40), troca para o healer, e quando o cacador volta o HP
+   * do treinador ja' esta' em 100. O ciclo NAO pode voltar para
+   * `healer-clearing` so' porque existe selvagem na tela. */
+  const engine = create();
+  engine.tick(snapshot(1, 40, hunter), 0, context);
+  const recover = engine.tick(snapshot(2, 40, healer, [wild]), 5000, context);
+  assert.equal(recover.healerPhase, 'recover-hunter');
+  const back = engine.tick(snapshot(3, 100, hunter, [wild]), 10000, context);
+  assert.equal(back.phase, 'healer-finished', 'cacador de volta + HP 100 finaliza limpo: ' + JSON.stringify(back));
+  assert.deepEqual(orders(back), []);
 });

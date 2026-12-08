@@ -23,6 +23,7 @@ function createLiveSink({ pid, python, env = process.env, spawnSyncImpl = spawnS
   let retryAt = 0;
   let stepFinished = null;
   let releaseFinished = null;
+  let commandFinished = null;
   const possiblyHeld = new Set();
 
   function startWorker() {
@@ -134,7 +135,7 @@ function createLiveSink({ pid, python, env = process.env, spawnSyncImpl = spawnS
     return { success: false, transient: true, error: 'Resposta do worker de movimento não recebida' };
   }
 
-  async function residentOrderTile(dx, dy) {
+  async function residentCommand(payload, label) {
     let current;
     try { current = worker ??= startWorker(); } catch {
       retryAt = now() + 2000;
@@ -146,37 +147,13 @@ function createLiveSink({ pid, python, env = process.env, spawnSyncImpl = spawnS
       return undefined;
     }
     if (closed) return { success: false, error: 'Transportador encerrado', transient: true };
-    if (walkInFlight || current.pending) return undefined;
-    const reply = await sendWorker(current, {
-      orderTile: [dx, dy],
-      ...(resolvedViewportFile ? { viewportFile: resolvedViewportFile } : {}),
-    });
+    const reply = await sendWorker(current, payload);
     if (reply) return reply;
+    // O comando pode ter sido postado antes da queda. Um fallback o repetiria.
     retryAt = now() + 2000;
     await stopWorker(current);
     await releasePossibleArrows();
-    return { success: false, transient: true, error: 'Resposta do worker de order não recebida' };
-  }
-
-  async function residentTalk(text) {
-    let current;
-    try { current = worker ??= startWorker(); } catch {
-      retryAt = now() + 2000;
-      return undefined;
-    }
-    if (!await current.startup || current.exited) {
-      retryAt = now() + 2000;
-      await stopWorker(current);
-      return undefined;
-    }
-    if (closed) return { success: false, error: 'Transportador encerrado', transient: true };
-    if (walkInFlight || current.pending) return undefined;
-    const reply = await sendWorker(current, { talk: text });
-    if (reply) return reply;
-    retryAt = now() + 2000;
-    await stopWorker(current);
-    await releasePossibleArrows();
-    return { success: false, transient: true, error: 'Resposta do worker de talk não recebida' };
+    return { success: false, transient: true, uncertain: true, error: `Resposta do worker de ${label} não recebida` };
   }
 
   function decode(outcome, queuedAtMs) {
@@ -238,6 +215,52 @@ function createLiveSink({ pid, python, env = process.env, spawnSyncImpl = spawnS
     });
   }
 
+  function runCommandAsync(payload, label, args, queuedAtMs) {
+    // O daemon tem um único ACK pendente. Aguarde ações, passo e soltura anteriores.
+    const previous = commandFinished;
+    const releaseBeforeCommand = releaseFinished;
+    const pending = (async () => {
+      await previous;
+      await releaseBeforeCommand;
+      await stepFinished;
+      if (closed) return inputResult({ error: 'Transportador encerrado', transient: true }, queuedAtMs);
+      if (persistent && now() >= retryAt) {
+        const reply = await residentCommand(payload, label);
+        if (reply) return inputResult(reply, queuedAtMs);
+        if (closed) return inputResult({ error: 'Transportador encerrado', transient: true }, queuedAtMs);
+      }
+      return await runAsync(args, queuedAtMs);
+    })().catch(error => ({ accepted: false, queuedAtMs, error: error.message })).finally(() => {
+      if (commandFinished === pending) commandFinished = null;
+    });
+    commandFinished = pending;
+    return pending;
+  }
+
+  function runTileCommand(payload, label, args, queuedAtMs) {
+    if (resolvedViewportFile) {
+      payload.viewportFile = resolvedViewportFile;
+      args.push('--viewport-file', resolvedViewportFile);
+    }
+    return runCommandAsync(payload, label, args, queuedAtMs);
+  }
+
+  async function tileAsync(label, flag, dx, dy) {
+    const queuedAtMs = Date.now();
+    if (!Number.isInteger(dx) || !Number.isInteger(dy)) {
+      return { accepted: false, queuedAtMs, error: 'delta de tile invalido' };
+    }
+    return runTileCommand({ [label]: [dx, dy] }, label, [flag, String(dx), String(dy)], queuedAtMs);
+  }
+
+  async function talkAsync(text) {
+    const queuedAtMs = Date.now();
+    if (typeof text !== 'string' || !text || text.length > 200) {
+      return { accepted: false, queuedAtMs, error: 'texto invalido (1..200)' };
+    }
+    return runCommandAsync({ talk: text }, 'talk', ['--talk', text], queuedAtMs);
+  }
+
   async function releasePossibleArrows() {
     for (const direction of possiblyHeld) {
       const result = await runAsync(['--release-direction', String(direction)]);
@@ -247,6 +270,7 @@ function createLiveSink({ pid, python, env = process.env, spawnSyncImpl = spawnS
   }
 
   async function releaseWalkImpl() {
+    if (commandFinished) await commandFinished;
     if (stepFinished) await stepFinished;
     if (!possiblyHeld.size) return true;
     walkInFlight = true;
@@ -284,6 +308,7 @@ function createLiveSink({ pid, python, env = process.env, spawnSyncImpl = spawnS
     async stepAsync(direction, canDispatch = () => true, holdMs = 0, holdUntil, repeatMs) {
       const queuedAtMs = Date.now();
       if (!validDirection(direction)) return { accepted: false, queuedAtMs, error: 'direction fora de 0..7' };
+      while (commandFinished) await commandFinished;
       if (closed) return { accepted: false, queuedAtMs, error: 'Transportador encerrado', transient: true };
       if (walkInFlight) return { accepted: false, busy: true, queuedAtMs, error: 'Passo em curso' };
       walkInFlight = true;
@@ -331,6 +356,7 @@ function createLiveSink({ pid, python, env = process.env, spawnSyncImpl = spawnS
       if (resolvedViewportFile) args.push('--viewport-file', resolvedViewportFile);
       return run(args);
     },
+    clickTileAsync(dx, dy) { return tileAsync('clickTile', '--click-tile', dx, dy); },
     attackTile(dx, dy) {
       const queuedAtMs = Date.now();
       if (!Number.isInteger(dx) || !Number.isInteger(dy)) {
@@ -340,6 +366,7 @@ function createLiveSink({ pid, python, env = process.env, spawnSyncImpl = spawnS
       if (resolvedViewportFile) args.push('--viewport-file', resolvedViewportFile);
       return run(args);
     },
+    attackTileAsync(dx, dy) { return tileAsync('attackTile', '--attack-tile', dx, dy); },
     orderTile(dx, dy) {
       const queuedAtMs = Date.now();
       if (!Number.isInteger(dx) || !Number.isInteger(dy)) {
@@ -349,40 +376,22 @@ function createLiveSink({ pid, python, env = process.env, spawnSyncImpl = spawnS
       if (resolvedViewportFile) args.push('--viewport-file', resolvedViewportFile);
       return run(args);
     },
-    async orderTileAsync(dx, dy) {
-      const queuedAtMs = Date.now();
-      if (!Number.isInteger(dx) || !Number.isInteger(dy)) {
-        return { accepted: false, queuedAtMs, error: 'delta de tile invalido' };
-      }
-      if (closed) return { accepted: false, queuedAtMs, error: 'Transportador encerrado', transient: true };
-      if (persistent && !walkInFlight && !worker?.pending && now() >= retryAt) {
-        const reply = await residentOrderTile(dx, dy);
-        if (reply || closed) return inputResult(reply ?? { error: 'Transportador encerrado', transient: true }, queuedAtMs);
-      }
-      const args = ['--order-tile', String(dx), String(dy)];
-      if (resolvedViewportFile) args.push('--viewport-file', resolvedViewportFile);
-      return await runAsync(args, queuedAtMs);
-    },
-    async talk(text) {
-      const queuedAtMs = Date.now();
-      if (typeof text !== 'string' || !text || text.length > 200) {
-        return { accepted: false, queuedAtMs, error: 'texto invalido (1..200)' };
-      }
-      /* Preferir o daemon persistente: ele tem o HeldArrow e reafirma a seta
-       * apos o chat (o Enter/WM_CHAR tira o passo em andamento). Fallback para
-       * o subprocesso one-shot so' quando o worker nao esta' disponivel. */
-      if (persistent && !walkInFlight && !worker?.pending && now() >= retryAt) {
-        const reply = await residentTalk(text);
-        if (reply || closed) return inputResult(reply ?? { error: 'Transportador encerrado', transient: true }, queuedAtMs);
-      }
-      return run(['--talk', text]);
-    },
+    orderTileAsync(dx, dy) { return tileAsync('orderTile', '--order-tile', dx, dy); },
+    talk: talkAsync,
+    talkAsync,
     potion(hotkey) {
       const queuedAtMs = Date.now();
       if (typeof hotkey !== 'string' || !hotkey.trim()) {
         return { accepted: false, queuedAtMs, error: 'hotkey vazia' };
       }
       return run(['--potion', hotkey]);
+    },
+    async potionAsync(hotkey) {
+      const queuedAtMs = Date.now();
+      if (typeof hotkey !== 'string' || !hotkey.trim()) {
+        return { accepted: false, queuedAtMs, error: 'hotkey vazia' };
+      }
+      return runCommandAsync({ potion: hotkey }, 'potion', ['--potion', hotkey], queuedAtMs);
     },
     useWithTile(hotkey, dx, dy) {
       const queuedAtMs = Date.now();
@@ -392,6 +401,15 @@ function createLiveSink({ pid, python, env = process.env, spawnSyncImpl = spawnS
       const args = ['--use-with-tile', hotkey.trim(), String(dx), String(dy)];
       if (resolvedViewportFile) args.push('--viewport-file', resolvedViewportFile);
       return run(args);
+    },
+    async useWithTileAsync(hotkey, dx, dy) {
+      const queuedAtMs = Date.now();
+      if (typeof hotkey !== 'string' || !hotkey.trim() || !Number.isInteger(dx) || !Number.isInteger(dy)) {
+        return { accepted: false, queuedAtMs, error: 'useWithTile exige hotkey e delta de tile inteiros' };
+      }
+      const key = hotkey.trim();
+      return runTileCommand({ useWithTile: { key, dx, dy } }, 'useWithTile',
+        ['--use-with-tile', key, String(dx), String(dy)], queuedAtMs);
     },
   };
 }
